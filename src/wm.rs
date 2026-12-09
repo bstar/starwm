@@ -24,7 +24,7 @@ type Res<T> = Result<T, Box<dyn Error>>;
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
         WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, WM_CHANGE_STATE,
-        UTF8_STRING,
+        UTF8_STRING, _MOTIF_WM_HINTS,
         _NET_SUPPORTED, _NET_SUPPORTING_WM_CHECK, _NET_WM_NAME, _NET_ACTIVE_WINDOW,
         _NET_CLIENT_LIST, _NET_CLOSE_WINDOW, _NET_FRAME_EXTENTS, _NET_WM_ICON,
         _NET_WM_STATE, _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_HIDDEN,
@@ -90,6 +90,9 @@ struct Client {
     accepts_input: bool,
     decorated: bool,
     fullscreen: bool,
+    /// Fullscreen because it made itself the size of the screen, not
+    /// because it asked to be: games and old programs do.
+    implied: bool,
     saved: (i32, i32, i32, i32),
     mini: bool,
     hidden: bool,
@@ -755,7 +758,7 @@ impl Wm {
             a._NET_WM_WINDOW_TYPE_COMBO,
             a._NET_WM_WINDOW_TYPE_DND,
         ];
-        let decorated = !types.iter().any(|t| undecorated.contains(t));
+        let decorated = !types.iter().any(|t| undecorated.contains(t)) && !self.motif_bare(win);
         let panel = transient_for.is_some()
             || types.contains(&a._NET_WM_WINDOW_TYPE_DIALOG)
             || types.contains(&a._NET_WM_WINDOW_TYPE_UTILITY);
@@ -763,7 +766,8 @@ impl Wm {
         let wm_hints = self.prop32(win, AtomEnum::WM_HINTS.into());
         let accepts_input = !(wm_hints.len() >= 2 && wm_hints[0] & 1 != 0 && wm_hints[1] == 0);
         let start_iconic = wm_hints.len() >= 3 && wm_hints[0] & 2 != 0 && wm_hints[2] == 3;
-        let want_fullscreen = self.prop32(win, a._NET_WM_STATE).contains(&a._NET_WM_STATE_FULLSCREEN);
+        let covers = !panel && geom.width as i32 >= self.sw && geom.height as i32 >= self.sh;
+        let want_fullscreen = covers || self.prop32(win, a._NET_WM_STATE).contains(&a._NET_WM_STATE_FULLSCREEN);
 
         let mut c = Client {
             win,
@@ -783,6 +787,7 @@ impl Wm {
             accepts_input,
             decorated,
             fullscreen: false,
+            implied: false,
             saved: (0, 0, 0, 0),
             mini: false,
             hidden: false,
@@ -868,6 +873,9 @@ impl Wm {
         self.set_wm_state(win)?;
         if want_fullscreen {
             self.set_fullscreen(win, true)?;
+            if let Some(i) = self.idx(win) {
+                self.clients[i].implied = covers;
+            }
         }
         self.send_configure(win)?;
         if !start_iconic {
@@ -970,6 +978,12 @@ impl Wm {
         Ok(())
     }
 
+    /// Whether the client asks, the Motif way, to have no frame at all.
+    fn motif_bare(&self, win: Window) -> bool {
+        let h = self.prop32(win, self.atoms._MOTIF_WM_HINTS);
+        h.len() >= 3 && h[0] & 2 != 0 && h[2] == 0
+    }
+
     fn set_fullscreen(&mut self, win: Window, on: bool) -> Res<()> {
         let Some(i) = self.idx(win) else { return Ok(()) };
         let (sw, sh) = (self.sw, self.sh);
@@ -982,7 +996,7 @@ impl Wm {
             c.fullscreen = true;
             (c.x, c.y, c.w, c.h) = (0, 0, sw, sh);
         } else {
-            c.fullscreen = false;
+            (c.fullscreen, c.implied) = (false, false);
             (c.x, c.y, c.w, c.h) = c.saved;
         }
         self.apply_geometry(win)?;
@@ -2152,11 +2166,24 @@ impl Wm {
             self.conn.configure_window(e.window, &ConfigureWindowAux::from_configure_request(&e))?;
             return Ok(());
         };
-        let sh = self.sh;
-        let c = &mut self.clients[i];
+        let (sw, sh) = (self.sw, self.sh);
+        let c = &self.clients[i];
+        let asked_w = if e.value_mask.contains(ConfigWindow::WIDTH) { e.width as i32 } else { c.w };
+        let asked_h = if e.value_mask.contains(ConfigWindow::HEIGHT) { e.height as i32 } else { c.h };
+        let covers = asked_w >= sw && asked_h >= sh;
         if c.fullscreen {
-            return self.send_configure(e.window);
+            if covers || !c.implied {
+                return self.send_configure(e.window);
+            }
+            // It took the screen by its size and now gives it back.
+            self.set_fullscreen(e.window, false)?;
+        } else if covers && !c.panel {
+            // The size of the screen is a request for all of it.
+            self.set_fullscreen(e.window, true)?;
+            self.clients[i].implied = true;
+            return Ok(());
         }
+        let c = &mut self.clients[i];
         if e.value_mask.contains(ConfigWindow::WIDTH) {
             c.w = (e.width as i32).max(1);
         }
@@ -2186,6 +2213,15 @@ impl Wm {
             let was = self.clients[i].resizable();
             self.clients[i].hints = self.read_hints(e.window);
             if was != self.clients[i].resizable() {
+                self.apply_geometry(e.window)?;
+            }
+        } else if e.atom == a._MOTIF_WM_HINTS {
+            // Only a frame we gave or would give is its to refuse.
+            let bare = self.motif_bare(e.window);
+            let types = self.prop32(e.window, a._NET_WM_WINDOW_TYPE);
+            let normal = types.is_empty() || types.contains(&a._NET_WM_WINDOW_TYPE_NORMAL) || types.contains(&a._NET_WM_WINDOW_TYPE_DIALOG) || types.contains(&a._NET_WM_WINDOW_TYPE_UTILITY);
+            if normal && self.clients[i].decorated == bare {
+                self.clients[i].decorated = !bare;
                 self.apply_geometry(e.window)?;
             }
         } else if e.atom == a._NET_WM_ICON {
