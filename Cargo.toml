@@ -1,0 +1,18 @@
+[package]
+name = "nextwm"
+version = "0.1.0"
+edition = "2021"
+description = "A NeXTSTEP 3.0 look-and-feel window manager for X11, meant to run nested"
+license = "MIT"
+
+[dependencies]
+x11rb = { version = "0.13", features = ["xfixes"] }
+weezl = "0.1"
+libc = "0.2"
+zbus = "5"
+png = "0.17"
+# Outlines and emoji pictures from system fonts, for text the NeXT fonts lack.
+ttf-parser = "0.25"
+
+[profile.release]
+opt-level = 2

@@ -1,0 +1,169 @@
+# nextwm
+
+An X11 window manager with the NeXTSTEP 3.0 look and feel, written in Rust.
+It is meant to run nested: one window (or one workspace) of your normal
+Wayland compositor holds a complete NeXT-style desktop, with ordinary Linux
+programs running inside it.
+
+The icons are not redrawn. `nextwm import` copies the original TIFFs out of a
+NeXTSTEP install image that you supply, and the window manager decodes them at
+run time. None of that material is part of this repository (`/orig` is
+git-ignored; imported icons live in your data directory).
+
+## Build
+
+    nix shell nixpkgs#cargo nixpkgs#rustc -c cargo build --release
+
+The binary is `target/release/nextwm`. It needs only an X server at run time.
+
+## Import the original icons
+
+    nextwm import /path/to/NS30_2GB.dd
+    nextwm icons          # list the names you can use in the config
+
+The importer reads the image directly (NeXT disk label + big-endian 4.3BSD
+UFS), so no root, loop mount or kernel `ufs` module is needed. It takes:
+
+* the loose TIFFs in `Workspace.app` and `WM.app`: the dock tile, the NeXT
+  tile, the recycler, the "not running" dots, default icons;
+* the `__ICON` segment linked into every application binary: the application
+  icon and its document icons.
+
+They land in `$XDG_DATA_HOME/nextwm/{system,apps,docs}` byte-for-byte. Each
+file holds a 2-bit grey and a 12-bit colour version; `mono = true` in the
+config selects the grey ones.
+
+The same import copies the fonts from `/NextLibrary/Fonts`:
+
+* The window manager and the File Viewer draw their text with the original
+  screen fonts: the hand-tuned Helvetica bitmaps NeXTSTEP shipped for 8 and
+  12 point (Display PostScript prebuilt fonts, `Helvetica.font/Helvetica.bepf`),
+  pixel for pixel.
+* If `fontforge` is on the `PATH` during the import, the Type 1 outlines
+  (Helvetica, Times, Courier, Symbol) are also converted to OpenType, since
+  current toolkits no longer load Type 1. Programs started in the session then
+  get a fontconfig file that adds them and makes Helvetica the sans-serif and
+  Times the serif face; set `app_font = Helvetica 9` for menus and dialogs.
+  Your fontconfig outside the session is not touched. For example:
+
+      nix shell nixpkgs#fontforge -c nextwm import /path/to/NS30_2GB.dd
+
+Like the icons, the fonts are copyrighted and stay in your data directory.
+
+Without imported icons nextwm still runs, with plain labelled tiles.
+
+## Run
+
+    nextwm nested                 # 1120x832, the MegaPixel Display size
+    nextwm nested 1600x1000
+    nextwm nested --fullscreen
+
+`nested` starts a rootful Xwayland window in the current Wayland session and
+manages it; the X server exits with the window manager. The desktop follows
+the size of that window, so tiling or fullscreening it in the host compositor
+just works. Plain `nextwm` manages whatever `$DISPLAY` points at (Xephyr, a
+real X server).
+
+Programs launched from the dock get `DISPLAY` set and are steered to X11
+(`GDK_BACKEND`, `QT_QPA_PLATFORM`, ...) so they open inside the NeXT desktop
+and not on the host compositor.
+
+To give it a workspace of its own under niri:
+
+    workspace "next"
+    window-rule {
+        match app-id="^org\\.freedesktop\\.Xwayland$"
+        open-on-workspace "next"
+        open-fullscreen true
+    }
+
+## Using it
+
+* **Windows**: title bar with miniaturize (left) and close (right) buttons,
+  resize bar along the bottom (ends resize diagonally, middle vertically,
+  with an outline). The key window's title bar is black, a main window whose
+  panel is key is dark grey, the rest light grey. Click to focus.
+* **Dock** (right edge): double-click a tile to launch, or to bring a running
+  application forward. Three dots mean "not running"; the tile turns white
+  while launching. Drag the NeXT tile to slide the dock down.
+* **File Viewer** (the NeXT tile): the application launcher, in the style of
+  the Workspace Manager's browser. The left column lists categories, the
+  right one the installed programs (`.desktop` entries); double-click a
+  program to launch it. `workspace = COMMAND` runs something else instead.
+* **Main menu**: carries the focused program's name and, for programs that
+  export a menu bar over D-Bus (Chromium, Qt), its own menus.
+* The text clipboard is shared with the Wayland session around the nested
+  display: copy on either side, paste on the other. This needs `wl-paste`
+  and `wl-copy` (wl-clipboard); images and other formats stay on their side.
+* Programs started in the session get a session bus on which the outer
+  desktop's portal (`org.freedesktop.portal.Desktop`) does not exist, so
+  Chromium and others show their own Open and Save panels inside the session
+  instead of asking the outer desktop for one. Everything else on the bus
+  (keyring, notifications, ...) is untouched. `hide_portal = false` turns
+  this off.
+* `nextwm restart` reloads the window manager and its configuration in
+  place; open windows stay open.
+* **Mail**: [Tortuga Mail](https://github.com/bstar/tortuga-mail) is a mail
+  reader drawn like the rest, for Gmail. It is a program of its own; once it
+  is installed it shows up in the File Viewer with the original Mail icon.
+  To put it in the dock: `dock Mail | Tortuga Mail | tortuga-mail`.
+* **Icons** (bottom edge): running applications that have no dock tile, and
+  miniwindows. Double-click to activate or restore.
+* **Menu** (top left): drag it by its title. Windows > Arrange in Front /
+  Miniaturize Window / Close Window, Hide, Quit, Log Out.
+* **Command key**: Alt by default. Alt-m miniaturize, Alt-w close window,
+  Alt-h hide application, Alt-q quit application.
+
+## Configuration
+
+`$XDG_CONFIG_HOME/nextwm/config` is written on first run:
+
+    background = #555555
+    command_key = alt            # alt | super | none
+    mono = false
+    dock_click = double          # or single: launch dock tiles with one click
+    app_font = Helvetica 9       # menu/dialog font for GTK and Chromium programs
+    original_fonts = true        # programs here use the imported Helvetica and Times
+    app_menus = true             # the focused program's own menus in the main menu
+    hide_portal = true           # keep the outer desktop's portal out, so file panels open in here
+    # workspace = thunar         # NeXT tile runs this instead of the File Viewer
+
+    # dock ICON | WM_CLASS[,WM_CLASS...] | COMMAND
+    dock Terminal  | Alacritty        | alacritty
+    dock Edit      | gedit            | gedit
+    dock Librarian | firefox,Navigator | firefox
+    dock Mail      | app.hey.com      | chromium --ozone-platform=x11 --app=https://app.hey.com
+
+    # original icon for an application that is not in the dock
+    icon Gimp = Draw
+
+`ICON` is an imported icon name or a path to any TIFF. The `WM_CLASS` list is
+how a tile recognises its application's windows (`xprop WM_CLASS`). An
+application with no mapping shows the icon it supplies itself
+(`_NET_WM_ICON`), or the original default application icon.
+
+## Layout
+
+    src/wm.rs       window manager, dock, miniwindows, menu
+    src/canvas.rs   software drawing; everything is rendered client-side
+    src/bdf.rs      bitmap fonts: the imported NeXT screen fonts (.bepf), or
+                    the built-in Adobe Helvetica 75dpi BDFs (fonts/COPYING)
+    src/glyphs.rs   glyphs the bitmap fonts lack, from system fonts; emoji
+    src/tiff.rs     decoder for NeXT TIFFs (2-bit planar grey+alpha, 12-bit RGB)
+    src/ufs.rs      read-only NeXT disk label / UFS reader
+    src/import.rs   icon and font importer (loose TIFFs, Mach-O __ICON segments,
+                    /NextLibrary/Fonts)
+
+## Not done yet
+
+* Application menus: NeXTSTEP puts the active application's menu at top left.
+  Linux programs keep their own menu bars, so the menu shown is always the
+  window manager's.
+* Title text is Latin-1 only (the bitmap Helvetica has no other glyphs).
+* The recycler tile is decorative; the dock is configured in the file, not by
+  dragging.
+* The title bar and resize bar are drawn from measurements; NeXTSTEP drew
+  them in code. The close and miniaturize buttons are the originals, from
+  the Application Kit's sheet of shared images
+  (`/usr/lib/NextStep/Resources/SharedGray.tiff`, imported to `kit/`);
+  without an import they are drawn by hand.
