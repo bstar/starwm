@@ -56,7 +56,8 @@ Without imported icons nextwm still runs, with plain labelled tiles.
 
     nextwm nested                 # 1120x832, the MegaPixel Display size
     nextwm nested 1600x1000
-    nextwm nested --fullscreen
+    nextwm nested --fullscreen    # the monitor in use, at its resolution (niri)
+    nextwm nested 1280x1024 --fullscreen   # that size, stretched over it
 
 `nested` starts a rootful Xwayland window in the current Wayland session and
 manages it; the X server exits with the window manager. The desktop follows

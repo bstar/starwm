@@ -42,17 +42,39 @@ files:
   icons    $XDG_DATA_HOME/nextwm/{system,apps,docs}/*.tiff
 ";
 
+/// The monitor in use and its size, where the compositor can be asked
+/// (niri): a fullscreen Xwayland does not take the monitor's size by itself.
+fn monitor() -> Option<(String, String)> {
+    let out = Command::new("niri").args(["msg", "--json", "focused-output"]).stderr(Stdio::null()).output().ok()?;
+    let json = String::from_utf8(out.stdout).ok()?;
+    let after = |text: &str, key: &str| text.split_once(key).map(|(_, rest)| rest.to_string());
+    let name = after(&json, "\"name\":\"")?.split('"').next()?.to_string();
+    let logical = after(&json, "\"logical\":{")?;
+    let number = |key: &str| after(&logical, key)?.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok();
+    let (w, h) = (number("\"width\":")?, number("\"height\":")?);
+    (w > 0 && h > 0 && !name.is_empty()).then(|| (name, format!("{w}x{h}")))
+}
+
 /// Start a rootful Xwayland on a free display number and wait for its socket.
-fn start_xwayland(geometry: &str, fullscreen: bool) -> Result<(Child, String), String> {
+fn start_xwayland(geometry: Option<&str>, fullscreen: bool) -> Result<(Child, String), String> {
     let n = (7..100)
         .find(|n| !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !Path::new(&format!("/tmp/.X{n}-lock")).exists())
         .ok_or("no free X display number")?;
     let display = format!(":{n}");
     let mut cmd = Command::new("Xwayland");
-    cmd.arg(&display).args(["-noreset", "-geometry", geometry]).stdin(Stdio::null());
-    if fullscreen {
-        cmd.arg("-fullscreen");
-    }
+    cmd.arg(&display).arg("-noreset").stdin(Stdio::null());
+    // Fullscreen with a size is that size stretched over the monitor;
+    // without one it is the monitor's own.
+    // The MegaPixel Display's size, unless told or found otherwise.
+    const SIZE: &str = "1120x832";
+    match (geometry, fullscreen) {
+        (Some(g), true) => cmd.args(["-geometry", g, "-fullscreen"]),
+        (None, true) => match monitor() {
+            Some((name, size)) => cmd.args(["-geometry", &size, "-fullscreen", "-output", &name]),
+            None => cmd.args(["-geometry", SIZE, "-fullscreen"]),
+        },
+        (g, false) => cmd.args(["-geometry", g.unwrap_or(SIZE)]),
+    };
     // The X server must not outlive the window manager, however it dies.
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -160,13 +182,13 @@ fn main() -> ExitCode {
             }
         },
         Some("nested") => {
-            let mut geometry = "1120x832".to_string(); // the MegaPixel Display
+            let mut geometry = None;
             let mut fullscreen = false;
             for a in &args[1..] {
                 match a.as_str() {
                     "--fullscreen" => fullscreen = true,
                     g if g.split_once('x').is_some_and(|(w, h)| w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok()) => {
-                        geometry = g.to_string()
+                        geometry = Some(g.to_string())
                     }
                     other => {
                         eprintln!("nextwm: unknown argument `{other}`\n\n{USAGE}");
@@ -174,7 +196,7 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            let (mut x, display) = match start_xwayland(&geometry, fullscreen) {
+            let (mut x, display) = match start_xwayland(geometry.as_deref(), fullscreen) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("nextwm: {e}");
