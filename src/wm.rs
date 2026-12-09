@@ -2,11 +2,11 @@
 //! resize bars, the dock, application icons and miniwindows, and the menu.
 
 use crate::appmenu::{self, AppMenus};
+use crate::apps::{self, App};
 use crate::bdf::Font;
 use crate::canvas::{Image, BLACK, DARK, LIGHT, WHITE};
 use crate::config::{self, CommandKey, Config};
 use crate::tiff;
-use crate::viewer;
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::PathBuf;
@@ -49,6 +49,10 @@ const TILE: i32 = 64;
 const ITEM_H: i32 = 20;
 const DOUBLE_CLICK_MS: u32 = 400;
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
+const LAUNCHER_W: i32 = 288;
+const LAUNCHER_ROW: i32 = 26;
+/// Where the launcher's list begins, below its title bar and search field.
+const LAUNCHER_TOP: i32 = TITLE_H + 8 + 22 + 8;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Btn {
@@ -185,6 +189,33 @@ enum IconKind {
     App(String),
     /// A miniaturized window.
     Mini(Window),
+    /// A program started from the launcher that has no window yet.
+    Launching(u32),
+}
+
+/// A program started from the launcher, until its first window appears.
+struct Launch {
+    id: u32,
+    /// Lower-case program name and window class, to recognise its window.
+    keys: Vec<String>,
+    icon: Image,
+    since: Instant,
+}
+
+/// The application launcher: a panel beside the dock with a search field
+/// over the list of installed programs. It holds the keyboard while open.
+struct Launcher {
+    win: Window,
+    w: i32,
+    h: i32,
+    rows: usize,
+    apps: Vec<App>,
+    /// Indices into `apps` that answer the search, best first.
+    shown: Vec<usize>,
+    query: String,
+    sel: usize,
+    scroll: usize,
+    icons: HashMap<usize, Image>,
 }
 
 struct IconTile {
@@ -200,6 +231,7 @@ enum Action {
     QuitApp,
     ArrangeInFront,
     LogOut,
+    Launcher,
 }
 
 #[derive(Clone, PartialEq)]
@@ -316,6 +348,14 @@ pub struct Wm {
     menu: Menu,
     appmenus: Option<AppMenus>,
     panel: Option<Panel>,
+    launcher: Option<Launcher>,
+    launches: Vec<Launch>,
+    launch_id: u32,
+    /// Step of the launch animation last drawn.
+    phase: u64,
+    epoch: Instant,
+    /// Keyboard mapping: first keycode, keysyms per keycode, keysyms.
+    keymap: (u8, usize, Vec<u32>),
     drag: Drag,
     last_click: (Window, u32),
     keys: Vec<(Keycode, Action)>,
@@ -481,6 +521,12 @@ impl Wm {
             menu,
             appmenus,
             panel: None,
+            launcher: None,
+            launches: Vec::new(),
+            launch_id: 0,
+            phase: 0,
+            epoch: Instant::now(),
+            keymap: (8, 1, Vec::new()),
             drag: Drag::None,
             last_click: (NONE, 0),
             keys: Vec::new(),
@@ -630,25 +676,51 @@ impl Wm {
         Ok(())
     }
 
+    fn load_keymap(&mut self) -> Res<()> {
+        let setup = self.conn.setup();
+        let (min, max) = (setup.min_keycode, setup.max_keycode);
+        let map = self.conn.get_keyboard_mapping(min, max - min + 1)?.reply()?;
+        self.keymap = (min, (map.keysyms_per_keycode as usize).max(1), map.keysyms);
+        Ok(())
+    }
+
+    /// The keysym a key press stands for, with Shift and Caps Lock applied.
+    fn keysym(&self, e: &KeyPressEvent) -> u32 {
+        let (min, per, syms) = &self.keymap;
+        let at = (e.detail.saturating_sub(*min)) as usize * per;
+        let plain = syms.get(at).copied().unwrap_or(0);
+        let shifted = if *per > 1 { syms.get(at + 1).copied().unwrap_or(0) } else { 0 };
+        let state = u16::from(e.state);
+        let (shift, lock) = (state & 1 != 0, state & 2 != 0);
+        let letter = (0x61..=0x7a).contains(&plain);
+        if shift && shifted != 0 {
+            shifted
+        } else if (shift || lock) && letter {
+            plain - 0x20
+        } else {
+            plain
+        }
+    }
+
     fn setup_keys(&mut self) -> Res<()> {
+        self.load_keymap()?;
         let modmask = match self.cfg.command_key {
             CommandKey::Alt => ModMask::M1,
             CommandKey::Super => ModMask::M4,
             CommandKey::None => return Ok(()),
         };
         self.cmd_mask = u16::from(modmask);
-        let setup = self.conn.setup();
-        let (min, max) = (setup.min_keycode, setup.max_keycode);
-        let map = self.conn.get_keyboard_mapping(min, max - min + 1)?.reply()?;
-        let per = map.keysyms_per_keycode as usize;
+        let (min, per) = (self.keymap.0, self.keymap.1);
+        let map = &self.keymap.2;
         let wanted = [
             ('m', Action::Miniaturize),
             ('w', Action::Close),
             ('h', Action::Hide),
             ('q', Action::QuitApp),
+            (' ', Action::Launcher),
         ];
         for (ch, action) in wanted {
-            let code = map.keysyms.chunks(per).position(|syms| syms.first() == Some(&(ch as u32)));
+            let code = map.chunks(per).position(|syms| syms.first() == Some(&(ch as u32)));
             let Some(code) = code else { continue };
             let code = min + code as u8;
             self.keys.push((code, action));
@@ -868,8 +940,13 @@ impl Wm {
         self.conn.change_property32(PropMode::REPLACE, win, a._NET_FRAME_EXTENTS, AtomEnum::CARDINAL, &ext)?;
 
         c.mini = start_iconic;
+        let opened = (c.decorated && c.transient_for.is_none()).then(|| (c.class.to_lowercase(), c.instance.to_lowercase()));
+        let docked = self.entry_for(&c).is_some();
         self.clients.push(c);
         self.clear_launching();
+        if let Some((class, instance)) = opened {
+            self.launched(&class, &instance, docked);
+        }
         self.set_wm_state(win)?;
         if want_fullscreen {
             self.set_fullscreen(win, true)?;
@@ -1089,6 +1166,7 @@ impl Wm {
             let w = self.focused.unwrap();
             order.extend(self.clients.iter().filter(|c| c.transient_for == Some(w)).map(|c| c.frame));
         }
+        order.extend(self.launcher.as_ref().map(|l| l.win));
         order.extend(self.panel.as_ref().map(|p| p.win));
         // Raising every window in turn makes each one repaint, which shows
         // as a flicker: move only what is out of place.
@@ -1305,21 +1383,341 @@ impl Wm {
             .or_else(|| dock.iter().position(|d| d.classes.contains(&class)))
     }
 
-    /// The NeXT tile: bring up the File Viewer (or the configured command).
+    /// The NeXT tile's command, when the configuration names one.
     fn open_workspace(&mut self) -> Res<()> {
         if let Some(cmd) = self.cfg.workspace.clone() {
             spawn(&cmd);
-            return Ok(());
-        }
-        let wins: Vec<Window> = self.clients.iter().filter(|c| c.class == viewer::CLASS).map(|c| c.win).collect();
-        if !wins.is_empty() {
-            return self.activate(&wins);
-        }
-        match std::env::current_exe() {
-            Ok(exe) => spawn(&format!("exec '{}' viewer", exe.display())),
-            Err(e) => eprintln!("nextwm: cannot start the File Viewer: {e}"),
         }
         Ok(())
+    }
+
+    // ---- launcher -------------------------------------------------------
+
+    fn toggle_launcher(&mut self) -> Res<()> {
+        if self.launcher.is_some() {
+            return self.close_launcher();
+        }
+        let apps = apps::load_apps();
+        let rows = ((self.sh - LAUNCHER_TOP - 10) / LAUNCHER_ROW).clamp(3, 14);
+        let (w, h) = (LAUNCHER_W, LAUNCHER_TOP + rows * LAUNCHER_ROW + 10);
+        let x = (self.sw - TILE - w).max(0);
+        let y = self.dock_off.min(self.sh - h).max(0);
+        let win = self.make_window(x, y, w, h, LIGHT)?;
+        self.conn.map_window(win)?;
+        self.conn.grab_keyboard(false, win, CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?;
+        let shown = (0..apps.len()).collect();
+        self.launcher = Some(Launcher {
+            win,
+            w,
+            h,
+            rows: rows as usize,
+            apps,
+            shown,
+            query: String::new(),
+            sel: 0,
+            scroll: 0,
+            icons: HashMap::new(),
+        });
+        self.restack()?;
+        self.draw_launcher()
+    }
+
+    fn close_launcher(&mut self) -> Res<()> {
+        if let Some(l) = self.launcher.take() {
+            self.conn.ungrab_keyboard(CURRENT_TIME)?;
+            self.conn.destroy_window(l.win)?;
+        }
+        Ok(())
+    }
+
+    /// The original NeXT icon for a program when the configuration names
+    /// one, else the program's own, else the generic application icon.
+    fn launch_icon(&mut self, app: &App) -> Image {
+        let prog = apps::program(&app.exec).to_lowercase();
+        let class = app.wm_class.to_lowercase();
+        let named = if prog == "tortuga-mail" {
+            // Tortuga Mail is the mail reader of this desktop.
+            Some("Mail".to_string())
+        } else {
+            let docked = self
+                .cfg
+                .dock
+                .iter()
+                .find(|d| apps::program(&d.command).to_lowercase() == prog && !d.command.contains("--app="));
+            let mapped = self.cfg.icons.iter().find(|(c, _)| {
+                let c = c.to_lowercase();
+                c == prog || (!class.is_empty() && c == class)
+            });
+            docked.map(|d| d.icon.clone()).or(mapped.map(|(_, i)| i.clone()))
+        };
+        if let Some(img) = named.and_then(|n| self.assets.get(&n)) {
+            return img;
+        }
+        if let Some(img) = apps::theme_icon(&app.icon) {
+            return img;
+        }
+        for name in ["defaultAppIcon", "application"] {
+            if let Some(img) = self.assets.get(name) {
+                return img;
+            }
+        }
+        self.label_icon(&app.name)
+    }
+
+    fn draw_launcher(&mut self) -> Res<()> {
+        let Some(mut l) = self.launcher.take() else { return Ok(()) };
+        let (w, h) = (l.w, l.h);
+        let mut img = Image::new(w, h, BLACK);
+        img.bevel(1, 1, w - 2, TITLE_H - 2, DARK, BLACK);
+        let title = "Applications";
+        img.text(&self.bold, (w - self.bold.width(title)) / 2, 16, title, WHITE);
+        img.fill(1, TITLE_H, w - 2, h - TITLE_H - 1, LIGHT);
+        img.bevel(1, TITLE_H, w - 2, h - TITLE_H - 1, WHITE, DARK);
+
+        // Search field.
+        let (fx, fy, fw, fh) = (8, TITLE_H + 8, w - 16, 22);
+        img.fill(fx, fy, fw, fh, WHITE);
+        img.bevel(fx, fy, fw, fh, DARK, WHITE);
+        img.hline(fx + 1, fy + 1, fw - 2, BLACK);
+        img.vline(fx + 1, fy + 1, fh - 2, BLACK);
+        if l.query.is_empty() {
+            img.text(&self.regular, fx + 8, fy + 15, "Type to search", DARK);
+            img.vline(fx + 5, fy + 4, 14, BLACK);
+        } else {
+            // Keep the end of a long search in view.
+            let mut text: &str = &l.query;
+            while self.regular.width(text) > fw - 16 {
+                let mut it = text.chars();
+                it.next();
+                text = it.as_str();
+            }
+            let tw = img.text(&self.regular, fx + 6, fy + 15, text, BLACK);
+            img.vline(fx + 7 + tw, fy + 4, 14, BLACK);
+        }
+
+        // The list.
+        let (lx, ly, lw) = (8, LAUNCHER_TOP, w - 16);
+        let lh = l.rows as i32 * LAUNCHER_ROW;
+        img.bevel(lx - 1, ly - 1, lw + 2, lh + 2, DARK, WHITE);
+        let more = l.shown.len() > l.rows;
+        let text_w = lw - 40 - if more { 10 } else { 0 };
+        for row in 0..l.rows {
+            let Some(&a) = l.shown.get(l.scroll + row) else { break };
+            let y = ly + row as i32 * LAUNCHER_ROW;
+            if l.scroll + row == l.sel {
+                img.fill(lx, y, lw, LAUNCHER_ROW, WHITE);
+            }
+            if !l.icons.contains_key(&a) {
+                let icon = self.launch_icon(&l.apps[a]);
+                l.icons.insert(a, icon.scaled(24, 24));
+            }
+            img.blit(&l.icons[&a], lx + 5, y + 1);
+            let name = self.regular.fit(&l.apps[a].name, text_w);
+            img.text(&self.regular, lx + 36, y + 17, &name, BLACK);
+        }
+        if l.shown.is_empty() {
+            let q = l.query.trim();
+            if q.is_empty() {
+                img.text(&self.regular, lx + 8, ly + 17, "No applications found", DARK);
+            } else {
+                img.fill(lx, ly, lw, LAUNCHER_ROW, WHITE);
+                let line = self.regular.fit(&format!("Run command: {q}"), lw - 16);
+                img.text(&self.regular, lx + 8, ly + 17, &line, BLACK);
+            }
+        }
+        if more {
+            // How far down the list the view is.
+            let (n, rows) = (l.shown.len() as i32, l.rows as i32);
+            let kh = (lh * rows / n).max(12);
+            let ky = ly + (lh - kh) * l.scroll as i32 / (n - rows);
+            img.fill(lx + lw - 7, ly, 7, lh, DARK);
+            img.fill(lx + lw - 6, ky + 1, 5, kh - 2, LIGHT);
+            img.bevel(lx + lw - 6, ky + 1, 5, kh - 2, WHITE, BLACK);
+        }
+        let win = l.win;
+        self.launcher = Some(l);
+        self.put(win, &img, 0, 0)
+    }
+
+    /// Choose a row, scrolling it into view.
+    fn launcher_select(&mut self, sel: i64) -> Res<()> {
+        let Some(l) = self.launcher.as_mut() else { return Ok(()) };
+        let last = l.shown.len().saturating_sub(1);
+        l.sel = sel.clamp(0, last as i64) as usize;
+        if l.sel < l.scroll {
+            l.scroll = l.sel;
+        } else if l.sel >= l.scroll + l.rows {
+            l.scroll = l.sel + 1 - l.rows;
+        }
+        self.draw_launcher()
+    }
+
+    fn launcher_search(&mut self) -> Res<()> {
+        let Some(l) = self.launcher.as_mut() else { return Ok(()) };
+        let mut hits: Vec<(u32, usize)> =
+            l.apps.iter().enumerate().filter_map(|(i, a)| apps::rank(a, &l.query).map(|r| (r, i))).collect();
+        hits.sort();
+        l.shown = hits.into_iter().map(|(_, i)| i).collect();
+        (l.sel, l.scroll) = (0, 0);
+        self.draw_launcher()
+    }
+
+    /// Start the chosen program, or, when nothing answers the search, run
+    /// what was typed as a command.
+    fn launcher_run(&mut self) -> Res<()> {
+        let Some(l) = self.launcher.as_ref() else { return Ok(()) };
+        let picked = l.shown.get(l.sel).copied();
+        let query = l.query.trim().to_string();
+        let Some(mut l) = self.launcher.take() else { return Ok(()) };
+        self.conn.ungrab_keyboard(CURRENT_TIME)?;
+        self.conn.destroy_window(l.win)?;
+        match picked {
+            Some(i) => {
+                let app = l.apps.swap_remove(i);
+                self.launch_app(&app)
+            }
+            None if !query.is_empty() => {
+                spawn(&query);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn launch_app(&mut self, app: &App) -> Res<()> {
+        let mut cmd = apps::command_line(&app.exec);
+        if app.terminal {
+            match config::in_default_terminal(&cmd) {
+                Some(c) => cmd = c,
+                None => {
+                    eprintln!("nextwm: no terminal to run `{cmd}` in");
+                    return Ok(());
+                }
+            }
+        }
+        let prog = apps::program(&app.exec).to_lowercase();
+        let keys: Vec<String> = [prog.clone(), app.wm_class.to_lowercase()].into_iter().filter(|k| !k.is_empty()).collect();
+        let running =
+            self.clients.iter().any(|c| keys.contains(&c.class.to_lowercase()) || keys.contains(&c.instance.to_lowercase()));
+        spawn(&cmd);
+        if running {
+            // Its windows are already here; a new one needs no announcing.
+            return Ok(());
+        }
+        let tile = self.dock.iter().position(|t| match t.kind {
+            DockKind::App(e) => {
+                let d = &self.cfg.dock[e];
+                apps::program(&d.command).to_lowercase() == prog && !d.command.contains("--app=")
+            }
+            _ => false,
+        });
+        match tile {
+            Some(i) => {
+                self.dock[i].launching = Some(Instant::now());
+                self.draw_dock_tile(i)
+            }
+            None => {
+                // No dock tile to light up: a tile in the icon row does it.
+                let icon = self.launch_icon(app);
+                self.launch_id += 1;
+                self.launches.push(Launch { id: self.launch_id, keys, icon, since: Instant::now() });
+                self.sync()
+            }
+        }
+    }
+
+    /// A program opened a window: the launch it answers is over.
+    fn launched(&mut self, class: &str, instance: &str, docked: bool) {
+        if self.launches.is_empty() {
+            return;
+        }
+        let hit = self.launches.iter().position(|l| l.keys.iter().any(|k| k == class || k == instance));
+        match hit {
+            Some(k) => drop(self.launches.remove(k)),
+            // Programs run through a terminal or a wrapper open windows
+            // under another name: the oldest launch is the likeliest.
+            None if !docked => drop(self.launches.remove(0)),
+            None => {}
+        }
+    }
+
+    fn launcher_press(&mut self, button: u8, ey: i32) -> Res<()> {
+        let Some(l) = self.launcher.as_mut() else { return Ok(()) };
+        match button {
+            4 | 5 => {
+                let max = l.shown.len().saturating_sub(l.rows);
+                l.scroll = if button == 4 { l.scroll.saturating_sub(3) } else { (l.scroll + 3).min(max) };
+                l.sel = l.sel.clamp(l.scroll, l.scroll + l.rows - 1).min(l.shown.len().saturating_sub(1));
+                self.draw_launcher()
+            }
+            1 if ey >= LAUNCHER_TOP => {
+                let row = l.scroll + ((ey - LAUNCHER_TOP) / LAUNCHER_ROW) as usize;
+                if row < l.shown.len() && row < l.scroll + l.rows {
+                    l.sel = row;
+                    return self.launcher_run();
+                }
+                if l.shown.is_empty() && ey < LAUNCHER_TOP + LAUNCHER_ROW {
+                    return self.launcher_run();
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn launcher_key(&mut self, e: KeyPressEvent) -> Res<()> {
+        let sym = self.keysym(&e);
+        let state = u16::from(e.state);
+        let Some(l) = self.launcher.as_mut() else { return Ok(()) };
+        let (sel, page) = (l.sel as i64, l.rows as i64);
+        if self.cmd_mask != 0 && state & self.cmd_mask != 0 {
+            // The key that opened it closes it again.
+            return if sym == 0x20 { self.close_launcher() } else { Ok(()) };
+        }
+        if state & 4 != 0 {
+            // Control-U empties the field.
+            if sym == 0x75 || sym == 0x55 {
+                l.query.clear();
+                return self.launcher_search();
+            }
+            return Ok(());
+        }
+        match sym {
+            0xff1b => self.close_launcher(),
+            0xff0d | 0xff8d => self.launcher_run(),
+            0xff52 => self.launcher_select(sel - 1),
+            0xff54 | 0xff09 => self.launcher_select(sel + 1),
+            0xff55 => self.launcher_select(sel - page),
+            0xff56 => self.launcher_select(sel + page),
+            0xff50 => self.launcher_select(0),
+            0xff57 => self.launcher_select(i64::MAX),
+            0xff08 => {
+                l.query.pop();
+                self.launcher_search()
+            }
+            _ => {
+                let ch = match sym {
+                    0x20..=0x7e | 0xa0..=0xff => char::from_u32(sym),
+                    0xffb0..=0xffb9 => char::from_u32(sym - 0xffb0 + 0x30),
+                    s if s & 0xff00_0000 == 0x0100_0000 => char::from_u32(s & 0x00ff_ffff),
+                    _ => None,
+                };
+                match ch {
+                    Some(c) if l.query.chars().count() < 64 => {
+                        l.query.push(c);
+                        self.launcher_search()
+                    }
+                    _ => Ok(()),
+                }
+            }
+        }
+    }
+
+    /// The moving dots of a tile whose program is starting.
+    fn launch_dots(&self, img: &mut Image) {
+        for k in 0..=(self.phase % 3) as i32 {
+            img.fill(5 + k * 6, TILE - 10, 3, 3, BLACK);
+        }
     }
 
     fn running(&self, entry: usize) -> bool {
@@ -1356,6 +1754,9 @@ impl Wm {
                 }
                 let icon = self.assets.get(&name).unwrap_or_else(|| self.label_icon(&name));
                 self.blit_icon(&mut img, &icon);
+                if launching {
+                    self.launch_dots(&mut img);
+                }
                 if !launching && !self.running(e) {
                     match self.assets.get("dots") {
                         Some(dots) => img.blit(&dots, 0, 0),
@@ -1378,6 +1779,14 @@ impl Wm {
             IconKind::App(class) => {
                 let icon = self.app_icon(&class);
                 self.blit_icon(&mut img, &icon);
+            }
+            IconKind::Launching(id) => {
+                // The same feedback a dock tile gives: a white face.
+                img.fill(1, 1, TILE - 3, TILE - 3, WHITE);
+                if let Some(l) = self.launches.iter().find(|l| l.id == id) {
+                    self.blit_icon(&mut img, &l.icon);
+                }
+                self.launch_dots(&mut img);
             }
             IconKind::Mini(w) => {
                 let icon = self.client_icon(w);
@@ -1434,7 +1843,7 @@ impl Wm {
             if !c.decorated {
                 continue;
             }
-            let docked = self.entry_for(c).is_some() || c.class == viewer::CLASS;
+            let docked = self.entry_for(c).is_some();
             let app = IconKind::App(c.class.clone());
             if !docked && !want.contains(&app) {
                 want.push(app);
@@ -1445,6 +1854,7 @@ impl Wm {
                 want.push(IconKind::Mini(c.win));
             }
         }
+        want.extend(self.launches.iter().map(|l| IconKind::Launching(l.id)));
         // Drop stale tiles, keep the survivors where they are, append new ones.
         let mut k = 0;
         while k < self.icons.len() {
@@ -1621,6 +2031,7 @@ impl Wm {
                 }
             }
             Action::LogOut => self.open_logout_panel()?,
+            Action::Launcher => self.toggle_launcher()?,
         }
         Ok(())
     }
@@ -1864,6 +2275,7 @@ impl Wm {
             || self.icons.iter().any(|t| t.win == win)
             || self.clients.iter().any(|c| c.frame == win)
             || self.panel.as_ref().is_some_and(|p| p.win == win)
+            || self.launcher.as_ref().is_some_and(|l| l.win == win)
     }
 
     fn outline(&self, r: (i32, i32, i32, i32)) -> Res<()> {
@@ -1893,6 +2305,17 @@ impl Wm {
 
     fn button_press(&mut self, e: ButtonPressEvent) -> Res<()> {
         let (rx, ry, ex, ey) = (e.root_x as i32, e.root_y as i32, e.event_x as i32, e.event_y as i32);
+
+        // The launcher takes its own clicks; one anywhere else puts it away.
+        // (A click on the NeXT tile does so when the button comes up.)
+        if let Some(l) = &self.launcher {
+            if l.win == e.event {
+                return self.launcher_press(e.detail, ey);
+            }
+            if self.dock.first().is_none_or(|t| t.win != e.event) {
+                self.close_launcher()?;
+            }
+        }
 
         // Click inside a client: focus, raise, and hand the click on.
         if let Some(i) = self.idx(e.event) {
@@ -1961,7 +2384,7 @@ impl Wm {
             let dbl = self.double_click(e.event, e.time);
             match self.dock[i].kind.clone() {
                 DockKind::Next => {
-                    if dbl && !self.cfg.single_click {
+                    if dbl && !self.cfg.single_click && self.cfg.workspace.is_some() {
                         self.open_workspace()?;
                     } else {
                         // The NeXT tile is the dock's handle: drag it to
@@ -1988,6 +2411,7 @@ impl Wm {
             if self.double_click(e.event, e.time) {
                 match self.icons[i].kind.clone() {
                     IconKind::Mini(w) => self.deminiaturize(w)?,
+                    IconKind::Launching(_) => {}
                     IconKind::App(class) => {
                         let wins: Vec<Window> = self
                             .clients
@@ -2182,9 +2606,14 @@ impl Wm {
                 }
             }
             Drag::Dock { orig, .. } => {
-                // A click on the NeXT tile that did not move the dock.
-                if self.cfg.single_click && self.dock_off == orig {
-                    self.open_workspace()?;
+                // A click on the NeXT tile that did not move the dock opens
+                // the launcher, or runs the command configured in its place.
+                if self.dock_off == orig {
+                    if self.cfg.workspace.is_none() {
+                        self.toggle_launcher()?;
+                    } else if self.cfg.single_click {
+                        self.open_workspace()?;
+                    }
                 }
             }
             Drag::MenuMove { .. } | Drag::None => {}
@@ -2303,6 +2732,8 @@ impl Wm {
             self.draw_icon_tile(i)
         } else if let Some(i) = self.idx_frame(win) {
             self.draw_frame(i)
+        } else if self.launcher.as_ref().is_some_and(|l| l.win == win) {
+            self.draw_launcher()
         } else {
             self.draw_panel()
         }
@@ -2313,6 +2744,7 @@ impl Wm {
             return Ok(());
         }
         (self.sw, self.sh) = (w, h);
+        self.close_launcher()?;
         self.dock_off = self.dock_off.clamp(0, (h - TILE).max(0));
         self.layout_dock()?;
         let wins: Vec<Window> = self.clients.iter().map(|c| c.win).collect();
@@ -2355,6 +2787,7 @@ impl Wm {
             Event::ButtonRelease(e) => self.button_release(e)?,
             Event::MotionNotify(e) => self.motion(e)?,
             Event::Expose(e) if e.count == 0 => self.expose(e.window)?,
+            Event::KeyPress(e) if self.launcher.is_some() => self.launcher_key(e)?,
             Event::KeyPress(e) => {
                 let state = u16::from(e.state);
                 if self.cmd_mask != 0 && state & self.cmd_mask != 0 {
@@ -2366,7 +2799,7 @@ impl Wm {
             Event::ConfigureNotify(e) if e.window == self.root => {
                 self.screen_resized(e.width as i32, e.height as i32)?
             }
-            Event::MappingNotify(_) => {}
+            Event::MappingNotify(_) => self.load_keymap()?,
             Event::Error(err) => {
                 if std::env::var_os("NEXTWM_DEBUG").is_some() {
                     eprintln!("nextwm: X error: {err:?}");
@@ -2385,13 +2818,33 @@ impl Wm {
                 self.draw_dock_tile(i)?;
             }
         }
+        let before = self.launches.len();
+        self.launches.retain(|l| l.since.elapsed() <= LAUNCH_TIMEOUT);
+        if self.launches.len() != before {
+            return self.sync();
+        }
+        // Step the dots on every tile that is waiting for its program.
+        let phase = (self.epoch.elapsed().as_millis() / 300) as u64;
+        if phase != self.phase {
+            self.phase = phase;
+            for i in 0..self.dock.len() {
+                if self.dock[i].launching.is_some() {
+                    self.draw_dock_tile(i)?;
+                }
+            }
+            for i in 0..self.icons.len() {
+                if matches!(self.icons[i].kind, IconKind::Launching(_)) {
+                    self.draw_icon_tile(i)?;
+                }
+            }
+        }
         Ok(())
     }
 
     pub fn run(&mut self) -> Res<()> {
         while self.running {
             self.conn.flush()?;
-            let timers = self.dock.iter().any(|t| t.launching.is_some());
+            let timers = self.dock.iter().any(|t| t.launching.is_some()) || !self.launches.is_empty();
             let ev = if timers {
                 match self.conn.poll_for_event()? {
                     Some(ev) => ev,

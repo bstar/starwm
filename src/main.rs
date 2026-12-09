@@ -8,7 +8,7 @@ mod config;
 mod import;
 mod tiff;
 mod ufs;
-mod viewer;
+mod apps;
 mod wm;
 
 use std::path::{Path, PathBuf};
@@ -26,7 +26,6 @@ usage:
   nextwm import IMAGE         copy the original icons out of a NeXTSTEP
                               disk image into the data directory
   nextwm icons                list the imported icon names
-  nextwm viewer               open the File Viewer, the application launcher
                               (the NeXT tile in the dock does this)
   nextwm clipboard            carry the text clipboard between the nested
                               display and the Wayland session (started
@@ -153,13 +152,6 @@ fn main() -> ExitCode {
             }
             code
         }
-        Some("viewer") => match viewer::run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("nextwm: {e}");
-                ExitCode::FAILURE
-            }
-        },
         Some("bus-proxy") => match args.get(1).ok_or("usage: nextwm bus-proxy SOCKET".into()).and_then(|p| busproxy::run(Path::new(p))) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

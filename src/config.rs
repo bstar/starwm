@@ -150,7 +150,7 @@ fn default_text() -> String {
          # app_menus   = true|false  show the focused program's File/Edit/... menus in the main menu\n\
          # original_fonts = true|false  programs here use the imported Helvetica and Times\n\
          # hide_portal = true|false  hide the outer desktop's portal, so file panels open in here\n\
-         # workspace   = COMMAND     run from the NeXT tile instead of the built-in File Viewer\n\
+         # workspace   = COMMAND     run from the NeXT tile instead of the built-in launcher\n\
          #\n\
          # dock ICON | WM_CLASS[,WM_CLASS...] | COMMAND\n\
          #     One dock tile, top to bottom. ICON names an imported original\n\

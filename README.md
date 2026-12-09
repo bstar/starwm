@@ -35,7 +35,7 @@ config selects the grey ones.
 
 The same import copies the fonts from `/NextLibrary/Fonts`:
 
-* The window manager and the File Viewer draw their text with the original
+* The window manager draws its text with the original
   screen fonts: the hand-tuned Helvetica bitmaps NeXTSTEP shipped for 8 and
   12 point (Display PostScript prebuilt fonts, `Helvetica.font/Helvetica.bepf`),
   pixel for pixel.
@@ -85,12 +85,16 @@ To give it a workspace of its own under niri:
   with an outline). The key window's title bar is black, a main window whose
   panel is key is dark grey, the rest light grey. Click to focus.
 * **Dock** (right edge): double-click a tile to launch, or to bring a running
-  application forward. Three dots mean "not running"; the tile turns white
-  while launching. Drag the NeXT tile to slide the dock down.
-* **File Viewer** (the NeXT tile): the application launcher, in the style of
-  the Workspace Manager's browser. The left column lists categories, the
-  right one the installed programs (`.desktop` entries); double-click a
-  program to launch it. `workspace = COMMAND` runs something else instead.
+  application forward. Three dots mean "not running"; the tile turns white,
+  with moving dots, while launching. Drag the NeXT tile to slide the dock down.
+* **Launcher** (click the NeXT tile, or command key + Space): a panel
+  beside the dock listing the installed programs (`.desktop` entries). It is
+  not period accurate, by design: type to search, Up/Down and Return or a
+  click to launch, Escape or a click elsewhere to put it away. When nothing
+  matches, Return runs what you typed as a command. A program started here
+  that has no dock tile gets a white tile with moving dots in the icon row
+  until its window opens. `workspace = COMMAND` makes the NeXT tile run
+  something else instead (on a double-click).
 * **Main menu**: carries the focused program's name and, for programs that
   export a menu bar over D-Bus (Chromium, Qt), its own menus.
 * The text clipboard is shared with the Wayland session around the nested
@@ -106,7 +110,7 @@ To give it a workspace of its own under niri:
   place; open windows stay open.
 * **Mail**: [Tortuga Mail](https://github.com/bstar/tortuga-mail) is a mail
   reader drawn like the rest, for Gmail. It is a program of its own; once it
-  is installed it shows up in the File Viewer with the original Mail icon.
+  is installed it shows up in the launcher with the original Mail icon.
   To put it in the dock: `dock Mail | Tortuga Mail | tortuga-mail`.
 * **Icons** (bottom edge): running applications that have no dock tile, and
   miniwindows. Double-click to activate or restore.
@@ -129,7 +133,7 @@ To give it a workspace of its own under niri:
     original_fonts = true        # programs here use the imported Helvetica and Times
     app_menus = true             # the focused program's own menus in the main menu
     hide_portal = true           # keep the outer desktop's portal out, so file panels open in here
-    # workspace = thunar         # NeXT tile runs this instead of the File Viewer
+    # workspace = thunar         # NeXT tile runs this instead of the launcher
 
     # dock ICON | WM_CLASS[,WM_CLASS...] | COMMAND
     dock Terminal  | Alacritty        | alacritty
