@@ -1900,8 +1900,22 @@ impl Wm {
             if self.focused != Some(win) || self.clients.last().map(|c| c.win) != Some(win) {
                 self.focus(Some(win))?;
             }
-            self.conn.allow_events(Allow::REPLAY_POINTER, e.time)?;
+            if e.detail == 3 && self.resize_by_key(win, u16::from(e.state), rx, ry)? {
+                // The click is ours: keep the pointer for the drag.
+                let mask = EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION;
+                self.conn.change_active_pointer_grab(NONE, e.time, mask)?;
+                self.conn.allow_events(Allow::ASYNC_POINTER, e.time)?;
+            } else {
+                self.conn.allow_events(Allow::REPLAY_POINTER, e.time)?;
+            }
             return Ok(());
+        }
+        if e.detail == 3 {
+            if let Some(i) = self.idx_frame(e.event) {
+                let win = self.clients[i].win;
+                self.focus(Some(win))?;
+                self.resize_by_key(win, u16::from(e.state), rx, ry)?;
+            }
         }
         if e.detail != 1 {
             return Ok(());
@@ -2020,6 +2034,21 @@ impl Wm {
         Ok(())
     }
 
+    /// Command key and the right button anywhere on a window: resize it
+    /// from the side the pointer is nearer, as the resize bar's ends do.
+    fn resize_by_key(&mut self, win: Window, state: u16, rx: i32, ry: i32) -> Res<bool> {
+        let Some(i) = self.idx(win) else { return Ok(false) };
+        let c = &self.clients[i];
+        if self.cmd_mask == 0 || state & self.cmd_mask == 0 || c.fullscreen || !c.resizable() {
+            return Ok(false);
+        }
+        let edge = if rx < c.x + c.fw() / 2 { Edge::Left } else { Edge::Right };
+        let orig = (c.x, c.y, c.fw(), c.fh());
+        self.outline(orig)?;
+        self.drag = Drag::Resize { win, edge, sx: rx, sy: ry, orig, cur: orig, drawn: true };
+        Ok(true)
+    }
+
     fn motion(&mut self, e: MotionNotifyEvent) -> Res<()> {
         let (rx, ry) = (e.root_x as i32, e.root_y as i32);
         match self.drag {
@@ -2095,7 +2124,8 @@ impl Wm {
     }
 
     fn button_release(&mut self, e: ButtonReleaseEvent) -> Res<()> {
-        if e.detail != 1 {
+        // The right button ends only the resize it can begin.
+        if e.detail != 1 && !(e.detail == 3 && matches!(self.drag, Drag::Resize { .. })) {
             return Ok(());
         }
         match std::mem::replace(&mut self.drag, Drag::None) {

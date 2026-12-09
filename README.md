@@ -113,7 +113,9 @@ To give it a workspace of its own under niri:
 * **Menu** (top left): drag it by its title. Windows > Arrange in Front /
   Miniaturize Window / Close Window, Hide, Quit, Log Out.
 * **Command key**: Alt by default. Alt-m miniaturize, Alt-w close window,
-  Alt-h hide application, Alt-q quit application.
+  Alt-h hide application, Alt-q quit application. Hold it and drag with the
+  right button anywhere on a window to resize it, from the side the pointer
+  is nearer.
 
 ## Configuration
 
