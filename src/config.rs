@@ -34,6 +34,8 @@ pub struct Config {
     pub app_menus: bool,
     /// Keep the outer desktop's portal away from programs in this session.
     pub hide_portal: bool,
+    /// Offer to move programs running on the outer desktop into this one.
+    pub takeover: bool,
     /// Give programs in this session the imported NeXTSTEP typefaces.
     pub original_fonts: bool,
     pub workspace: Option<String>,
@@ -150,6 +152,7 @@ fn default_text() -> String {
          # app_menus   = true|false  show the focused program's File/Edit/... menus in the main menu\n\
          # original_fonts = true|false  programs here use the imported Helvetica and Times\n\
          # hide_portal = true|false  hide the outer desktop's portal, so file panels open in here\n\
+         # takeover    = true|false  offer to move a program here that runs on the outer desktop (niri)\n\
          # workspace   = COMMAND     run from the NeXT tile instead of the built-in launcher\n\
          #\n\
          # dock ICON | WM_CLASS[,WM_CLASS...] | COMMAND\n\
@@ -195,6 +198,7 @@ pub fn parse(text: &str) -> Config {
         app_font: None,
         app_menus: true,
         hide_portal: true,
+        takeover: true,
         original_fonts: true,
         workspace: None,
         dock: Vec::new(),
@@ -244,6 +248,10 @@ pub fn parse(text: &str) -> Config {
                 }
                 "original_fonts" => {
                     cfg.original_fonts = v == "true";
+                    v == "true" || v == "false"
+                }
+                "takeover" => {
+                    cfg.takeover = v == "true";
                     v == "true" || v == "false"
                 }
                 "hide_portal" => {

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub const ICON: i32 = 48;
 
 pub struct App {
+    /// Name of its desktop entry, lower case: what Wayland calls the app id.
+    pub id: String,
     pub name: String,
     pub exec: String,
     pub terminal: bool,
@@ -28,7 +30,7 @@ fn data_dirs() -> Vec<PathBuf> {
 
 pub fn parse_desktop(text: &str) -> Option<App> {
     let mut app =
-        App { name: String::new(), exec: String::new(), terminal: false, icon: String::new(), wm_class: String::new(), extra: String::new() };
+        App { id: String::new(), name: String::new(), exec: String::new(), terminal: false, icon: String::new(), wm_class: String::new(), extra: String::new() };
     let mut in_entry = false;
     for line in text.lines() {
         let line = line.trim();
@@ -68,10 +70,11 @@ pub fn load_apps() -> Vec<App> {
             let name = e.file_name().to_string_lossy().into_owned();
             // An entry in an earlier directory overrides later ones, even
             // when it only says "hidden".
-            if !name.ends_with(".desktop") || !seen.insert(name) {
+            if !name.ends_with(".desktop") || !seen.insert(name.clone()) {
                 continue;
             }
-            if let Some(app) = std::fs::read_to_string(e.path()).ok().and_then(|t| parse_desktop(&t)) {
+            if let Some(mut app) = std::fs::read_to_string(e.path()).ok().and_then(|t| parse_desktop(&t)) {
+                app.id = name.trim_end_matches(".desktop").to_lowercase();
                 apps.push(app);
             }
         }

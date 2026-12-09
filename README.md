@@ -95,6 +95,15 @@ To give it a workspace of its own under niri:
   that has no dock tile gets a white tile with moving dots in the icon row
   until its window opens. `workspace = COMMAND` makes the NeXT tile run
   something else instead (on a double-click).
+* **Moving a program in from the outer desktop** (niri only): a window
+  cannot be handed from one display to another, and programs such as
+  browsers and password managers refuse a second instance. So nextwm *takes
+  them over*: move a window onto the workspace this session is on, or launch
+  from the dock or the launcher something that already runs outside, and a
+  panel offers to quit it out there and start it again in here. Browsers are
+  asked to quit as a whole, so they keep their session; other programs have
+  their windows closed, and one that will not quit (unsaved work, say) is
+  left where it is. `takeover = false` turns this off.
 * **Main menu**: carries the focused program's name and, for programs that
   export a menu bar over D-Bus (Chromium, Qt), its own menus.
 * The text clipboard is shared with the Wayland session around the nested

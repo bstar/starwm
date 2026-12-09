@@ -6,6 +6,7 @@ use crate::apps::{self, App};
 use crate::bdf::Font;
 use crate::canvas::{Image, BLACK, DARK, LIGHT, WHITE};
 use crate::config::{self, CommandKey, Config};
+use crate::outer::{self, Outer};
 use crate::tiff;
 use std::collections::HashMap;
 use std::error::Error;
@@ -34,7 +35,7 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE_TOOLTIP, _NET_WM_WINDOW_TYPE_MENU,
         _NET_WM_WINDOW_TYPE_DROPDOWN_MENU, _NET_WM_WINDOW_TYPE_POPUP_MENU,
         _NET_WM_WINDOW_TYPE_COMBO, _NET_WM_WINDOW_TYPE_DND,
-        MANAGER, _XSETTINGS_S0, _XSETTINGS_SETTINGS, _NEXTWM_APPMENU, _NEXTWM_RESTART,
+        MANAGER, _XSETTINGS_S0, _XSETTINGS_SETTINGS, _NEXTWM_APPMENU, _NEXTWM_RESTART, _NEXTWM_OUTER,
     }
 }
 
@@ -295,6 +296,25 @@ struct Panel {
     w: i32,
     h: i32,
     pressed: Option<usize>,
+    kind: PanelKind,
+}
+
+enum PanelKind {
+    LogOut,
+    /// A program of the outer desktop that can be moved into this one.
+    Takeover(Box<Takeover>),
+    Notice(String),
+}
+
+struct Takeover {
+    win: outer::Win,
+    name: String,
+    /// What starts the program again in here.
+    command: String,
+    keys: Vec<String>,
+    icon: Image,
+    /// Its dock tile, when it has one.
+    tile: Option<usize>,
 }
 
 enum Drag {
@@ -347,6 +367,7 @@ pub struct Wm {
     icons: Vec<IconTile>,
     menu: Menu,
     appmenus: Option<AppMenus>,
+    outer: Option<Outer>,
     panel: Option<Panel>,
     launcher: Option<Launcher>,
     launches: Vec<Launch>,
@@ -498,6 +519,7 @@ impl Wm {
             crate::busproxy::start();
         }
         FONTCONFIG.get_or_init(|| if cfg.original_fonts { crate::config::session_fontconfig() } else { None });
+        let outer = if cfg.takeover { start_outer(root, atoms._NEXTWM_OUTER) } else { None };
         let appmenus = if cfg.app_menus { start_appmenus(root, atoms._NEXTWM_APPMENU) } else { None };
         let mut wm = Wm {
             conn,
@@ -520,6 +542,7 @@ impl Wm {
             icons: Vec::new(),
             menu,
             appmenus,
+            outer,
             panel: None,
             launcher: None,
             launches: Vec::new(),
@@ -1599,11 +1622,6 @@ impl Wm {
         let keys: Vec<String> = [prog.clone(), app.wm_class.to_lowercase()].into_iter().filter(|k| !k.is_empty()).collect();
         let running =
             self.clients.iter().any(|c| keys.contains(&c.class.to_lowercase()) || keys.contains(&c.instance.to_lowercase()));
-        spawn(&cmd);
-        if running {
-            // Its windows are already here; a new one needs no announcing.
-            return Ok(());
-        }
         let tile = self.dock.iter().position(|t| match t.kind {
             DockKind::App(e) => {
                 let d = &self.cfg.dock[e];
@@ -1611,6 +1629,22 @@ impl Wm {
             }
             _ => false,
         });
+        if !running && !app.terminal {
+            // Running on the outer desktop: starting it again would only
+            // open a window out there. Offer to bring it in.
+            let mut ids = keys.clone();
+            ids.push(app.id.clone());
+            if let Some(win) = self.outside(&ids) {
+                let icon = self.launch_icon(app);
+                let t = Takeover { win, name: app.name.clone(), command: cmd, keys, icon, tile };
+                return self.open_panel(PanelKind::Takeover(Box::new(t)));
+            }
+        }
+        spawn(&cmd);
+        if running {
+            // Its windows are already here; a new one needs no announcing.
+            return Ok(());
+        }
         match tile {
             Some(i) => {
                 self.dock[i].launching = Some(Instant::now());
@@ -2223,18 +2257,28 @@ impl Wm {
 
     // ---- log out panel --------------------------------------------------
 
-    const PANEL_BUTTONS: [(&'static str, i32); 2] = [("Cancel", 172), ("Log Out", 258)];
+    fn panel_buttons(kind: &PanelKind) -> &'static [(&'static str, i32)] {
+        match kind {
+            PanelKind::LogOut => &[("Cancel", 172), ("Log Out", 258)],
+            PanelKind::Takeover(_) => &[("Cancel", 172), ("Move", 258)],
+            PanelKind::Notice(_) => &[("OK", 258)],
+        }
+    }
 
-    fn open_logout_panel(&mut self) -> Res<()> {
+    fn open_panel(&mut self, kind: PanelKind) -> Res<()> {
         if self.panel.is_some() {
             return Ok(());
         }
         let (w, h) = (350, 150);
         let win = self.make_window((self.sw - w) / 2, (self.sh - h) / 3, w, h, LIGHT)?;
         self.conn.map_window(win)?;
-        self.panel = Some(Panel { win, w, h, pressed: None });
+        self.panel = Some(Panel { win, w, h, pressed: None, kind });
         self.restack()?;
         self.draw_panel()
+    }
+
+    fn open_logout_panel(&mut self) -> Res<()> {
+        self.open_panel(PanelKind::LogOut)
     }
 
     fn draw_panel(&self) -> Res<()> {
@@ -2244,11 +2288,22 @@ impl Wm {
         img.bevel(1, 1, p.w - 2, TITLE_H - 2, DARK, BLACK);
         img.fill(1, TITLE_H, p.w - 2, p.h - TITLE_H - 1, LIGHT);
         img.bevel(1, TITLE_H, p.w - 2, p.h - TITLE_H - 1, WHITE, DARK);
-        img.text(&self.bold, 20, TITLE_H + 28, "Log Out", BLACK);
+        let (title, lines) = match &p.kind {
+            PanelKind::LogOut => ("Log Out", vec!["Do you really want to log out?".to_string()]),
+            PanelKind::Takeover(t) => (
+                "Move Here",
+                vec![format!("{} is running on the outer desktop.", t.name), "Quit it there and open it in this one?".to_string()],
+            ),
+            PanelKind::Notice(text) => ("Move Here", vec![text.clone()]),
+        };
+        img.text(&self.bold, 20, TITLE_H + 28, title, BLACK);
         img.hline(12, TITLE_H + 40, p.w - 24, DARK);
         img.hline(12, TITLE_H + 41, p.w - 24, WHITE);
-        img.text(&self.regular, 20, TITLE_H + 64, "Do you really want to log out?", BLACK);
-        for (i, (label, x)) in Self::PANEL_BUTTONS.iter().enumerate() {
+        for (i, line) in lines.iter().enumerate() {
+            let line = self.regular.fit(line, p.w - 40);
+            img.text(&self.regular, 20, TITLE_H + 62 + i as i32 * 16, &line, BLACK);
+        }
+        for (i, (label, x)) in Self::panel_buttons(&p.kind).iter().enumerate() {
             let (bw, bh, y) = (78, 24, p.h - 36);
             let down = p.pressed == Some(i);
             img.fill(*x, y, bw, bh, if down { WHITE } else { LIGHT });
@@ -2260,9 +2315,97 @@ impl Wm {
         self.put(p.win, &img, 0, 0)
     }
 
+    // ---- taking programs over from the outer desktop --------------------
+
+    /// A window out there belonging to a program known by `keys`, when
+    /// take-over is on and the panel is free to ask about it.
+    fn outside(&self, keys: &[String]) -> Option<outer::Win> {
+        if self.panel.is_some() {
+            return None;
+        }
+        self.outer.as_ref()?.find(keys)
+    }
+
+    /// A window of the outer desktop was moved onto our workspace.
+    fn dropped(&mut self, win: outer::Win) -> Res<()> {
+        let id = win.app_id.to_lowercase();
+        let found = apps::load_apps().into_iter().find(|a| {
+            !a.terminal && (a.id == id || a.wm_class.to_lowercase() == id || apps::program(&a.exec).to_lowercase() == id)
+        });
+        let (name, command, mut keys, icon) = match &found {
+            Some(a) => {
+                let keys = vec![apps::program(&a.exec).to_lowercase(), a.wm_class.to_lowercase()];
+                (a.name.clone(), apps::command_line(&a.exec), keys, self.launch_icon(a))
+            }
+            None => {
+                let Some(command) = outer::command_of(win.pid) else { return Ok(()) };
+                let icon = self.app_icon(&win.app_id);
+                (win.app_id.clone(), command, Vec::new(), icon)
+            }
+        };
+        keys.push(id);
+        keys.retain(|k| !k.is_empty());
+        let tile = self.dock.iter().position(|t| match t.kind {
+            DockKind::App(e) => self.cfg.dock[e].classes.iter().any(|c| keys.contains(c)),
+            _ => false,
+        });
+        self.open_panel(PanelKind::Takeover(Box::new(Takeover { win, name, command, keys, icon, tile })))
+    }
+
+    fn take_over(&mut self, t: Takeover) -> Res<()> {
+        if self.outer.is_none() {
+            return Ok(());
+        }
+        let mut launch = 0;
+        match t.tile {
+            Some(i) => {
+                self.dock[i].launching = Some(Instant::now());
+                self.draw_dock_tile(i)?;
+            }
+            None => {
+                self.launch_id += 1;
+                launch = self.launch_id;
+                self.launches.push(Launch { id: launch, keys: t.keys, icon: t.icon, since: Instant::now() });
+            }
+        }
+        let command = t.command;
+        if let Some(outer) = &self.outer {
+            outer.take_over(&t.win, t.name, launch, move || spawn(&command));
+        }
+        self.sync()
+    }
+
+    fn outer_news(&mut self) -> Res<()> {
+        loop {
+            let msg = match &self.outer {
+                Some(o) => o.rx.try_recv(),
+                None => return Ok(()),
+            };
+            match msg {
+                Ok(outer::Msg::Dropped(win)) => {
+                    if self.panel.is_none() {
+                        self.dropped(win)?;
+                    }
+                }
+                Ok(outer::Msg::Failed(name, launch)) => {
+                    self.launches.retain(|l| l.id != launch);
+                    for t in &mut self.dock {
+                        t.launching = None;
+                    }
+                    self.sync()?;
+                    if let Some(p) = self.panel.take() {
+                        self.conn.destroy_window(p.win)?;
+                    }
+                    self.open_panel(PanelKind::Notice(format!("{name} did not quit, so it stays where it is.")))?;
+                }
+                Err(_) => return Ok(()),
+            }
+        }
+    }
+
     fn panel_hit(&self, ex: i32, ey: i32) -> Option<usize> {
         let p = self.panel.as_ref()?;
-        Self::PANEL_BUTTONS
+        Self::panel_buttons(&p.kind)
             .iter()
             .position(|(_, x)| ex >= *x && ex < x + 78 && ey >= p.h - 36 && ey < p.h - 12)
     }
@@ -2397,6 +2540,17 @@ impl Wm {
                         let wins = self.entry_windows(entry);
                         self.activate(&wins)?;
                     } else if self.dock[i].launching.is_none() {
+                        // Running on the outer desktop: it would only open
+                        // a window out there. Offer to bring it in.
+                        let d = &self.cfg.dock[entry];
+                        let mut keys = d.classes.clone();
+                        keys.push(apps::program(&d.command).to_lowercase());
+                        if let Some(win) = self.outside(&keys) {
+                            let (name, command) = (win.app_id.clone(), d.command.clone());
+                            let icon = self.assets.get(&d.icon.clone()).unwrap_or_else(|| self.label_icon(&name));
+                            let t = Takeover { win, name, command, keys, icon, tile: Some(i) };
+                            return self.open_panel(PanelKind::Takeover(Box::new(t)));
+                        }
                         spawn(&self.cfg.dock[entry].command);
                         self.dock[i].launching = Some(Instant::now());
                         self.draw_dock_tile(i)?;
@@ -2594,15 +2748,16 @@ impl Wm {
             Drag::Menu => self.menu_release()?,
             Drag::Panel => {
                 if let Some(p) = self.panel.take() {
-                    match p.pressed {
-                        Some(1) => self.running = false,
-                        Some(_) => {}
-                        None => {
-                            self.panel = Some(p);
-                            return Ok(());
-                        }
-                    }
+                    let Some(pressed) = p.pressed else {
+                        self.panel = Some(p);
+                        return Ok(());
+                    };
                     self.conn.destroy_window(p.win)?;
+                    match p.kind {
+                        PanelKind::LogOut if pressed == 1 => self.running = false,
+                        PanelKind::Takeover(t) if pressed == 1 => self.take_over(*t)?,
+                        _ => {}
+                    }
                 }
             }
             Drag::Dock { orig, .. } => {
@@ -2693,6 +2848,9 @@ impl Wm {
         if e.type_ == a._NEXTWM_APPMENU {
             // A window registered or withdrew its menus.
             return self.update_menu();
+        }
+        if e.type_ == a._NEXTWM_OUTER {
+            return self.outer_news();
         }
         if e.type_ == a._NEXTWM_RESTART {
             self.restart = true;
@@ -2904,6 +3062,16 @@ fn start_appmenus(root: Window, atom: Atom) -> Option<AppMenus> {
         let _ = poke.flush();
     };
     AppMenus::start(notify).map_err(|e| eprintln!("nextwm: application menus are off: {e}")).ok()
+}
+
+/// Start watching the outer desktop; like the menus, it pokes the event loop.
+fn start_outer(root: Window, atom: Atom) -> Option<Outer> {
+    let (poke, _) = x11rb::connect(None).ok()?;
+    Outer::start(move || {
+        let ev = ClientMessageEvent::new(32, root, atom, [0u32; 5]);
+        let _ = poke.send_event(false, root, EventMask::SUBSTRUCTURE_NOTIFY, ev);
+        let _ = poke.flush();
+    })
 }
 
 /// An XSETTINGS property holding string settings (little-endian).
