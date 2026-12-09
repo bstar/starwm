@@ -1900,7 +1900,15 @@ impl Wm {
             if self.focused != Some(win) || self.clients.last().map(|c| c.win) != Some(win) {
                 self.focus(Some(win))?;
             }
-            if e.detail == 3 && self.resize_by_key(win, u16::from(e.state), rx, ry)? {
+            let held = self.cmd_mask != 0 && u16::from(e.state) & self.cmd_mask != 0;
+            let moved = e.detail == 1 && held && !self.clients[i].fullscreen;
+            if moved {
+                // Command key and the left button: move it from anywhere.
+                let i = self.idx(win).unwrap();
+                let c = &self.clients[i];
+                self.drag = Drag::Move { win, dx: rx - c.x, dy: ry - c.y };
+            }
+            if moved || e.detail == 3 && self.resize_by_key(win, u16::from(e.state), rx, ry)? {
                 // The click is ours: keep the pointer for the drag.
                 let mask = EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION;
                 self.conn.change_active_pointer_grab(NONE, e.time, mask)?;
