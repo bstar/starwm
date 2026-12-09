@@ -24,7 +24,7 @@ type Res<T> = Result<T, Box<dyn Error>>;
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
         WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, WM_CHANGE_STATE,
-        UTF8_STRING, _MOTIF_WM_HINTS,
+        UTF8_STRING,
         _NET_SUPPORTED, _NET_SUPPORTING_WM_CHECK, _NET_WM_NAME, _NET_ACTIVE_WINDOW,
         _NET_CLIENT_LIST, _NET_CLOSE_WINDOW, _NET_FRAME_EXTENTS, _NET_WM_ICON,
         _NET_WM_STATE, _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_HIDDEN,
@@ -758,7 +758,7 @@ impl Wm {
             a._NET_WM_WINDOW_TYPE_COMBO,
             a._NET_WM_WINDOW_TYPE_DND,
         ];
-        let decorated = !types.iter().any(|t| undecorated.contains(t)) && !self.motif_bare(win);
+        let decorated = !types.iter().any(|t| undecorated.contains(t));
         let panel = transient_for.is_some()
             || types.contains(&a._NET_WM_WINDOW_TYPE_DIALOG)
             || types.contains(&a._NET_WM_WINDOW_TYPE_UTILITY);
@@ -976,12 +976,6 @@ impl Wm {
         self.send_configure(win)?;
         self.draw_frame(i)?;
         Ok(())
-    }
-
-    /// Whether the client asks, the Motif way, to have no frame at all.
-    fn motif_bare(&self, win: Window) -> bool {
-        let h = self.prop32(win, self.atoms._MOTIF_WM_HINTS);
-        h.len() >= 3 && h[0] & 2 != 0 && h[2] == 0
     }
 
     fn set_fullscreen(&mut self, win: Window, on: bool) -> Res<()> {
@@ -2213,15 +2207,6 @@ impl Wm {
             let was = self.clients[i].resizable();
             self.clients[i].hints = self.read_hints(e.window);
             if was != self.clients[i].resizable() {
-                self.apply_geometry(e.window)?;
-            }
-        } else if e.atom == a._MOTIF_WM_HINTS {
-            // Only a frame we gave or would give is its to refuse.
-            let bare = self.motif_bare(e.window);
-            let types = self.prop32(e.window, a._NET_WM_WINDOW_TYPE);
-            let normal = types.is_empty() || types.contains(&a._NET_WM_WINDOW_TYPE_NORMAL) || types.contains(&a._NET_WM_WINDOW_TYPE_DIALOG) || types.contains(&a._NET_WM_WINDOW_TYPE_UTILITY);
-            if normal && self.clients[i].decorated == bare {
-                self.clients[i].decorated = !bare;
                 self.apply_geometry(e.window)?;
             }
         } else if e.atom == a._NET_WM_ICON {
