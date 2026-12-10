@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=XSession
+Name=NeXTSTEP
+Comment=nextwm, a NeXTSTEP 3.0 look-alike window manager
+Exec=nextwm
+DesktopNames=nextwm

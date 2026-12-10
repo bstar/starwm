@@ -81,6 +81,24 @@ To give it a workspace of its own under niri:
         open-fullscreen true
     }
 
+### As a session of its own
+
+On an X server of its own, nextwm is the whole desktop. `share/xsessions/nextwm.desktop`
+is the session file a login screen lists; `nextwm` has to be on the session's
+`PATH`:
+
+    sudo install -Dm644 share/xsessions/nextwm.desktop /usr/local/share/xsessions/nextwm.desktop
+
+SDDM, LightDM and GDM read that directory, as does the login screen of
+[niri-on-omarchy](https://github.com/bstar/niri-on-omarchy). From a console,
+`startx /path/to/nextwm` does the same. **Log Out** in the main menu ends the
+session.
+
+It is a window manager and nothing more: the screen is the X server's as it
+comes up, one rectangle at the monitor's own resolution, unscaled. Set the
+layout, a lower resolution or a scale with `xrandr` in `~/.xprofile`, which
+login screens run first.
+
 ## Using it
 
 * **Windows**: title bar with miniaturize (left) and close (right) buttons,
