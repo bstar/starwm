@@ -705,10 +705,19 @@ impl Wm {
         }
         // Adopt windows that already exist.
         let tree = wm.conn.query_tree(root)?.reply()?;
+        // Windows left unmapped in the iconic state were minimized under
+        // the scheme before this one, and stay so.
         for w in tree.children {
-            let attrs = wm.conn.get_window_attributes(w)?.reply();
-            if attrs.is_ok_and(|a| !a.override_redirect && a.map_state == MapState::VIEWABLE) {
+            let Ok(a) = wm.conn.get_window_attributes(w)?.reply() else { continue };
+            if a.override_redirect {
+                continue;
+            }
+            let iconic = a.map_state == MapState::UNMAPPED && wm.prop32(w, wm.atoms.WM_STATE).first() == Some(&3);
+            if a.map_state == MapState::VIEWABLE || iconic {
                 wm.manage(w)?;
+            }
+            if iconic {
+                wm.minimize(w)?;
             }
         }
         wm.sync()?;
@@ -3364,7 +3373,7 @@ impl Wm {
             }
             Event::MappingNotify(_) => self.load_keymap()?,
             Event::Error(err) => {
-                if std::env::var_os("WARPWM_DEBUG").is_some() {
+                if std::env::var_os("NEXTWM_DEBUG").is_some() {
                     eprintln!("nextwm: X error: {err:?}");
                 }
             }
@@ -3423,17 +3432,30 @@ impl Wm {
             self.unmanage_quiet(w)?;
         }
         self.conn.set_input_focus(InputFocus::POINTER_ROOT, self.root, CURRENT_TIME)?;
-        self.conn.flush()?;
+        // Wait for the server to carry all that out: a minimized window is
+        // out of the save-set, and if this connection closed before its
+        // reparent the server would destroy it with the frame.
+        self.conn.get_input_focus()?.reply()?;
         Ok(())
     }
 
     fn unmanage_quiet(&mut self, win: Window) -> Res<()> {
         if let Some(i) = self.idx(win) {
             let c = self.clients.remove(i);
+            // A minimized window stays so across a restart, unmapped in the
+            // iconic state; otherwise it must be visible to the next window
+            // manager, which only adopts mapped windows.
+            let iconic = self.restart && !c.visible();
+            if iconic {
+                // Out of the save-set too, or the server maps it again when
+                // this connection closes.
+                self.conn.change_save_set(SetMode::DELETE, win)?;
+                self.conn.unmap_window(win)?;
+            }
             self.conn.reparent_window(win, self.root, (c.x + c.left()) as i16, (c.y + c.top()) as i16)?;
-            // Minimized windows must be visible to the next window manager,
-            // which only adopts mapped windows.
-            self.conn.map_window(win)?;
+            if !iconic {
+                self.conn.map_window(win)?;
+            }
             self.conn.destroy_window(c.frame)?;
         }
         Ok(())
