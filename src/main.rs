@@ -9,7 +9,6 @@ mod import;
 mod tiff;
 mod ufs;
 mod apps;
-mod outer;
 mod wm;
 
 use std::path::{Path, PathBuf};

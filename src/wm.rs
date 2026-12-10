@@ -6,7 +6,6 @@ use crate::apps::{self, App};
 use crate::bdf::Font;
 use crate::canvas::{Image, BLACK, DARK, LIGHT, WHITE};
 use crate::config::{self, CommandKey, Config};
-use crate::outer::{self, Outer};
 use crate::tiff;
 use std::collections::HashMap;
 use std::error::Error;
@@ -28,14 +27,14 @@ x11rb::atom_manager! {
         UTF8_STRING,
         _NET_SUPPORTED, _NET_SUPPORTING_WM_CHECK, _NET_WM_NAME, _NET_ACTIVE_WINDOW,
         _NET_CLIENT_LIST, _NET_CLOSE_WINDOW, _NET_FRAME_EXTENTS, _NET_WM_ICON,
-        _NET_WM_PID, _NET_WM_STATE, _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_HIDDEN,
+        _NET_WM_STATE, _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_HIDDEN,
         _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_NORMAL, _NET_WM_WINDOW_TYPE_DIALOG,
         _NET_WM_WINDOW_TYPE_UTILITY, _NET_WM_WINDOW_TYPE_DOCK, _NET_WM_WINDOW_TYPE_DESKTOP,
         _NET_WM_WINDOW_TYPE_SPLASH, _NET_WM_WINDOW_TYPE_NOTIFICATION,
         _NET_WM_WINDOW_TYPE_TOOLTIP, _NET_WM_WINDOW_TYPE_MENU,
         _NET_WM_WINDOW_TYPE_DROPDOWN_MENU, _NET_WM_WINDOW_TYPE_POPUP_MENU,
         _NET_WM_WINDOW_TYPE_COMBO, _NET_WM_WINDOW_TYPE_DND,
-        MANAGER, _XSETTINGS_S0, _XSETTINGS_SETTINGS, _NEXTWM_APPMENU, _NEXTWM_RESTART, _NEXTWM_OUTER,
+        MANAGER, _XSETTINGS_S0, _XSETTINGS_SETTINGS, _NEXTWM_APPMENU, _NEXTWM_RESTART,
     }
 }
 
@@ -233,7 +232,6 @@ enum Action {
     ArrangeInFront,
     LogOut,
     Launcher,
-    MoveOut,
 }
 
 #[derive(Clone, PartialEq)]
@@ -302,20 +300,6 @@ struct Panel {
 
 enum PanelKind {
     LogOut,
-    /// A program of the outer desktop that can be moved into this one.
-    Takeover(Box<Takeover>),
-    Notice(String),
-}
-
-struct Takeover {
-    win: outer::Win,
-    name: String,
-    /// What starts the program again in here.
-    command: String,
-    keys: Vec<String>,
-    icon: Image,
-    /// Its dock tile, when it has one.
-    tile: Option<usize>,
 }
 
 enum Drag {
@@ -368,7 +352,6 @@ pub struct Wm {
     icons: Vec<IconTile>,
     menu: Menu,
     appmenus: Option<AppMenus>,
-    outer: Option<Outer>,
     panel: Option<Panel>,
     launcher: Option<Launcher>,
     launches: Vec<Launch>,
@@ -429,7 +412,7 @@ fn spawn(cmd: &str) {
 }
 
 /// The main menu: the application's own menus, then the standard items.
-fn main_menu(mut items: Vec<MenuItem>, nested: bool) -> Vec<MenuItem> {
+fn main_menu(mut items: Vec<MenuItem>) -> Vec<MenuItem> {
     let item = |label: &str, key, action| MenuItem {
         label: label.to_string(),
         key,
@@ -451,10 +434,6 @@ fn main_menu(mut items: Vec<MenuItem>, nested: bool) -> Vec<MenuItem> {
         },
         item("Hide", "h", Action::Hide),
     ]);
-    if nested {
-        // Back to the desktop this session is nested in.
-        items.push(item("Move Outside", "", Action::MoveOut));
-    }
     items.extend([item("Quit", "q", Action::QuitApp), item("Log Out", "", Action::LogOut)]);
     items
 }
@@ -511,12 +490,11 @@ impl Wm {
         conn.clear_area(false, root, 0, 0, 0, 0)?;
 
         let assets = Assets { dir: config::data_dir(), mono: cfg.mono, cache: HashMap::new() };
-        let outer = if cfg.takeover { start_outer(root, atoms._NEXTWM_OUTER) } else { None };
         let menu = Menu {
             x: 0,
             y: 0,
             title: "Workspace".to_string(),
-            items: main_menu(Vec::new(), outer.is_some()),
+            items: main_menu(Vec::new()),
             levels: Vec::new(),
             app: None,
         };
@@ -546,7 +524,6 @@ impl Wm {
             icons: Vec::new(),
             menu,
             appmenus,
-            outer,
             panel: None,
             launcher: None,
             launches: Vec::new(),
@@ -1633,17 +1610,6 @@ impl Wm {
             }
             _ => false,
         });
-        if !running && !app.terminal {
-            // Running on the outer desktop: starting it again would only
-            // open a window out there. Offer to bring it in.
-            let mut ids = keys.clone();
-            ids.push(app.id.clone());
-            if let Some(win) = self.outside(&ids) {
-                let icon = self.launch_icon(app);
-                let t = Takeover { win, name: app.name.clone(), command: cmd, keys, icon, tile };
-                return self.open_panel(PanelKind::Takeover(Box::new(t)));
-            }
-        }
         spawn(&cmd);
         if running {
             // Its windows are already here; a new one needs no announcing.
@@ -2070,7 +2036,6 @@ impl Wm {
             }
             Action::LogOut => self.open_logout_panel()?,
             Action::Launcher => self.toggle_launcher()?,
-            Action::MoveOut => self.move_out()?,
         }
         Ok(())
     }
@@ -2248,7 +2213,7 @@ impl Wm {
             app = [Some(c.win), c.transient_for].into_iter().flatten().find(|w| menus.is_some_and(|m| m.has(*w)));
         }
         let exported = app.and_then(|w| self.appmenus.as_ref()?.layout(w));
-        let items = main_menu(exported.unwrap_or_default().iter().map(app_item).collect(), self.outer.is_some());
+        let items = main_menu(exported.unwrap_or_default().iter().map(app_item).collect());
         if title == self.menu.title && items == self.menu.items && app == self.menu.app {
             return Ok(());
         }
@@ -2265,8 +2230,6 @@ impl Wm {
     fn panel_buttons(kind: &PanelKind) -> &'static [(&'static str, i32)] {
         match kind {
             PanelKind::LogOut => &[("Cancel", 172), ("Log Out", 258)],
-            PanelKind::Takeover(_) => &[("Cancel", 172), ("Move", 258)],
-            PanelKind::Notice(_) => &[("OK", 258)],
         }
     }
 
@@ -2286,57 +2249,7 @@ impl Wm {
     fn panel_text(&self, kind: &PanelKind) -> (&'static str, Vec<String>) {
         match kind {
             PanelKind::LogOut => ("Log Out", vec!["Do you really want to log out?".to_string()]),
-            PanelKind::Takeover(t) => {
-                let mut lines = vec![
-                    format!("{} is running on the outer desktop.", t.name),
-                    "Quit it there and open it in this one?".to_string(),
-                ];
-                // A program is one process: its windows cannot be split up.
-                let n = self.outer.as_ref().map_or(1, |o| o.windows_of(&t.win));
-                if n > 1 {
-                    lines.push(format!("All {n} of its windows will move."));
-                }
-                ("Move Here", lines)
-            }
-            PanelKind::Notice(text) => ("Move", vec![text.clone()]),
         }
-    }
-
-    /// Send the focused program back to the outer desktop: quit it here
-    /// and have the compositor start it out there.
-    fn move_out(&mut self) -> Res<()> {
-        let Some(i) = self.focused.and_then(|w| self.idx(w)) else { return Ok(()) };
-        if self.outer.is_none() {
-            return Ok(());
-        }
-        let (class, instance, win) = (self.clients[i].class.clone(), self.clients[i].instance.to_lowercase(), self.clients[i].win);
-        let pid = self.prop32(win, self.atoms._NET_WM_PID).first().map_or(0, |p| *p as i32);
-        if pid <= 1 {
-            return self.open_panel(PanelKind::Notice(format!("{class} does not say which process it is.")));
-        }
-        let lc = class.to_lowercase();
-        let found = apps::load_apps().into_iter().find(|a| {
-            let names = [a.id.clone(), a.wm_class.to_lowercase(), apps::program(&a.exec).to_lowercase()];
-            !a.terminal && (names.contains(&lc) || names.contains(&instance))
-        });
-        let (name, command) = match found {
-            Some(a) => (a.name.clone(), apps::command_line(&a.exec)),
-            None => match outer::command_of(pid) {
-                Some(c) => (class.clone(), c),
-                None => return Ok(()),
-            },
-        };
-        let by_signal = outer::quits_by_signal(&class) || outer::quits_by_signal(&instance);
-        if !by_signal {
-            let wins: Vec<Window> = self.clients.iter().filter(|c| c.class == class).map(|c| c.win).collect();
-            for w in wins {
-                self.close(w)?;
-            }
-        }
-        if let Some(outer) = &self.outer {
-            outer.send_out(pid, by_signal, name, command);
-        }
-        Ok(())
     }
 
     fn open_logout_panel(&mut self) -> Res<()> {
@@ -2368,94 +2281,6 @@ impl Wm {
             img.text(&self.regular, x + (bw - self.regular.width(label)) / 2, y + 16, label, BLACK);
         }
         self.put(p.win, &img, 0, 0)
-    }
-
-    // ---- taking programs over from the outer desktop --------------------
-
-    /// A window out there belonging to a program known by `keys`, when
-    /// take-over is on and the panel is free to ask about it.
-    fn outside(&self, keys: &[String]) -> Option<outer::Win> {
-        if self.panel.is_some() {
-            return None;
-        }
-        self.outer.as_ref()?.find(keys)
-    }
-
-    /// A window of the outer desktop was moved onto our workspace.
-    fn dropped(&mut self, win: outer::Win) -> Res<()> {
-        let id = win.app_id.to_lowercase();
-        let found = apps::load_apps().into_iter().find(|a| {
-            !a.terminal && (a.id == id || a.wm_class.to_lowercase() == id || apps::program(&a.exec).to_lowercase() == id)
-        });
-        let (name, command, mut keys, icon) = match &found {
-            Some(a) => {
-                let keys = vec![apps::program(&a.exec).to_lowercase(), a.wm_class.to_lowercase()];
-                (a.name.clone(), apps::command_line(&a.exec), keys, self.launch_icon(a))
-            }
-            None => {
-                let Some(command) = outer::command_of(win.pid) else { return Ok(()) };
-                let icon = self.app_icon(&win.app_id);
-                (win.app_id.clone(), command, Vec::new(), icon)
-            }
-        };
-        keys.push(id);
-        keys.retain(|k| !k.is_empty());
-        let tile = self.dock.iter().position(|t| match t.kind {
-            DockKind::App(e) => self.cfg.dock[e].classes.iter().any(|c| keys.contains(c)),
-            _ => false,
-        });
-        self.open_panel(PanelKind::Takeover(Box::new(Takeover { win, name, command, keys, icon, tile })))
-    }
-
-    fn take_over(&mut self, t: Takeover) -> Res<()> {
-        if self.outer.is_none() {
-            return Ok(());
-        }
-        let mut launch = 0;
-        match t.tile {
-            Some(i) => {
-                self.dock[i].launching = Some(Instant::now());
-                self.draw_dock_tile(i)?;
-            }
-            None => {
-                self.launch_id += 1;
-                launch = self.launch_id;
-                self.launches.push(Launch { id: launch, keys: t.keys, icon: t.icon, since: Instant::now() });
-            }
-        }
-        let command = t.command;
-        if let Some(outer) = &self.outer {
-            outer.take_over(&t.win, t.name, launch, move || spawn(&command));
-        }
-        self.sync()
-    }
-
-    fn outer_news(&mut self) -> Res<()> {
-        loop {
-            let msg = match &self.outer {
-                Some(o) => o.rx.try_recv(),
-                None => return Ok(()),
-            };
-            match msg {
-                Ok(outer::Msg::Dropped(win)) => {
-                    if self.panel.is_none() {
-                        self.dropped(win)?;
-                    }
-                }
-                Ok(outer::Msg::Failed(name, launch)) => {
-                    self.launches.retain(|l| l.id != launch);
-                    for t in &mut self.dock {
-                        t.launching = None;
-                    }
-                    self.sync()?;
-                    if let Some(p) = self.panel.take() {
-                        self.conn.destroy_window(p.win)?;
-                    }
-                    self.open_panel(PanelKind::Notice(format!("{name} did not quit, so it stays where it is.")))?;
-                }
-                Err(_) => return Ok(()),
-            }
-        }
     }
 
     fn panel_hit(&self, ex: i32, ey: i32) -> Option<usize> {
@@ -2595,17 +2420,6 @@ impl Wm {
                         let wins = self.entry_windows(entry);
                         self.activate(&wins)?;
                     } else if self.dock[i].launching.is_none() {
-                        // Running on the outer desktop: it would only open
-                        // a window out there. Offer to bring it in.
-                        let d = &self.cfg.dock[entry];
-                        let mut keys = d.classes.clone();
-                        keys.push(apps::program(&d.command).to_lowercase());
-                        if let Some(win) = self.outside(&keys) {
-                            let (name, command) = (win.app_id.clone(), d.command.clone());
-                            let icon = self.assets.get(&d.icon.clone()).unwrap_or_else(|| self.label_icon(&name));
-                            let t = Takeover { win, name, command, keys, icon, tile: Some(i) };
-                            return self.open_panel(PanelKind::Takeover(Box::new(t)));
-                        }
                         spawn(&self.cfg.dock[entry].command);
                         self.dock[i].launching = Some(Instant::now());
                         self.draw_dock_tile(i)?;
@@ -2810,7 +2624,6 @@ impl Wm {
                     self.conn.destroy_window(p.win)?;
                     match p.kind {
                         PanelKind::LogOut if pressed == 1 => self.running = false,
-                        PanelKind::Takeover(t) if pressed == 1 => self.take_over(*t)?,
                         _ => {}
                     }
                 }
@@ -2903,9 +2716,6 @@ impl Wm {
         if e.type_ == a._NEXTWM_APPMENU {
             // A window registered or withdrew its menus.
             return self.update_menu();
-        }
-        if e.type_ == a._NEXTWM_OUTER {
-            return self.outer_news();
         }
         if e.type_ == a._NEXTWM_RESTART {
             self.restart = true;
@@ -3117,16 +2927,6 @@ fn start_appmenus(root: Window, atom: Atom) -> Option<AppMenus> {
         let _ = poke.flush();
     };
     AppMenus::start(notify).map_err(|e| eprintln!("nextwm: application menus are off: {e}")).ok()
-}
-
-/// Start watching the outer desktop; like the menus, it pokes the event loop.
-fn start_outer(root: Window, atom: Atom) -> Option<Outer> {
-    let (poke, _) = x11rb::connect(None).ok()?;
-    Outer::start(move || {
-        let ev = ClientMessageEvent::new(32, root, atom, [0u32; 5]);
-        let _ = poke.send_event(false, root, EventMask::SUBSTRUCTURE_NOTIFY, ev);
-        let _ = poke.flush();
-    })
 }
 
 /// An XSETTINGS property holding string settings (little-endian).
