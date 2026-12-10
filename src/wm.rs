@@ -28,7 +28,7 @@ x11rb::atom_manager! {
         UTF8_STRING,
         _NET_SUPPORTED, _NET_SUPPORTING_WM_CHECK, _NET_WM_NAME, _NET_ACTIVE_WINDOW,
         _NET_CLIENT_LIST, _NET_CLOSE_WINDOW, _NET_FRAME_EXTENTS, _NET_WM_ICON,
-        _NET_WM_STATE, _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_HIDDEN,
+        _NET_WM_PID, _NET_WM_STATE, _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_HIDDEN,
         _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_NORMAL, _NET_WM_WINDOW_TYPE_DIALOG,
         _NET_WM_WINDOW_TYPE_UTILITY, _NET_WM_WINDOW_TYPE_DOCK, _NET_WM_WINDOW_TYPE_DESKTOP,
         _NET_WM_WINDOW_TYPE_SPLASH, _NET_WM_WINDOW_TYPE_NOTIFICATION,
@@ -233,6 +233,7 @@ enum Action {
     ArrangeInFront,
     LogOut,
     Launcher,
+    MoveOut,
 }
 
 #[derive(Clone, PartialEq)]
@@ -428,7 +429,7 @@ fn spawn(cmd: &str) {
 }
 
 /// The main menu: the application's own menus, then the standard items.
-fn main_menu(mut items: Vec<MenuItem>) -> Vec<MenuItem> {
+fn main_menu(mut items: Vec<MenuItem>, nested: bool) -> Vec<MenuItem> {
     let item = |label: &str, key, action| MenuItem {
         label: label.to_string(),
         key,
@@ -449,9 +450,12 @@ fn main_menu(mut items: Vec<MenuItem>) -> Vec<MenuItem> {
             ],
         },
         item("Hide", "h", Action::Hide),
-        item("Quit", "q", Action::QuitApp),
-        item("Log Out", "", Action::LogOut),
     ]);
+    if nested {
+        // Back to the desktop this session is nested in.
+        items.push(item("Move Outside", "", Action::MoveOut));
+    }
+    items.extend([item("Quit", "q", Action::QuitApp), item("Log Out", "", Action::LogOut)]);
     items
 }
 
@@ -507,11 +511,12 @@ impl Wm {
         conn.clear_area(false, root, 0, 0, 0, 0)?;
 
         let assets = Assets { dir: config::data_dir(), mono: cfg.mono, cache: HashMap::new() };
+        let outer = if cfg.takeover { start_outer(root, atoms._NEXTWM_OUTER) } else { None };
         let menu = Menu {
             x: 0,
             y: 0,
             title: "Workspace".to_string(),
-            items: main_menu(Vec::new()),
+            items: main_menu(Vec::new(), outer.is_some()),
             levels: Vec::new(),
             app: None,
         };
@@ -519,7 +524,6 @@ impl Wm {
             crate::busproxy::start();
         }
         FONTCONFIG.get_or_init(|| if cfg.original_fonts { crate::config::session_fontconfig() } else { None });
-        let outer = if cfg.takeover { start_outer(root, atoms._NEXTWM_OUTER) } else { None };
         let appmenus = if cfg.app_menus { start_appmenus(root, atoms._NEXTWM_APPMENU) } else { None };
         let mut wm = Wm {
             conn,
@@ -2066,6 +2070,7 @@ impl Wm {
             }
             Action::LogOut => self.open_logout_panel()?,
             Action::Launcher => self.toggle_launcher()?,
+            Action::MoveOut => self.move_out()?,
         }
         Ok(())
     }
@@ -2243,7 +2248,7 @@ impl Wm {
             app = [Some(c.win), c.transient_for].into_iter().flatten().find(|w| menus.is_some_and(|m| m.has(*w)));
         }
         let exported = app.and_then(|w| self.appmenus.as_ref()?.layout(w));
-        let items = main_menu(exported.unwrap_or_default().iter().map(app_item).collect());
+        let items = main_menu(exported.unwrap_or_default().iter().map(app_item).collect(), self.outer.is_some());
         if title == self.menu.title && items == self.menu.items && app == self.menu.app {
             return Ok(());
         }
@@ -2269,12 +2274,69 @@ impl Wm {
         if self.panel.is_some() {
             return Ok(());
         }
-        let (w, h) = (350, 150);
+        let lines = self.panel_text(&kind).1.len() as i32;
+        let (w, h) = (350, 150 + 16 * (lines - 2).max(0));
         let win = self.make_window((self.sw - w) / 2, (self.sh - h) / 3, w, h, LIGHT)?;
         self.conn.map_window(win)?;
         self.panel = Some(Panel { win, w, h, pressed: None, kind });
         self.restack()?;
         self.draw_panel()
+    }
+
+    fn panel_text(&self, kind: &PanelKind) -> (&'static str, Vec<String>) {
+        match kind {
+            PanelKind::LogOut => ("Log Out", vec!["Do you really want to log out?".to_string()]),
+            PanelKind::Takeover(t) => {
+                let mut lines = vec![
+                    format!("{} is running on the outer desktop.", t.name),
+                    "Quit it there and open it in this one?".to_string(),
+                ];
+                // A program is one process: its windows cannot be split up.
+                let n = self.outer.as_ref().map_or(1, |o| o.windows_of(&t.win));
+                if n > 1 {
+                    lines.push(format!("All {n} of its windows will move."));
+                }
+                ("Move Here", lines)
+            }
+            PanelKind::Notice(text) => ("Move", vec![text.clone()]),
+        }
+    }
+
+    /// Send the focused program back to the outer desktop: quit it here
+    /// and have the compositor start it out there.
+    fn move_out(&mut self) -> Res<()> {
+        let Some(i) = self.focused.and_then(|w| self.idx(w)) else { return Ok(()) };
+        if self.outer.is_none() {
+            return Ok(());
+        }
+        let (class, instance, win) = (self.clients[i].class.clone(), self.clients[i].instance.to_lowercase(), self.clients[i].win);
+        let pid = self.prop32(win, self.atoms._NET_WM_PID).first().map_or(0, |p| *p as i32);
+        if pid <= 1 {
+            return self.open_panel(PanelKind::Notice(format!("{class} does not say which process it is.")));
+        }
+        let lc = class.to_lowercase();
+        let found = apps::load_apps().into_iter().find(|a| {
+            let names = [a.id.clone(), a.wm_class.to_lowercase(), apps::program(&a.exec).to_lowercase()];
+            !a.terminal && (names.contains(&lc) || names.contains(&instance))
+        });
+        let (name, command) = match found {
+            Some(a) => (a.name.clone(), apps::command_line(&a.exec)),
+            None => match outer::command_of(pid) {
+                Some(c) => (class.clone(), c),
+                None => return Ok(()),
+            },
+        };
+        let by_signal = outer::quits_by_signal(&class) || outer::quits_by_signal(&instance);
+        if !by_signal {
+            let wins: Vec<Window> = self.clients.iter().filter(|c| c.class == class).map(|c| c.win).collect();
+            for w in wins {
+                self.close(w)?;
+            }
+        }
+        if let Some(outer) = &self.outer {
+            outer.send_out(pid, by_signal, name, command);
+        }
+        Ok(())
     }
 
     fn open_logout_panel(&mut self) -> Res<()> {
@@ -2288,14 +2350,7 @@ impl Wm {
         img.bevel(1, 1, p.w - 2, TITLE_H - 2, DARK, BLACK);
         img.fill(1, TITLE_H, p.w - 2, p.h - TITLE_H - 1, LIGHT);
         img.bevel(1, TITLE_H, p.w - 2, p.h - TITLE_H - 1, WHITE, DARK);
-        let (title, lines) = match &p.kind {
-            PanelKind::LogOut => ("Log Out", vec!["Do you really want to log out?".to_string()]),
-            PanelKind::Takeover(t) => (
-                "Move Here",
-                vec![format!("{} is running on the outer desktop.", t.name), "Quit it there and open it in this one?".to_string()],
-            ),
-            PanelKind::Notice(text) => ("Move Here", vec![text.clone()]),
-        };
+        let (title, lines) = self.panel_text(&p.kind);
         img.text(&self.bold, 20, TITLE_H + 28, title, BLACK);
         img.hline(12, TITLE_H + 40, p.w - 24, DARK);
         img.hline(12, TITLE_H + 41, p.w - 24, WHITE);

@@ -114,6 +114,11 @@ pub fn command_of(pid: i32) -> Option<String> {
     (!args.is_empty()).then(|| args.join(" "))
 }
 
+pub fn quits_by_signal(name: &str) -> bool {
+    let name = name.to_lowercase();
+    QUIT_BY_SIGNAL.iter().any(|k| name.contains(k))
+}
+
 impl Outer {
     /// Start watching. `None` when the outer desktop is not niri.
     pub fn start(notify: impl Fn() + Send + Sync + 'static) -> Option<Outer> {
@@ -157,6 +162,29 @@ impl Outer {
     pub fn find(&self, keys: &[String]) -> Option<Win> {
         let wins = self.wins.lock().unwrap();
         wins.values().find(|w| !is_own(w, &self.own_title) && w.pid > 1 && keys.contains(&w.app_id.to_lowercase())).cloned()
+    }
+
+    /// How many windows the program behind a window has out there.
+    pub fn windows_of(&self, win: &Win) -> usize {
+        self.wins.lock().unwrap().values().filter(|w| w.pid == win.pid).count()
+    }
+
+    /// The other direction: once a program of this session has quit (its
+    /// windows were asked to close, or it is sent a signal here), start it
+    /// on the outer desktop.
+    pub fn send_out(&self, pid: i32, by_signal: bool, name: String, command: String) {
+        let (tx, notify) = (self.tx.clone(), self.notify.clone());
+        std::thread::spawn(move || {
+            if by_signal {
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
+            if !gone_within(pid, Duration::from_secs(15)) {
+                let _ = tx.send(Msg::Failed(name, 0));
+                return notify();
+            }
+            // niri starts it, so it gets the outer desktop's environment.
+            niri(&["action", "spawn", "--", "/bin/sh", "-c", &command]);
+        });
     }
 
     /// Quit the program a window belongs to, then run `start`. When it will

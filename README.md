@@ -106,7 +106,9 @@ To give it a workspace of its own under niri:
   panel offers to quit it out there and start it again in here. Browsers are
   asked to quit as a whole, so they keep their session; other programs have
   their windows closed, and one that will not quit (unsaved work, say) is
-  left where it is. `takeover = false` turns this off.
+  left where it is. A program is one process, so all of its windows come
+  along; the panel says how many. **Move Outside** in the main menu sends
+  the focused program back the same way. `takeover = false` turns this off.
 * **Main menu**: carries the focused program's name and, for programs that
   export a menu bar over D-Bus (Chromium, Qt), its own menus.
 * The text clipboard is shared with the Wayland session around the nested
