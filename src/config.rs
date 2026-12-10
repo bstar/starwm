@@ -143,7 +143,7 @@ fn default_text() -> String {
         "# nextwm configuration\n\
          #\n\
          # background  = #RRGGBB     desktop colour\n\
-         # command_key = alt|super|none   modifier for m/w/h/q (miniaturize, close, hide, quit)\n\
+         # command_key = alt|super|none   modifier for m/w/h/q (miniaturize, close, hide, quit) and Return (full screen)\n\
          # mono        = true|false  use the 2-bit grey originals instead of the colour ones\n\
          # dock_click  = double|single   NeXTSTEP launches on a double-click\n\
          # app_font    = FAMILY SIZE menu and dialog font given to GTK and Chromium programs\n\

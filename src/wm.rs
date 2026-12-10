@@ -232,6 +232,7 @@ enum Action {
     ArrangeInFront,
     LogOut,
     Launcher,
+    FullScreen,
 }
 
 #[derive(Clone, PartialEq)]
@@ -375,6 +376,21 @@ fn px(argb: u32) -> u32 {
     argb & 0x00FF_FFFF
 }
 
+/// A line for `$XDG_RUNTIME_DIR/nextwm.log`, written only while the file
+/// `nextwm-debug` exists next to it: what windows ask for and what they
+/// get, to see why a program does not end up where it should.
+fn debug(line: impl FnOnce() -> String) {
+    use std::io::Write;
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let Some(dir) = DIR.get_or_init(|| std::env::var_os("XDG_RUNTIME_DIR").map(Into::into)) else { return };
+    if !dir.join("nextwm-debug").exists() {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("nextwm.log")) {
+        let _ = writeln!(f, "{}", line());
+    }
+}
+
 /// The fontconfig file programs started here are given, if any.
 static FONTCONFIG: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 
@@ -429,6 +445,7 @@ fn main_menu(mut items: Vec<MenuItem>) -> Vec<MenuItem> {
             sub: vec![
                 item("Arrange in Front", "", Action::ArrangeInFront),
                 item("Miniaturize Window", "m", Action::Miniaturize),
+                item("Full Screen", "", Action::FullScreen),
                 item("Close Window", "w", Action::Close),
             ],
         },
@@ -717,14 +734,16 @@ impl Wm {
         let (min, per) = (self.keymap.0, self.keymap.1);
         let map = &self.keymap.2;
         let wanted = [
-            ('m', Action::Miniaturize),
-            ('w', Action::Close),
-            ('h', Action::Hide),
-            ('q', Action::QuitApp),
-            (' ', Action::Launcher),
+            ('m' as u32, Action::Miniaturize),
+            ('w' as u32, Action::Close),
+            ('h' as u32, Action::Hide),
+            ('q' as u32, Action::QuitApp),
+            (' ' as u32, Action::Launcher),
+            // Return: the key games and players use for this.
+            (0xff0d, Action::FullScreen),
         ];
-        for (ch, action) in wanted {
-            let code = map.chunks(per).position(|syms| syms.first() == Some(&(ch as u32)));
+        for (sym, action) in wanted {
+            let code = map.chunks(per).position(|syms| syms.first() == Some(&sym));
             let Some(code) = code else { continue };
             let code = min + code as u8;
             self.keys.push((code, action));
@@ -844,6 +863,12 @@ impl Wm {
         let start_iconic = wm_hints.len() >= 3 && wm_hints[0] & 2 != 0 && wm_hints[2] == 3;
         let covers = !panel && geom.width as i32 >= self.sw && geom.height as i32 >= self.sh;
         let want_fullscreen = covers || self.prop32(win, a._NET_WM_STATE).contains(&a._NET_WM_STATE_FULLSCREEN);
+        debug(|| {
+            format!(
+                "manage {win:#x} {class} {}x{}+{}+{} decorated={decorated} panel={panel} fullscreen={want_fullscreen} screen={}x{}",
+                geom.width, geom.height, geom.x, geom.y, self.sw, self.sh
+            )
+        });
 
         let mut c = Client {
             win,
@@ -1063,6 +1088,7 @@ impl Wm {
         let Some(i) = self.idx(win) else { return Ok(()) };
         let (sw, sh) = (self.sw, self.sh);
         let c = &mut self.clients[i];
+        debug(|| format!("fullscreen {win:#x} {} {} -> {on} screen={sw}x{sh}", c.class, c.fullscreen));
         if c.fullscreen == on {
             return Ok(());
         }
@@ -2036,6 +2062,14 @@ impl Wm {
             }
             Action::LogOut => self.open_logout_panel()?,
             Action::Launcher => self.toggle_launcher()?,
+            Action::FullScreen => {
+                // Whatever the program itself offers: the window is given
+                // the whole screen, over the dock, and back.
+                if let Some(i) = target.and_then(|w| self.idx(w)) {
+                    let (win, on) = (self.clients[i].win, !self.clients[i].fullscreen);
+                    self.set_fullscreen(win, on)?;
+                }
+            }
         }
         Ok(())
     }
@@ -2655,6 +2689,12 @@ impl Wm {
         let asked_w = if e.value_mask.contains(ConfigWindow::WIDTH) { e.width as i32 } else { c.w };
         let asked_h = if e.value_mask.contains(ConfigWindow::HEIGHT) { e.height as i32 } else { c.h };
         let covers = asked_w >= sw && asked_h >= sh;
+        debug(|| {
+            format!(
+                "configure {:#x} {} mask={:?} x={} y={} w={} h={} fullscreen={} implied={} screen={sw}x{sh}",
+                e.window, c.class, e.value_mask, e.x, e.y, e.width, e.height, c.fullscreen, c.implied
+            )
+        });
         if c.fullscreen {
             if covers || !c.implied {
                 return self.send_configure(e.window);
@@ -2724,6 +2764,12 @@ impl Wm {
         }
         let Some(i) = self.idx(e.window) else { return Ok(()) };
         if e.type_ == a._NET_WM_STATE {
+            debug(|| {
+                let name = |atom: u32| {
+                    self.conn.get_atom_name(atom).ok().and_then(|c| c.reply().ok()).map_or(String::new(), |r| String::from_utf8_lossy(&r.name).into_owned())
+                };
+                format!("state {:#x} {} action={} {} {}", e.window, self.clients[i].class, d[0], name(d[1]), if d[2] != 0 { name(d[2]) } else { String::new() })
+            });
             if d[1] == a._NET_WM_STATE_FULLSCREEN || d[2] == a._NET_WM_STATE_FULLSCREEN {
                 let on = match d[0] {
                     0 => false,
@@ -2766,6 +2812,7 @@ impl Wm {
         if (w, h) == (self.sw, self.sh) {
             return Ok(());
         }
+        debug(|| format!("screen {}x{} -> {w}x{h}", self.sw, self.sh));
         (self.sw, self.sh) = (w, h);
         self.close_launcher()?;
         self.dock_off = self.dock_off.clamp(0, (h - TILE).max(0));
