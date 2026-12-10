@@ -62,7 +62,10 @@ Without imported icons nextwm still runs, with plain labelled tiles.
 `nested` starts a rootful Xwayland window in the current Wayland session and
 manages it; the X server exits with the window manager. The desktop follows
 the size of that window, so tiling or fullscreening it in the host compositor
-just works. Plain `nextwm` manages whatever `$DISPLAY` points at (Xephyr, a
+just works. Under niri that holds for `--fullscreen` too: niri is asked to
+make the window fullscreen, so taking it out of fullscreen and back changes
+the resolution to match. (A size given with `--fullscreen` stays that size,
+stretched.) Plain `nextwm` manages whatever `$DISPLAY` points at (Xephyr, a
 real X server).
 
 Programs launched from the dock get `DISPLAY` set and are steered to X11

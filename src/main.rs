@@ -69,8 +69,11 @@ fn start_xwayland(geometry: Option<&str>, fullscreen: bool) -> Result<(Child, St
     const SIZE: &str = "1120x832";
     match (geometry, fullscreen) {
         (Some(g), true) => cmd.args(["-geometry", g, "-fullscreen"]),
+        // Under niri the compositor makes the window fullscreen instead
+        // (see `fullscreen_by_compositor`): the X screen then takes whatever
+        // size the window is given, in and out of fullscreen.
         (None, true) => match monitor() {
-            Some((name, size)) => cmd.args(["-geometry", &size, "-fullscreen", "-output", &name]),
+            Some((_, size)) => cmd.args(["-geometry", &size]),
             None => cmd.args(["-geometry", SIZE, "-fullscreen"]),
         },
         (g, false) => cmd.args(["-geometry", g.unwrap_or(SIZE)]),
@@ -96,7 +99,30 @@ fn start_xwayland(geometry: Option<&str>, fullscreen: bool) -> Result<(Child, St
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    if geometry.is_none() && fullscreen {
+        fullscreen_by_compositor(&display);
+    }
     Ok((child, display))
+}
+
+/// Ask niri to make the X server's window fullscreen. A window the
+/// compositor resizes changes the X screen's size with it, where one that
+/// Xwayland itself makes fullscreen keeps one size, stretched.
+fn fullscreen_by_compositor(display: &str) {
+    let title = format!("Xwayland on {display}");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        let Ok(out) = Command::new("niri").args(["msg", "--json", "windows"]).stderr(Stdio::null()).output() else { return };
+        let wins: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        let id = wins.as_array().into_iter().flatten().find_map(|w| {
+            (w.get("title")?.as_str()? == title && w.get("app_id")?.as_str()? == "org.freedesktop.Xwayland").then(|| w.get("id")?.as_u64())?
+        });
+        if let Some(id) = id {
+            let _ = Command::new("niri").args(["msg", "action", "fullscreen-window", "--id", &id.to_string()]).status();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Exit status of a window manager that wants to be started again.
