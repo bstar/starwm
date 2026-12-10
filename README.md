@@ -1,9 +1,35 @@
 # nextwm
 
-An X11 window manager with the NeXTSTEP 3.0 look and feel, written in Rust.
-It is meant to run nested: one window (or one workspace) of your normal
-Wayland compositor holds a complete NeXT-style desktop, with ordinary Linux
-programs running inside it.
+An X11 window manager that can be any of several period desktops, written
+in Rust. It is meant to run nested: one window (or one workspace) of your
+normal Wayland compositor holds a complete NeXTSTEP or OS/2 Warp desktop,
+with ordinary Linux programs running inside it.
+
+## Schemes
+
+Each desktop is a *scheme*. Two exist:
+
+* `nextstep`: NeXTSTEP 3.3: title and resize bars, the dock, miniwindows,
+  the floating main menu. Its config is `$XDG_CONFIG_HOME/nextwm/config`
+  and its data `$XDG_DATA_HOME/nextwm`.
+* `warp`: OS/2 Warp 4: Workplace Shell objects on the desktop, the
+  WarpCenter, pop-up menus. Its config is `$XDG_CONFIG_HOME/warpwm/config`
+  and its data `$XDG_DATA_HOME/warpwm`. (This was warpwm, a program of its
+  own.)
+
+Switch the running desktop at any time; windows stay open:
+
+    nextwm scheme             # list them; * marks the current one
+    nextwm scheme warp
+    nextwm --scheme warp      # start with one (it is remembered)
+
+The choice is kept in `$XDG_STATE_HOME/nextwm/scheme`. A switch hands the
+windows back to the X server and starts the other scheme in place, as
+`nextwm restart` does, so only one scheme's fonts and pictures are ever in
+memory.
+
+A new desktop is a module under `src/scheme/` and a line in
+`scheme::SCHEMES`.
 
 The icons are not redrawn. `nextwm import` copies the original TIFFs out of a
 NeXTSTEP install image that you supply, and the window manager decodes them at
@@ -51,6 +77,29 @@ The same import copies the fonts from `/NextLibrary/Fonts`:
 Like the icons, the fonts are copyrighted and stay in your data directory.
 
 Without imported icons nextwm still runs, with plain labelled tiles.
+
+### OS/2 Warp 4
+
+    nextwm import warp /path/to/warp4.iso
+    nextwm icons warp
+
+`SOURCE` is the CD image itself (the ISO 9660 file system is read directly)
+or a directory holding the CD's files. The importer unpacks what it needs
+from the installation archives (`OS2IMAGE/DISK_n/*`, IBM's PACK2 format with
+its FTCOMP compression), reads the resources out of the LX libraries, and
+writes to `$XDG_DATA_HOME/warpwm`:
+
+* `icons/`: the Workplace Shell's object icons (`PMWP.DLL`), at 40 pixels
+  with a 20 pixel `-mini` version each; the title-bar buttons
+  (`PMMRGRES.DLL`); the WarpCenter's bitmaps (`SCENTER.DLL`);
+* `fonts/`: WarpSans and WarpSans Bold, the 9 point screen fonts from the
+  display driver's resources (`DSPRES.DLL`), as BDF;
+* `backgrounds/`: the desktop bitmaps from `\OS2\BITMAP`.
+
+`smooth_fonts = true` in its config draws antialiased text instead, from
+[Workplace Sans](https://www.altsan.org/creative/fonts/workplace/) (SIL Open
+Font License): put `WorkplaceSans.ttf` and `WorkplaceSans-Bold.ttf` in
+`$XDG_DATA_HOME/warpwm/fonts/`.
 
 ## Run
 
@@ -176,15 +225,26 @@ application with no mapping shows the icon it supplies itself
 
 ## Layout
 
-    src/wm.rs       window manager, dock, miniwindows, menu
+    src/main.rs     command line, nested Xwayland, restarts and scheme switches
+    src/scheme/     the schemes and their registry (mod.rs)
     src/canvas.rs   software drawing; everything is rendered client-side
-    src/bdf.rs      bitmap fonts: the imported NeXT screen fonts (.bepf), or
-                    the built-in Adobe Helvetica 75dpi BDFs (fonts/COPYING)
+    src/bdf.rs      fonts: imported NeXT (.bepf) and OS/2 (BDF) screen fonts,
+                    outline fonts drawn antialiased, or the built-in Adobe
+                    Helvetica 75dpi BDFs (fonts/COPYING)
     src/glyphs.rs   glyphs the bitmap fonts lack, from system fonts; emoji
-    src/tiff.rs     decoder for NeXT TIFFs (2-bit planar grey+alpha, 12-bit RGB)
-    src/ufs.rs      read-only NeXT disk label / UFS reader
-    src/import.rs   icon and font importer (loose TIFFs, Mach-O __ICON segments,
-                    /NextLibrary/Fonts)
+    src/apps.rs     installed programs (.desktop entries) and their icons
+    src/config.rs   paths and helpers every scheme's config uses
+
+    src/scheme/nextstep/
+      wm.rs         window manager, dock, miniwindows, menu
+      tiff.rs       decoder for NeXT TIFFs (2-bit planar grey+alpha, 12-bit RGB)
+      ufs.rs        read-only NeXT disk label / UFS reader
+      import.rs     icon and font importer (loose TIFFs, Mach-O __ICON
+                    segments, /NextLibrary/Fonts)
+    src/scheme/warp/
+      wm.rs         window manager, desktop objects, WarpCenter, menus
+      import.rs     importer for an OS/2 Warp 4 CD image: ISO 9660, PACK2
+                    archives (FTCOMP), LX resources, OS/2 bitmaps and fonts
 
 ## Not done yet
 

@@ -1,12 +1,12 @@
 //! The window manager: reparenting frames with NeXTSTEP-style title and
 //! resize bars, the dock, application icons and miniwindows, and the menu.
 
-use crate::appmenu::{self, AppMenus};
+use super::appmenu::{self, AppMenus};
 use crate::apps::{self, App};
 use crate::bdf::Font;
 use crate::canvas::{Image, BLACK, DARK, LIGHT, WHITE};
-use crate::config::{self, CommandKey, Config};
-use crate::tiff;
+use super::config::{self, CommandKey, Config};
+use super::tiff;
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::PathBuf;
@@ -46,6 +46,8 @@ const BTN: i32 = 15;
 const BTN_PAD: i32 = 4;
 const GRIP: i32 = 30; // width of the diagonal-resize ends of the resize bar
 const TILE: i32 = 64;
+/// An application icon on a tile.
+const ICON: i32 = 48;
 const ITEM_H: i32 = 20;
 const DOUBLE_CLICK_MS: u32 = 400;
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -507,6 +509,7 @@ impl Wm {
         conn.clear_area(false, root, 0, 0, 0, 0)?;
 
         let assets = Assets { dir: config::data_dir(), mono: cfg.mono, cache: HashMap::new() };
+        let fonts = config::data_dir().join("fonts");
         let menu = Menu {
             x: 0,
             y: 0,
@@ -518,7 +521,7 @@ impl Wm {
         if cfg.hide_portal {
             crate::busproxy::start();
         }
-        FONTCONFIG.get_or_init(|| if cfg.original_fonts { crate::config::session_fontconfig() } else { None });
+        FONTCONFIG.get_or_init(|| if cfg.original_fonts { super::config::session_fontconfig() } else { None });
         let appmenus = if cfg.app_menus { start_appmenus(root, atoms._NEXTWM_APPMENU) } else { None };
         let mut wm = Wm {
             conn,
@@ -531,9 +534,9 @@ impl Wm {
             xor_gc,
             cfg,
             assets,
-            bold: Font::load("Helvetica-Bold", 12, include_str!("../fonts/helvB12.bdf")),
-            regular: Font::load("Helvetica", 12, include_str!("../fonts/helvR12.bdf")),
-            small: Font::load("Helvetica", 8, include_str!("../fonts/helvR08.bdf")),
+            bold: Font::load(&fonts, "Helvetica-Bold", 12, include_str!("../../../fonts/helvB12.bdf")),
+            regular: Font::load(&fonts, "Helvetica", 12, include_str!("../../../fonts/helvR12.bdf")),
+            small: Font::load(&fonts, "Helvetica", 8, include_str!("../../../fonts/helvR08.bdf")),
             clients: Vec::new(),
             focused: None,
             dock: Vec::new(),
@@ -1483,7 +1486,7 @@ impl Wm {
         if let Some(img) = named.and_then(|n| self.assets.get(&n)) {
             return img;
         }
-        if let Some(img) = apps::theme_icon(&app.icon) {
+        if let Some(img) = apps::theme_icon(&app.icon, ICON) {
             return img;
         }
         for name in ["defaultAppIcon", "application"] {
@@ -2997,16 +3000,4 @@ fn xsettings(strings: &[(&str, &str)]) -> Vec<u8> {
         pad(&mut b);
     }
     b
-}
-
-/// Ask the window manager on `$DISPLAY` to restart itself in place.
-pub fn request_restart() -> Res<()> {
-    let (conn, screen) = x11rb::connect(None)?;
-    let root = conn.setup().roots[screen].root;
-    let atom = conn.intern_atom(false, b"_NEXTWM_RESTART")?.reply()?.atom;
-    let ev = ClientMessageEvent::new(32, root, atom, [0u32; 5]);
-    conn.send_event(false, root, EventMask::SUBSTRUCTURE_NOTIFY, ev)?;
-    // A round trip, so the server has acted on the request before we hang up.
-    conn.get_input_focus()?.reply()?;
-    Ok(())
 }

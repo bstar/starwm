@@ -9,7 +9,7 @@
 //!     (app icon and document icons)      -> apps/APP.tiff, docs/APP/NAME.tiff
 //!   * /NextLibrary/Fonts/FACE.font/*     -> fonts/FACE.font/*
 
-use crate::ufs::Ufs;
+use super::ufs::Ufs;
 use std::fs;
 use std::io;
 use std::path::Path;

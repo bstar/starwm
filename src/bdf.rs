@@ -1,10 +1,14 @@
-//! Bitmap fonts, so text is unantialiased, as on a NeXT display.
+//! The fonts text is drawn with.
 //!
-//! Two sources: the original NeXTSTEP screen fonts, when `nextwm import` has
-//! copied them from a disk image (Display PostScript "prebuilt" files,
-//! FACE.font/FACE.bepf, holding the hand-tuned bitmaps for a few sizes), and
+//! The original screen fonts when a scheme's importer has copied them out
+//! of a disk image: NeXTSTEP's Display PostScript "prebuilt" files
+//! (FACE.font/FACE.bepf, the hand-tuned bitmaps for a few sizes) or OS/2's,
+//! written out as BDF. Otherwise
+//! Bitmap fonts, unantialiased as on an OS/2 display: the original WarpSans
+//! screen fonts, when `warpwm import` has written them out as BDF, and
 //! otherwise the Adobe Helvetica 75dpi BDF bitmaps built in (see
-//! fonts/COPYING), which are the same design.
+//! fonts/COPYING). Or, with `smooth_fonts`, an outline font drawn
+//! antialiased.
 
 use std::collections::HashMap;
 
@@ -18,10 +22,24 @@ pub struct Glyph {
     pub rows: Vec<u32>,
     /// Instead of rows, for an emoji: its pixels, ARGB.
     pub colour: Option<Vec<u32>>,
+    /// Instead of rows, for an antialiased glyph: how much of each pixel
+    /// it covers, 0 to 255.
+    pub cover: Option<Vec<u8>>,
+}
+
+/// An outline font and the glyphs drawn from it so far.
+struct Outline {
+    face: &'static ttf_parser::Face<'static>,
+    em: f32,
+    drawn: std::sync::Mutex<HashMap<char, Option<&'static Glyph>>>,
 }
 
 pub struct Font {
     glyphs: HashMap<u32, Glyph>,
+    /// Pixels above and below the baseline.
+    pub ascent: i32,
+    pub descent: i32,
+    outline: Option<Outline>,
 }
 
 /// PostScript glyph names of the printable ASCII characters, from space.
@@ -53,12 +71,20 @@ fn code_of(name: &str) -> Option<u32> {
     find(ASCII_NAMES, 32).or_else(|| find(LATIN1_NAMES, 0xA1))
 }
 
+static BLANK: Glyph = Glyph { w: 0, h: 0, xoff: 0, yoff: 0, advance: 4, rows: Vec::new(), colour: None, cover: None };
+
 impl Font {
-    /// The original screen font `face` at `size`, if it has been imported;
-    /// otherwise the built-in `fallback` (BDF source).
-    pub fn load(face: &str, size: i32, fallback: &str) -> Font {
-        let path = crate::config::data_dir().join("fonts").join(format!("{face}.font")).join(format!("{face}.bepf"));
-        std::fs::read(path).ok().and_then(|d| Font::prebuilt(&d, size)).unwrap_or_else(|| Font::parse(fallback))
+    /// The original screen font `face` at `size`, if an import has put it
+    /// in `dir`; otherwise the built-in `fallback` (BDF source).
+    pub fn load(dir: &std::path::Path, face: &str, size: i32, fallback: &str) -> Font {
+        let prebuilt = dir.join(format!("{face}.font")).join(format!("{face}.bepf"));
+        if let Some(f) = std::fs::read(prebuilt).ok().and_then(|d| Font::prebuilt(&d, size)) {
+            return f;
+        }
+        match std::fs::read_to_string(dir.join(format!("{face}-{size}.bdf"))) {
+            Ok(src) if src.contains("STARTCHAR") => Font::parse(&src),
+            _ => Font::parse(fallback),
+        }
     }
 
     /// One size out of a big-endian Display PostScript prebuilt font file.
@@ -97,11 +123,26 @@ impl Font {
                 advance: rec[4] as i8 as i32,
                 rows,
                 colour: None,
+                cover: None,
             };
             // The straight quotes also stand in for the curly ones' codes.
             glyphs.entry(code).or_insert(glyph);
         }
-        glyphs.contains_key(&(' ' as u32)).then_some(Font { glyphs })
+        glyphs.contains_key(&(' ' as u32)).then(|| Font::with_metrics(glyphs, 0, 0))
+    }
+
+    /// The outline font in `file` (TrueType or OpenType) with an em of `em`
+    /// pixels, drawn antialiased.
+    pub fn outline(file: &std::path::Path, em: f32) -> Option<Font> {
+        let data: &'static [u8] = Box::leak(std::fs::read(file).ok()?.into_boxed_slice());
+        let face: &'static ttf_parser::Face<'static> = Box::leak(Box::new(ttf_parser::Face::parse(data, 0).ok()?));
+        let scale = em / face.units_per_em() as f32;
+        Some(Font {
+            glyphs: HashMap::new(),
+            ascent: (face.ascender() as f32 * scale).round() as i32,
+            descent: (-face.descender() as f32 * scale).round() as i32,
+            outline: Some(Outline { face, em, drawn: Default::default() }),
+        })
     }
 
     pub fn parse(src: &str) -> Font {
@@ -111,12 +152,15 @@ impl Font {
         let mut bbx = (0, 0, 0, 0);
         let mut rows: Vec<u32> = Vec::new();
         let mut in_bitmap = false;
+        let (mut ascent, mut descent) = (0, 0);
         for line in src.lines() {
             let mut it = line.split_ascii_whitespace();
             let Some(key) = it.next() else { continue };
             let mut num = || it.next().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) as i32;
             match key {
                 "ENCODING" => enc = num() as i64,
+                "FONT_ASCENT" => ascent = num(),
+                "FONT_DESCENT" => descent = num(),
                 "DWIDTH" => adv = num(),
                 "BBX" => bbx = (num(), num(), num(), num()),
                 "BITMAP" => {
@@ -136,6 +180,7 @@ impl Font {
                                 advance: adv,
                                 rows: std::mem::take(&mut rows),
                                 colour: None,
+                                cover: None,
                             },
                         );
                     }
@@ -148,10 +193,38 @@ impl Font {
                 _ => {}
             }
         }
-        Font { glyphs }
+        Font::with_metrics(glyphs, ascent, descent)
+    }
+
+    fn with_metrics(glyphs: HashMap<u32, Glyph>, mut ascent: i32, mut descent: i32) -> Font {
+        if ascent == 0 {
+            // No metrics given: take them from the glyphs.
+            ascent = glyphs.values().map(|g| g.yoff + g.h).max().unwrap_or(10);
+            descent = glyphs.values().map(|g| -g.yoff).max().unwrap_or(3).max(0);
+        }
+        Font { glyphs, ascent, descent, outline: None }
+    }
+
+    /// Height of a line of text.
+    pub fn height(&self) -> i32 {
+        self.ascent + self.descent
     }
 
     pub fn glyph(&self, c: char) -> &Glyph {
+        if let Some(o) = &self.outline {
+            let mut drawn = o.drawn.lock().unwrap_or_else(|e| e.into_inner());
+            let g = *drawn.entry(c).or_insert_with(|| {
+                let id = o.face.glyph_index(c)?;
+                crate::glyphs::draw(o.face, id, o.em, true).map(|g| &*Box::leak(Box::new(g)))
+            });
+            drop(drawn);
+            // What the font lacks comes from the system's fonts.
+            return match g.or_else(|| crate::glyphs::glyph(c)) {
+                Some(g) => g,
+                None if c == '?' => &BLANK,
+                None => self.glyph('?'),
+            };
+        }
         self.glyphs
             .get(&(c as u32))
             .or_else(|| if (c as u32) < 0x100 { None } else { crate::glyphs::glyph(c) })
@@ -164,7 +237,7 @@ impl Font {
         s.chars().map(|c| self.glyph(c).advance).sum()
     }
 
-    /// Shorten `s` to fit `max` pixels, ending in "..." like NeXTSTEP does.
+    /// Shorten `s` to fit `max` pixels, ending in "..." as NeXTSTEP and OS/2 do.
     pub fn fit(&self, s: &str, max: i32) -> String {
         if self.width(s) <= max {
             return s.to_string();

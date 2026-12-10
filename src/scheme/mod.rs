@@ -1,0 +1,111 @@
+//! Schemes: the desktops this window manager can be.
+//!
+//! A scheme is one period desktop -- its frames, its menus, its dock or
+//! taskbar or desktop icons, its fonts and its importer for the originals.
+//! Exactly one runs at a time. Switching scheme hands every window back to
+//! the X server and starts the other one in place, the same way `nextwm
+//! restart` does, so the windows stay open and only one scheme's pictures
+//! and fonts are ever in memory.
+//!
+//! Adding a desktop (Amiga Workbench, Windows 3.11, 98 or 2000, CDE, early
+//! GNOME) is one more module here and one more line in [`SCHEMES`].
+
+pub mod nextstep;
+pub mod warp;
+
+use std::error::Error;
+use std::path::{Path, PathBuf};
+
+/// Whether the window manager wants to be started again (`true`) or is done.
+pub type Outcome = Result<bool, Box<dyn Error>>;
+
+pub struct Scheme {
+    /// What the config, the command line and STAR programs call it.
+    pub id: &'static str,
+    /// What a person calls it.
+    pub name: &'static str,
+    /// The X screen `nextwm nested` makes when given no size.
+    pub nested_size: &'static str,
+    /// Manage `$DISPLAY` until told to stop.
+    pub run: fn() -> Outcome,
+    /// Copy the originals out of a disk image the user supplies.
+    pub import: fn(&Path) -> Result<(), String>,
+    pub data_dir: fn() -> PathBuf,
+    /// Where imported pictures are kept (directory, file extension), for
+    /// `nextwm icons`.
+    pub icon_dirs: &'static [(&'static str, &'static str)],
+    pub look: Look,
+}
+
+/// The scheme's colours and face in terms any program can use, published to
+/// STAR programs so their own chrome matches the desktop (see `desktop`).
+/// Colours are 0xRRGGBB.
+pub struct Look {
+    /// The chrome STAR programs draw for it.
+    pub chrome: &'static str,
+    pub desktop: u32,
+    /// Dialogs, menus and buttons.
+    pub face: u32,
+    /// The lit and the shaded edge of a raised face.
+    pub light: u32,
+    pub shadow: u32,
+    pub text: u32,
+    pub title_bg: u32,
+    pub title_fg: u32,
+    pub title_inactive_bg: u32,
+    pub title_inactive_fg: u32,
+    pub select_bg: u32,
+    pub select_fg: u32,
+    /// The face of its screen font.
+    pub font: &'static str,
+}
+
+pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME];
+
+pub const DEFAULT: &str = "nextstep";
+
+pub fn find(id: &str) -> Option<&'static Scheme> {
+    let id = id.trim().to_lowercase();
+    // The names the two used to go by as programs of their own.
+    let id = match id.as_str() {
+        "next" | "nextwm" => "nextstep",
+        "os2" | "os2-warp" | "warpwm" => "warp",
+        other => other,
+    };
+    SCHEMES.iter().find(|s| s.id == id)
+}
+
+/// The file holding the scheme to start with: the one last chosen.
+fn choice_path() -> PathBuf {
+    crate::config::state_home().join("nextwm/scheme")
+}
+
+/// The scheme last chosen, or the default.
+pub fn chosen() -> &'static Scheme {
+    std::fs::read_to_string(choice_path()).ok().and_then(|s| find(&s)).unwrap_or_else(|| find(DEFAULT).unwrap())
+}
+
+/// Remember `s` as the scheme to start with.
+pub fn choose(s: &Scheme) -> std::io::Result<()> {
+    let path = choice_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, format!("{}\n", s.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_scheme_is_found_by_its_id_and_ids_are_distinct() {
+        for s in SCHEMES {
+            assert_eq!(find(s.id).map(|f| f.id), Some(s.id));
+            assert_eq!(SCHEMES.iter().filter(|o| o.id == s.id).count(), 1);
+        }
+        assert!(find(DEFAULT).is_some());
+        assert_eq!(find("OS2-Warp").map(|s| s.id), Some("warp"));
+        assert!(find("amiga").is_none());
+    }
+}

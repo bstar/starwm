@@ -5,8 +5,6 @@ use crate::canvas::Image;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-pub const ICON: i32 = 48;
-
 pub struct App {
     /// Name of its desktop entry, lower case: what Wayland calls the app id.
     pub id: String,
@@ -120,7 +118,7 @@ pub fn rank(app: &App, query: &str) -> Option<u32> {
     }
 }
 
-fn load_png(path: &Path) -> Option<Image> {
+pub fn load_png(path: &Path) -> Option<Image> {
     let mut dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?));
     dec.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = dec.read_info().ok()?;
@@ -147,8 +145,8 @@ fn load_png(path: &Path) -> Option<Image> {
     Some(img)
 }
 
-/// A program's own icon from the installed icon themes, as a tile-sized image.
-pub fn theme_icon(name: &str) -> Option<Image> {
+/// A program's own icon from the installed icon themes, as a `size`-pixel square image.
+pub fn theme_icon(name: &str, size: i32) -> Option<Image> {
     if name.is_empty() {
         return None;
     }
@@ -164,7 +162,7 @@ pub fn theme_icon(name: &str) -> Option<Image> {
         }
     }
     let img = candidates.iter().find(|p| p.extension().is_some_and(|e| e == "png") && p.is_file()).and_then(|p| load_png(p))?;
-    Some(if (img.w, img.h) == (ICON, ICON) { img } else { img.scaled(ICON, ICON) })
+    Some(if (img.w, img.h) == (size, size) { img } else { img.scaled(size, size) })
 }
 
 #[cfg(test)]

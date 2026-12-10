@@ -5,8 +5,13 @@
 use crate::bdf::Font;
 
 pub const WHITE: u32 = 0xFFFF_FFFF;
+/// NeXTSTEP's two greys.
 pub const LIGHT: u32 = 0xFFAA_AAAA;
 pub const DARK: u32 = 0xFF55_5555;
+/// Warp 4's pale grey: dialogs, menus, buttons, window borders.
+pub const GREY: u32 = 0xFFCC_CCCC;
+/// The dark grey of shadows and of the selection.
+pub const SHADOW: u32 = 0xFF80_8080;
 pub const BLACK: u32 = 0xFF00_0000;
 
 /// ARGB, premultiplied alpha, row-major.
@@ -107,6 +112,18 @@ impl Image {
                     }
                     let under = &mut self.px[(yy * self.w + xx) as usize];
                     let mix = |s: u32| (((p >> s) & 255) * a + ((*under >> s) & 255) * (255 - a)) / 255;
+                    *under = 0xFF00_0000 | mix(16) << 16 | mix(8) << 8 | mix(0);
+                }
+            }
+            if let Some(cover) = &g.cover {
+                for (i, &a) in cover.iter().enumerate() {
+                    let (xx, yy) = (pen + g.xoff + i as i32 % g.w, y - g.yoff - g.h + i as i32 / g.w);
+                    if a == 0 || xx < 0 || yy < 0 || xx >= self.w || yy >= self.h {
+                        continue;
+                    }
+                    let a = u32::from(a);
+                    let under = &mut self.px[(yy * self.w + xx) as usize];
+                    let mix = |s: u32| (((c >> s) & 255) * a + ((*under >> s) & 255) * (255 - a)) / 255;
                     *under = 0xFF00_0000 | mix(16) << 16 | mix(8) << 8 | mix(0);
                 }
             }

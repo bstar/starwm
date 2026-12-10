@@ -1,32 +1,30 @@
-mod appmenu;
+mod apps;
 mod bdf;
 mod busproxy;
 mod canvas;
 mod clipboard;
-mod glyphs;
 mod config;
-mod import;
-mod tiff;
-mod ufs;
-mod apps;
-mod wm;
+mod glyphs;
+mod scheme;
 
+use scheme::{Scheme, SCHEMES};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-nextwm - a NeXTSTEP 3.0 look-and-feel window manager
+nextwm - period desktops for X11: NeXTSTEP 3.3, OS/2 Warp 4, ...
 
 usage:
-  nextwm                      manage the X display in $DISPLAY
-  nextwm nested [WxH] [--fullscreen]
+  nextwm [--scheme ID]        manage the X display in $DISPLAY
+  nextwm nested [WxH] [--fullscreen] [--scheme ID]
                               start a rootful Xwayland window inside the
                               current Wayland session and manage that
-  nextwm import IMAGE         copy the original icons out of a NeXTSTEP
-                              disk image into the data directory
-  nextwm icons                list the imported icon names
-                              (the NeXT tile in the dock does this)
+  nextwm scheme [ID]          switch the running desktop to another scheme
+                              (windows stay open), or list the schemes
+  nextwm import [ID] SOURCE   copy the original icons and fonts out of a
+                              disk image of that system (default nextstep)
+  nextwm icons [ID]           list the imported icon names
   nextwm clipboard            carry the text clipboard between the nested
                               display and the Wayland session (started
                               automatically)
@@ -36,9 +34,12 @@ usage:
                               place (new build or config); windows stay open
   nextwm help
 
+schemes: nextstep, warp
+
 files:
-  config   $XDG_CONFIG_HOME/nextwm/config   (written on first run)
-  icons    $XDG_DATA_HOME/nextwm/{system,apps,docs}/*.tiff
+  config   $XDG_CONFIG_HOME/nextwm/config (nextstep), warpwm/config (warp)
+  data     $XDG_DATA_HOME/nextwm, $XDG_DATA_HOME/warpwm
+  scheme   $XDG_STATE_HOME/nextwm/scheme  (the one last chosen)
 ";
 
 /// The monitor in use and its size, where the compositor can be asked
@@ -55,7 +56,7 @@ fn monitor() -> Option<(String, String)> {
 }
 
 /// Start a rootful Xwayland on a free display number and wait for its socket.
-fn start_xwayland(geometry: Option<&str>, fullscreen: bool) -> Result<(Child, String), String> {
+fn start_xwayland(geometry: Option<&str>, fullscreen: bool, size: &str) -> Result<(Child, String), String> {
     let n = (7..100)
         .find(|n| !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !Path::new(&format!("/tmp/.X{n}-lock")).exists())
         .ok_or("no free X display number")?;
@@ -64,8 +65,7 @@ fn start_xwayland(geometry: Option<&str>, fullscreen: bool) -> Result<(Child, St
     cmd.arg(&display).arg("-noreset").stdin(Stdio::null());
     // Fullscreen with a size is that size stretched over the monitor;
     // without one it is the monitor's own.
-    // The MegaPixel Display's size, unless told or found otherwise.
-    const SIZE: &str = "1120x832";
+    // The scheme's own screen size, unless told or found otherwise.
     match (geometry, fullscreen) {
         (Some(g), true) => cmd.args(["-geometry", g, "-fullscreen"]),
         // Under niri the compositor makes the window fullscreen instead
@@ -73,9 +73,9 @@ fn start_xwayland(geometry: Option<&str>, fullscreen: bool) -> Result<(Child, St
         // size the window is given, in and out of fullscreen.
         (None, true) => match monitor() {
             Some((_, size)) => cmd.args(["-geometry", &size]),
-            None => cmd.args(["-geometry", SIZE, "-fullscreen"]),
+            None => cmd.args(["-geometry", size, "-fullscreen"]),
         },
-        (g, false) => cmd.args(["-geometry", g.unwrap_or(SIZE)]),
+        (g, false) => cmd.args(["-geometry", g.unwrap_or(size)]),
     };
     // The X server must not outlive the window manager, however it dies.
     unsafe {
@@ -127,13 +127,10 @@ fn fullscreen_by_compositor(display: &str) {
 /// Exit status of a window manager that wants to be started again.
 const RESTART: u8 = 75;
 
-fn run_wm() -> ExitCode {
-    let result = wm::Wm::new().and_then(|mut w| {
-        // Nested in Wayland, the two clipboards need carrying across.
-        clipboard::spawn();
-        w.run().map(|()| w.restart)
-    });
-    match result {
+fn run_wm(scheme: &Scheme) -> ExitCode {
+    // Nested in Wayland, the two clipboards need carrying across.
+    clipboard::spawn();
+    match (scheme.run)() {
         Ok(false) => ExitCode::SUCCESS,
         Ok(true) => ExitCode::from(RESTART),
         Err(e) => {
@@ -141,6 +138,36 @@ fn run_wm() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Ask the window manager on `$DISPLAY` to restart itself in place.
+fn request_restart() -> Result<(), Box<dyn std::error::Error>> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let atom = conn.intern_atom(false, b"_NEXTWM_RESTART")?.reply()?.atom;
+    let ev = ClientMessageEvent::new(32, root, atom, [0u32; 5]);
+    conn.send_event(false, root, EventMask::SUBSTRUCTURE_NOTIFY, ev)?;
+    // A round trip, so the server has acted on the request before we hang up.
+    conn.get_input_focus()?.reply()?;
+    Ok(())
+}
+
+/// The scheme named by `--scheme ID` among `args`, which is taken out of
+/// them and remembered as the one to start with.
+fn scheme_arg(args: &mut Vec<String>) -> Result<Option<&'static Scheme>, String> {
+    let Some(i) = args.iter().position(|a| a == "--scheme") else { return Ok(None) };
+    let id = args.get(i + 1).cloned().ok_or("--scheme needs an id")?;
+    args.drain(i..i + 2);
+    let s = scheme::find(&id).ok_or_else(|| format!("no scheme `{id}`"))?;
+    scheme::choose(s).map_err(|e| format!("cannot remember the scheme: {e}"))?;
+    Ok(Some(s))
+}
+
+fn fail(e: impl std::fmt::Display) -> ExitCode {
+    eprintln!("nextwm: {e}");
+    ExitCode::FAILURE
 }
 
 /// Run the window manager as a child process, again for as long as it asks
@@ -163,42 +190,59 @@ fn supervise_wm(exe: &Path) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Resolved now: after a rebuild this path names the new binary.
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("nextwm"));
+    let named = match scheme_arg(&mut args) {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
     match args.first().map(String::as_str) {
         None => {
-            let code = run_wm();
+            let code = run_wm(named.unwrap_or_else(scheme::chosen));
             if code == ExitCode::from(RESTART) && std::env::var_os("NEXTWM_SUPERVISED").is_none() {
-                // Not under `nextwm nested`: replace ourselves.
+                // Not under `nextwm nested`: replace ourselves. Without
+                // arguments, so a scheme switched to meanwhile is the one
+                // that starts.
                 use std::os::unix::process::CommandExt;
                 let err = Command::new(&exe).exec();
-                eprintln!("nextwm: cannot restart: {err}");
-                return ExitCode::FAILURE;
+                return fail(format!("cannot restart: {err}"));
             }
             code
         }
         Some("bus-proxy") => match args.get(1).ok_or("usage: nextwm bus-proxy SOCKET".into()).and_then(|p| busproxy::run(Path::new(p))) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("nextwm: bus-proxy: {e}");
-                ExitCode::FAILURE
-            }
+            Err(e) => fail(format!("bus-proxy: {e}")),
         },
         Some("clipboard") => match clipboard::run() {
             Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("nextwm: clipboard: {e}");
-                ExitCode::FAILURE
-            }
+            Err(e) => fail(format!("clipboard: {e}")),
         },
-        Some("restart") => match wm::request_restart() {
+        Some("restart") => match request_restart() {
             Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("nextwm: {e}");
-                ExitCode::FAILURE
-            }
+            Err(e) => fail(e),
         },
+        Some("scheme") => {
+            let Some(id) = args.get(1) else {
+                let now = scheme::chosen();
+                for s in SCHEMES {
+                    println!("{} {:<10} {}", if s.id == now.id { '*' } else { ' ' }, s.id, s.name);
+                }
+                return ExitCode::SUCCESS;
+            };
+            let Some(s) = scheme::find(id) else { return fail(format!("no scheme `{id}`")) };
+            if let Err(e) = scheme::choose(s) {
+                return fail(format!("cannot remember the scheme: {e}"));
+            }
+            // A desktop running on $DISPLAY changes now; otherwise the
+            // choice is for the next start.
+            if std::env::var_os("DISPLAY").is_some() {
+                if let Err(e) = request_restart() {
+                    eprintln!("nextwm: {} chosen for the next start ({e})", s.name);
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Some("nested") => {
             let mut geometry = None;
             let mut fullscreen = false;
@@ -208,18 +252,13 @@ fn main() -> ExitCode {
                     g if g.split_once('x').is_some_and(|(w, h)| w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok()) => {
                         geometry = Some(g.to_string())
                     }
-                    other => {
-                        eprintln!("nextwm: unknown argument `{other}`\n\n{USAGE}");
-                        return ExitCode::FAILURE;
-                    }
+                    other => return fail(format!("unknown argument `{other}`\n\n{USAGE}")),
                 }
             }
-            let (mut x, display) = match start_xwayland(geometry.as_deref(), fullscreen) {
+            let size = named.unwrap_or_else(scheme::chosen).nested_size;
+            let (mut x, display) = match start_xwayland(geometry.as_deref(), fullscreen, size) {
                 Ok(v) => v,
-                Err(e) => {
-                    eprintln!("nextwm: {e}");
-                    return ExitCode::FAILURE;
-                }
+                Err(e) => return fail(e),
             };
             std::env::set_var("DISPLAY", &display);
             eprintln!("nextwm: nested X display {display}");
@@ -230,62 +269,65 @@ fn main() -> ExitCode {
             code
         }
         Some("import") => {
-            let Some(image) = args.get(1) else {
-                eprintln!("usage: nextwm import IMAGE");
-                return ExitCode::FAILURE;
+            // nextwm import [SCHEME] SOURCE
+            let (s, source) = match (args.get(1), args.get(2)) {
+                (Some(id), Some(src)) => match scheme::find(id) {
+                    Some(s) => (s, src),
+                    None => return fail(format!("no scheme `{id}`")),
+                },
+                (Some(src), None) => (scheme::find(scheme::DEFAULT).unwrap(), src),
+                _ => return fail("usage: nextwm import [SCHEME] SOURCE"),
             };
-            match import::run(Path::new(image), &config::data_dir()) {
+            match (s.import)(Path::new(source)) {
                 Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("nextwm: import failed: {e}");
-                    ExitCode::FAILURE
-                }
+                Err(e) => fail(format!("import failed: {e}")),
             }
         }
         Some("cat") => {
             // Write a file of a disk image to stdout: nextwm cat IMAGE PATH
             let (Some(image), Some(path)) = (args.get(1), args.get(2)) else {
-                eprintln!("usage: nextwm cat IMAGE PATH");
-                return ExitCode::FAILURE;
+                return fail("usage: nextwm cat IMAGE PATH");
             };
-            let data = ufs::Ufs::open(Path::new(image)).and_then(|mut f| {
+            let data = scheme::nextstep::ufs::Ufs::open(Path::new(image)).and_then(|mut f| {
                 let node = f.lookup(path)?;
                 f.read(&node)
             });
             match data.and_then(|d| std::io::Write::write_all(&mut std::io::stdout(), &d)) {
                 Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("nextwm: {e}");
-                    ExitCode::FAILURE
-                }
+                Err(e) => fail(e),
             }
         }
         Some("ls") => {
             // List a directory tree of a disk image: nextwm ls IMAGE PATH
             let (Some(image), Some(top)) = (args.get(1), args.get(2)) else {
-                eprintln!("usage: nextwm ls IMAGE PATH");
-                return ExitCode::FAILURE;
+                return fail("usage: nextwm ls IMAGE PATH");
             };
-            match ufs::Ufs::open(Path::new(image)).and_then(|mut f| f.walk(top)) {
+            match scheme::nextstep::ufs::Ufs::open(Path::new(image)).and_then(|mut f| f.walk(top)) {
                 Ok(list) => {
                     for (path, node) in list {
                         println!("{:>9} {path}{}", node.size, if node.is_dir() { "/" } else { "" });
                     }
                     ExitCode::SUCCESS
                 }
-                Err(e) => {
-                    eprintln!("nextwm: {e}");
-                    ExitCode::FAILURE
-                }
+                Err(e) => fail(e),
             }
         }
         Some("icons") => {
-            let data = config::data_dir();
-            for sub in ["apps", "system"] {
+            let s = match args.get(1) {
+                Some(id) => match scheme::find(id) {
+                    Some(s) => s,
+                    None => return fail(format!("no scheme `{id}`")),
+                },
+                None => scheme::chosen(),
+            };
+            let data = (s.data_dir)();
+            for (sub, ext) in s.icon_dirs {
+                let suffix = format!(".{ext}");
                 let mut names: Vec<String> = std::fs::read_dir(data.join(sub))
                     .map(|rd| {
                         rd.filter_map(|e| e.ok())
-                            .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".tiff")).map(String::from))
+                            .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(&suffix)).map(String::from))
+                            .filter(|n| !n.ends_with("-mini") && !n.ends_with("-down"))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -301,9 +343,6 @@ fn main() -> ExitCode {
             print!("{USAGE}");
             ExitCode::SUCCESS
         }
-        Some(other) => {
-            eprintln!("nextwm: unknown command `{other}`\n\n{USAGE}");
-            ExitCode::FAILURE
-        }
+        Some(other) => fail(format!("unknown command `{other}`\n\n{USAGE}")),
     }
 }
