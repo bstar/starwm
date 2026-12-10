@@ -394,6 +394,43 @@ fn debug(line: impl FnOnce() -> String) {
 /// The fontconfig file programs started here are given, if any.
 static FONTCONFIG: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 
+/// The variable that names the close box's picture to the programs run here.
+const CLOSE_ART_VAR: &str = "STAR_WM_CLOSE";
+static CLOSE_ART: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// An image as an opaque RGBA PNG.
+fn png_bytes(img: &Image) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, img.w as u32, img.h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().ok()?;
+    let data: Vec<u8> = img
+        .px
+        .iter()
+        .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 0xFF])
+        .collect();
+    writer.write_image_data(&data).ok()?;
+    writer.finish().ok()?;
+    Some(out)
+}
+
+/// The title bars' close box, written out once for programs that draw close
+/// boxes of their own, as Starfold's panes do, so a close looks the same
+/// everywhere.
+fn write_close_art() -> Option<PathBuf> {
+    let mut img = Image::new(BTN, BTN, LIGHT);
+    Wm::draw_button(&mut img, 0, 0, Btn::Close, false);
+    let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(d) if !d.is_empty() => PathBuf::from(d).join("nextwm"),
+        _ => config::data_dir(),
+    };
+    let path = dir.join("close.png");
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::write(&path, png_bytes(&img)?).ok()?;
+    Some(path)
+}
+
 fn spawn(cmd: &str) {
     let mut c = Command::new("/bin/sh");
     c.arg("-c").arg(cmd).stdin(Stdio::null());
@@ -415,6 +452,11 @@ fn spawn(cmd: &str) {
     if let Some(Some(conf)) = FONTCONFIG.get() {
         c.env("FONTCONFIG_FILE", conf);
     }
+    // An outer desktop's close is never passed on.
+    match CLOSE_ART.get() {
+        Some(Some(png)) => c.env(CLOSE_ART_VAR, png),
+        _ => c.env_remove(CLOSE_ART_VAR),
+    };
     let flags = std::env::var("CHROMIUM_USER_FLAGS").unwrap_or_default();
     c.env("CHROMIUM_USER_FLAGS", format!("{flags} --ozone-platform=x11").trim());
     match c.spawn() {
@@ -519,6 +561,7 @@ impl Wm {
             crate::busproxy::start();
         }
         FONTCONFIG.get_or_init(|| if cfg.original_fonts { crate::config::session_fontconfig() } else { None });
+        CLOSE_ART.get_or_init(write_close_art);
         let appmenus = if cfg.app_menus { start_appmenus(root, atoms._NEXTWM_APPMENU) } else { None };
         let mut wm = Wm {
             conn,
@@ -3009,4 +3052,27 @@ pub fn request_restart() -> Res<()> {
     // A round trip, so the server has acted on the request before we hang up.
     conn.get_input_focus()?.reply()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_art_is_the_title_bar_close_as_a_png() {
+        let mut img = Image::new(BTN, BTN, LIGHT);
+        Wm::draw_button(&mut img, 0, 0, Btn::Close, false);
+        let bytes = png_bytes(&img).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+        let mut data = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut data).unwrap();
+        assert_eq!((info.width, info.height), (BTN as u32, BTN as u32));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let at = |x: i32, y: i32| {
+            let i = ((y * BTN + x) * 4) as usize;
+            [data[i], data[i + 1], data[i + 2], data[i + 3]]
+        };
+        let p = img.px[(BTN + 1) as usize];
+        assert_eq!(at(1, 1), [(p >> 16) as u8, (p >> 8) as u8, p as u8, 0xFF]);
+    }
 }
