@@ -4,6 +4,7 @@ mod busproxy;
 mod canvas;
 mod clipboard;
 mod config;
+mod desktop;
 mod glyphs;
 mod scheme;
 
@@ -130,7 +131,12 @@ const RESTART: u8 = 75;
 fn run_wm(scheme: &Scheme) -> ExitCode {
     // Nested in Wayland, the two clipboards need carrying across.
     clipboard::spawn();
-    match (scheme.run)() {
+    let outcome = (scheme.run)();
+    if !matches!(outcome, Ok(true)) {
+        // Done for good: STAR programs go back to their own looks.
+        desktop::withdraw();
+    }
+    match outcome {
         Ok(false) => ExitCode::SUCCESS,
         Ok(true) => ExitCode::from(RESTART),
         Err(e) => {

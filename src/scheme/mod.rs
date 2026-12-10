@@ -43,6 +43,8 @@ pub struct Scheme {
 pub struct Look {
     /// The chrome STAR programs draw for it.
     pub chrome: &'static str,
+    /// The STAR theme that dresses a program to match.
+    pub theme: &'static str,
     pub desktop: u32,
     /// Dialogs, menus and buttons.
     pub face: u32,

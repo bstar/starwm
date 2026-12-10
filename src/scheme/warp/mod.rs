@@ -13,6 +13,7 @@ pub const SCHEME: Scheme = Scheme {
     nested_size: "1024x768",
     run: || {
         let mut w = wm::Wm::new()?;
+        crate::desktop::publish(&SCHEME);
         w.run()?;
         Ok(w.restart)
     },
@@ -36,6 +37,7 @@ pub const SCHEME: Scheme = Scheme {
     icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
     look: Look {
         chrome: "warp",
+        theme: "os2-warp",
         desktop: 0x1C3F6E,
         face: 0xCCCCCC,
         light: 0xFFFFFF,

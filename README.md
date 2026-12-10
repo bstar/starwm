@@ -31,6 +31,14 @@ memory.
 A new desktop is a module under `src/scheme/` and a line in
 `scheme::SCHEMES`.
 
+### STAR programs
+
+While a scheme runs, `$XDG_STATE_HOME/star/desktop/<display>.toml` (`12.toml`
+for `:12`) names it, its STAR theme and chrome, its font and its palette. STAR
+programs whose theme is `system` read it through `starcore::desktop` and
+dress themselves to match, and follow a switch. A final exit removes the
+file; one left by a crash names a dead pid and is ignored.
+
 The icons are not redrawn. `nextwm import` copies the original TIFFs out of a
 NeXTSTEP install image that you supply, and the window manager decodes them at
 run time. None of that material is part of this repository (`/orig` is

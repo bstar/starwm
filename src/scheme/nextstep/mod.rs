@@ -16,6 +16,7 @@ pub const SCHEME: Scheme = Scheme {
     nested_size: "1120x832",
     run: || {
         let mut w = wm::Wm::new()?;
+        crate::desktop::publish(&SCHEME);
         w.run()?;
         Ok(w.restart)
     },
@@ -24,6 +25,7 @@ pub const SCHEME: Scheme = Scheme {
     icon_dirs: &[("apps", "tiff"), ("system", "tiff")],
     look: Look {
         chrome: "nextstep",
+        theme: "nextstep",
         desktop: 0x555555,
         face: 0xAAAAAA,
         light: 0xFFFFFF,
