@@ -305,6 +305,8 @@ enum Action {
     Cascade,
     ShutDown,
     Open(ObjRef),
+    /// Become another scheme.
+    Scheme(&'static str),
 }
 
 #[derive(Clone, PartialEq)]
@@ -2401,6 +2403,12 @@ impl Wm {
             Action::WindowList => self.toggle_list(ListKind::Windows)?,
             Action::Programs => self.toggle_list(ListKind::Programs)?,
             Action::ShutDown => self.open_panel()?,
+            Action::Scheme(id) => {
+                if crate::scheme::switch(id) {
+                    self.restart = true;
+                    self.running = false;
+                }
+            }
             Action::Open(r) => self.open_object(r)?,
         }
         Ok(())
@@ -2471,6 +2479,15 @@ impl Wm {
             item("Window list", if self.cfg.pm_keys { "Ctrl+Esc" } else { "" }, Action::WindowList),
             separator(),
             item("Cascade", "", Action::Cascade),
+            MenuItem {
+                label: "Desktop scheme".to_string(),
+                key: "",
+                action: None,
+                enabled: true,
+                sub: crate::scheme::menu(super::SCHEME.id)
+                    .map(|(id, name, current)| MenuItem { enabled: !current, ..item(name, "", Action::Scheme(id)) })
+                    .collect(),
+            },
             separator(),
             item("Shut down...", "", Action::ShutDown),
         ]);

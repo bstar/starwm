@@ -235,6 +235,8 @@ enum Action {
     LogOut,
     Launcher,
     FullScreen,
+    /// Become another scheme.
+    Scheme(&'static str),
 }
 
 #[derive(Clone, PartialEq)]
@@ -450,6 +452,15 @@ fn main_menu(mut items: Vec<MenuItem>) -> Vec<MenuItem> {
                 item("Full Screen", "", Action::FullScreen),
                 item("Close Window", "w", Action::Close),
             ],
+        },
+        MenuItem {
+            label: "Appearance".to_string(),
+            key: "",
+            action: None,
+            enabled: true,
+            sub: crate::scheme::menu(super::SCHEME.id)
+                .map(|(id, name, current)| MenuItem { enabled: !current, ..item(name, "", Action::Scheme(id)) })
+                .collect(),
         },
         item("Hide", "h", Action::Hide),
     ]);
@@ -2064,6 +2075,12 @@ impl Wm {
                 }
             }
             Action::LogOut => self.open_logout_panel()?,
+            Action::Scheme(id) => {
+                if crate::scheme::switch(id) {
+                    self.restart = true;
+                    self.running = false;
+                }
+            }
             Action::Launcher => self.toggle_launcher()?,
             Action::FullScreen => {
                 // Whatever the program itself offers: the window is given

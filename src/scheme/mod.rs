@@ -94,6 +94,25 @@ pub fn choose(s: &Scheme) -> std::io::Result<()> {
     std::fs::write(path, format!("{}\n", s.id))
 }
 
+/// The other schemes, for a desktop's menu: (id, name, whether it is the
+/// one running).
+pub fn menu(running: &str) -> impl Iterator<Item = (&'static str, &'static str, bool)> + '_ {
+    SCHEMES.iter().map(move |s| (s.id, s.name, s.id == running))
+}
+
+/// Remember `id` as the scheme to run, so that the restart that follows
+/// starts it.
+pub fn switch(id: &str) -> bool {
+    match find(id).map(choose) {
+        Some(Ok(())) => true,
+        Some(Err(e)) => {
+            eprintln!("nextwm: cannot remember the scheme: {e}");
+            false
+        }
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
