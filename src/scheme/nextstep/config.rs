@@ -64,7 +64,7 @@ fn default_dock() -> Vec<(&'static str, Option<(String, String)>)> {
         ("Terminal", plain(term)),
         // The File Viewer: STAR/FOLD, in a terminal, else a graphical one.
         (
-            "Workspace",
+            "openFolder",
             on_path("starfold")
                 .then(|| in_terminal(term?.0, "starfold", "starfold").map(|c| ("starfold".to_string(), c)))
                 .flatten()
