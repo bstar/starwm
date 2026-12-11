@@ -274,6 +274,9 @@ struct Menu {
     levels: Vec<Level>,
     /// The window whose exported menus are part of `items`.
     app: Option<Window>,
+    /// Where the menu sits while a right press on the desktop has it up
+    /// under the pointer.
+    popped: Option<(i32, i32)>,
 }
 
 fn items_at<'a>(items: &'a [MenuItem], path: &[usize]) -> &'a [MenuItem] {
@@ -493,6 +496,15 @@ impl Wm {
             return Err("another window manager is already running on this display".into());
         }
 
+        // A right press on the desktop brings up the main menu. Only one
+        // client may take button presses on the root: without them the
+        // menu still floats where it is.
+        let pointer = EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::BUTTON_MOTION;
+        let all = ChangeWindowAttributesAux::new().event_mask(mask | pointer);
+        if conn.change_window_attributes(root, &all)?.check().is_err() {
+            eprintln!("starwm: another program takes clicks on the desktop");
+        }
+
         let atoms = Atoms::new(&conn)?.reply()?;
         let cfg = config::load();
         let gc = conn.generate_id()?;
@@ -528,6 +540,7 @@ impl Wm {
             items: main_menu(Vec::new()),
             levels: Vec::new(),
             app: None,
+            popped: None,
         };
         if cfg.hide_portal {
             crate::busproxy::start();
@@ -2235,6 +2248,34 @@ impl Wm {
         self.draw_menu()
     }
 
+    /// Bring the main menu up under the pointer, as NeXTSTEP does for the
+    /// right button, and track it until the button comes up.
+    fn pop_menu(&mut self, rx: i32, ry: i32) -> Res<()> {
+        self.open_at(0, None)?;
+        self.menu.popped.get_or_insert((self.menu.x, self.menu.y));
+        let w = self.menu.levels[0].w;
+        let h = TITLE_H + self.menu.items.len() as i32 * ITEM_H;
+        self.menu.x = (rx - w / 2).clamp(0, (self.sw - w).max(0));
+        self.menu.y = (ry - TITLE_H / 2).clamp(0, (self.sh - h).max(0));
+        self.place_level(0)?;
+        let top = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+        self.conn.configure_window(self.menu.levels[0].win, &top)?;
+        self.drag = Drag::Menu;
+        self.menu_track(rx, ry)
+    }
+
+    /// Put a popped-up main menu back where it was.
+    fn unpop_menu(&mut self) -> Res<()> {
+        let Some((x, y)) = self.menu.popped.take() else { return Ok(()) };
+        if self.menu.levels.is_empty() {
+            return Ok(());
+        }
+        self.open_at(0, None)?;
+        (self.menu.x, self.menu.y) = (x, y);
+        self.place_level(0)?;
+        self.draw_menu()
+    }
+
     fn menu_release(&mut self) -> Res<()> {
         let action = self.menu.levels.iter().rev().find_map(|lv| {
             let it = &items_at(&self.menu.items, &lv.path)[lv.hl?];
@@ -2426,6 +2467,9 @@ impl Wm {
                 self.conn.allow_events(Allow::REPLAY_POINTER, e.time)?;
             }
             return Ok(());
+        }
+        if e.event == self.root && e.detail == 3 && !self.menu.levels.is_empty() {
+            return self.pop_menu(rx, ry);
         }
         if e.detail == 3 {
             if let Some(i) = self.idx_frame(e.event) {
@@ -2642,8 +2686,10 @@ impl Wm {
     }
 
     fn button_release(&mut self, e: ButtonReleaseEvent) -> Res<()> {
-        // The right button ends only the resize it can begin.
-        if e.detail != 1 && !(e.detail == 3 && matches!(self.drag, Drag::Resize { .. })) {
+        // The right button ends only what it can begin: a resize, or the
+        // main menu brought up on the desktop.
+        let right = matches!(self.drag, Drag::Resize { .. }) || self.menu.popped.is_some();
+        if e.detail != 1 && !(e.detail == 3 && right) {
             return Ok(());
         }
         match std::mem::replace(&mut self.drag, Drag::None) {
@@ -2677,7 +2723,10 @@ impl Wm {
                     }
                 }
             }
-            Drag::Menu => self.menu_release()?,
+            Drag::Menu => {
+                self.menu_release()?;
+                self.unpop_menu()?;
+            }
             Drag::Panel => {
                 if let Some(p) = self.panel.take() {
                     let Some(pressed) = p.pressed else {

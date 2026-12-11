@@ -28,6 +28,10 @@ Switch the running desktop at any time; windows stay open:
     starwm scheme warp
     starwm --scheme warp      # start with one (it is remembered)
 
+Or from the desktop itself: **Appearance** in NeXTSTEP's main menu, which a
+right press on the desktop brings up under the pointer, or **Desktop scheme**
+in Warp's desktop menu.
+
 The choice is kept in `$XDG_STATE_HOME/starwm/scheme`. A switch hands the
 windows back to the X server and starts the other scheme in place, as
 `starwm restart` does, so only one scheme's fonts and pictures are ever in
