@@ -230,6 +230,7 @@ login screens run first.
 
     # dock ICON | WM_CLASS[,WM_CLASS...] | COMMAND
     dock Terminal  | Alacritty        | alacritty
+    dock Workspace | starfold         | alacritty --class starfold,starfold -e starfold
     dock Edit      | gedit            | gedit
     dock Librarian | firefox,Navigator | firefox
     dock Mail      | app.hey.com      | chromium --ozone-platform=x11 --app=https://app.hey.com

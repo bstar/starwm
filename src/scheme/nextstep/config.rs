@@ -62,6 +62,14 @@ fn default_dock() -> Vec<(&'static str, Option<(String, String)>)> {
     let config = config_path();
     vec![
         ("Terminal", plain(term)),
+        // The File Viewer: STAR/FOLD, in a terminal, else a graphical one.
+        (
+            "Workspace",
+            on_path("starfold")
+                .then(|| in_terminal(term?.0, "starfold", "starfold").map(|c| ("starfold".to_string(), c)))
+                .flatten()
+                .or_else(|| FILE_MANAGERS.iter().find(|f| on_path(f)).map(|f| (f.to_string(), f.to_string()))),
+        ),
         ("Edit", plain(first(GUI_EDITORS)).or_else(|| wrapped("Edit", ""))),
         ("Mail", plain(first(MAILERS))),
         ("Librarian", plain(first(BROWSERS))),
