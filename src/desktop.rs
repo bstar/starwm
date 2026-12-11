@@ -36,7 +36,7 @@ fn key(display: &str) -> Option<String> {
 fn render(s: &Scheme, display: &str, pid: u32) -> String {
     let l = &s.look;
     let mut t = String::new();
-    let _ = writeln!(t, "# Written by nextwm while it runs; read by starcore::desktop.");
+    let _ = writeln!(t, "# Written by starwm while it runs; read by starcore::desktop.");
     let _ = writeln!(t, "scheme = {:?}\nname = {:?}\nchrome = {:?}\ntheme = {:?}\nfont = {:?}", s.id, s.name, l.chrome, l.theme, l.font);
     let _ = writeln!(t, "display = {display:?}\npid = {pid}\n\n[palette]");
     for (k, v) in [
@@ -66,7 +66,7 @@ pub fn publish(s: &Scheme) {
     // Renamed into place, so a reader never sees half a file.
     let wrote = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&tmp, text)).and_then(|_| std::fs::rename(&tmp, &path));
     if let Err(e) = wrote {
-        eprintln!("nextwm: cannot write {}: {e}", path.display());
+        eprintln!("starwm: cannot write {}: {e}", path.display());
     }
 }
 

@@ -1,4 +1,4 @@
-//! `nextwm import IMAGE`: copy the original icons and fonts out of a NeXTSTEP
+//! `starwm import IMAGE`: copy the original icons and fonts out of a NeXTSTEP
 //! install image into the local data directory. Nothing is converted or redrawn; the
 //! TIFFs are stored byte-for-byte and decoded at run time.
 //!
@@ -213,7 +213,7 @@ fn convert_outlines(fonts: &Path) {
             .status();
         match status {
             Ok(st) if st.success() => done += 1,
-            Ok(_) => eprintln!("nextwm: fontforge could not convert {face}"),
+            Ok(_) => eprintln!("starwm: fontforge could not convert {face}"),
             Err(_) => {
                 println!("fontforge not found: the outlines were not converted to OpenType, so programs");
                 println!("in the session keep their fonts (the window manager uses the originals anyway)");

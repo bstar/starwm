@@ -1,5 +1,5 @@
 [package]
-name = "nextwm"
+name = "starwm"
 version = "0.1.0"
 edition = "2021"
 description = "A NeXTSTEP 3.0 look-and-feel window manager for X11, meant to run nested"

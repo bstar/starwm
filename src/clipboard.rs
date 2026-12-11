@@ -1,4 +1,4 @@
-//! `nextwm clipboard`: keeps the text clipboard of the nested X display and
+//! `starwm clipboard`: keeps the text clipboard of the nested X display and
 //! of the Wayland session around it in step. A rootful Xwayland does not do
 //! this itself, so without it nothing can be copied in or out of the session.
 //!
@@ -28,7 +28,7 @@ x11rb::atom_manager! {
         INCR,
         TEXT_PLAIN_UTF8: b"text/plain;charset=utf-8",
         TEXT_PLAIN: b"text/plain",
-        _NEXTWM_CLIP,
+        _STARWM_CLIP,
     }
 }
 
@@ -58,7 +58,7 @@ pub fn spawn() {
                 let _ = child.wait();
             });
         }
-        Err(e) => eprintln!("nextwm: cannot start the clipboard bridge: {e}"),
+        Err(e) => eprintln!("starwm: cannot start the clipboard bridge: {e}"),
     }
 }
 
@@ -82,7 +82,7 @@ fn set_wayland_text(text: &[u8]) {
             }
             let _ = child.wait();
         }
-        Err(e) => eprintln!("nextwm: wl-copy: {e}"),
+        Err(e) => eprintln!("starwm: wl-copy: {e}"),
     }
 }
 
@@ -134,7 +134,7 @@ pub fn run() -> Res<()> {
     conn.flush()?;
 
     let (tx, rx) = mpsc::channel();
-    watch_wayland(tx, win, a._NEXTWM_CLIP)?;
+    watch_wayland(tx, win, a._STARWM_CLIP)?;
 
     // The text both sides were last brought to; what we serve when we own
     // the X clipboard.
@@ -149,7 +149,7 @@ pub fn run() -> Res<()> {
         // Text that arrived whole from an X client, to hand to Wayland.
         let mut from_x: Option<Vec<u8>> = None;
         match event {
-            Event::ClientMessage(e) if e.type_ == a._NEXTWM_CLIP => {
+            Event::ClientMessage(e) if e.type_ == a._STARWM_CLIP => {
                 if let Some(new) = rx.try_iter().last() {
                     if new != text {
                         text = new;
@@ -160,19 +160,19 @@ pub fn run() -> Res<()> {
             Event::XfixesSelectionNotify(e) if e.selection == a.CLIPBOARD => {
                 if e.owner != win && e.owner != x11rb::NONE {
                     incr = None;
-                    conn.convert_selection(win, a.CLIPBOARD, a.UTF8_STRING, a._NEXTWM_CLIP, e.selection_timestamp)?;
+                    conn.convert_selection(win, a.CLIPBOARD, a.UTF8_STRING, a._STARWM_CLIP, e.selection_timestamp)?;
                 }
             }
             Event::SelectionNotify(e) if e.requestor == win && e.property != x11rb::NONE => {
-                let r = conn.get_property(true, win, a._NEXTWM_CLIP, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
+                let r = conn.get_property(true, win, a._STARWM_CLIP, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
                 if r.type_ == a.INCR {
                     incr = Some(Vec::new());
                 } else if r.format == 8 {
                     from_x = Some(r.value);
                 }
             }
-            Event::PropertyNotify(e) if e.atom == a._NEXTWM_CLIP && e.state == Property::NEW_VALUE && incr.is_some() => {
-                let r = conn.get_property(true, win, a._NEXTWM_CLIP, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
+            Event::PropertyNotify(e) if e.atom == a._STARWM_CLIP && e.state == Property::NEW_VALUE && incr.is_some() => {
+                let r = conn.get_property(true, win, a._STARWM_CLIP, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
                 if r.value.is_empty() {
                     from_x = incr.take();
                 } else if let Some(buf) = incr.as_mut() {

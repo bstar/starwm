@@ -3,7 +3,7 @@
 //! A scheme is one period desktop -- its frames, its menus, its dock or
 //! taskbar or desktop icons, its fonts and its importer for the originals.
 //! Exactly one runs at a time. Switching scheme hands every window back to
-//! the X server and starts the other one in place, the same way `nextwm
+//! the X server and starts the other one in place, the same way `starwm
 //! restart` does, so the windows stay open and only one scheme's pictures
 //! and fonts are ever in memory.
 //!
@@ -24,7 +24,7 @@ pub struct Scheme {
     pub id: &'static str,
     /// What a person calls it.
     pub name: &'static str,
-    /// The X screen `nextwm nested` makes when given no size.
+    /// The X screen `starwm nested` makes when given no size.
     pub nested_size: &'static str,
     /// Manage `$DISPLAY` until told to stop.
     pub run: fn() -> Outcome,
@@ -32,7 +32,7 @@ pub struct Scheme {
     pub import: fn(&Path) -> Result<(), String>,
     pub data_dir: fn() -> PathBuf,
     /// Where imported pictures are kept (directory, file extension), for
-    /// `nextwm icons`.
+    /// `starwm icons`.
     pub icon_dirs: &'static [(&'static str, &'static str)],
     pub look: Look,
 }
@@ -79,7 +79,7 @@ pub fn find(id: &str) -> Option<&'static Scheme> {
 
 /// The file holding the scheme to start with: the one last chosen.
 fn choice_path() -> PathBuf {
-    crate::config::state_home().join("nextwm/scheme")
+    crate::config::state_home().join("starwm/scheme")
 }
 
 /// The scheme last chosen, or the default.
@@ -108,7 +108,7 @@ pub fn switch(id: &str) -> bool {
     match find(id).map(choose) {
         Some(Ok(())) => true,
         Some(Err(e)) => {
-            eprintln!("nextwm: cannot remember the scheme: {e}");
+            eprintln!("starwm: cannot remember the scheme: {e}");
             false
         }
         None => false,

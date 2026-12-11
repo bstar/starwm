@@ -5,7 +5,7 @@
 //! (FACE.font/FACE.bepf, the hand-tuned bitmaps for a few sizes) or OS/2's,
 //! written out as BDF. Otherwise
 //! Bitmap fonts, unantialiased as on an OS/2 display: the original WarpSans
-//! screen fonts, when `warpwm import` has written them out as BDF, and
+//! screen fonts, when `starwm import warp` has written them out as BDF, and
 //! otherwise the Adobe Helvetica 75dpi BDF bitmaps built in (see
 //! fonts/COPYING). Or, with `smooth_fonts`, an outline font drawn
 //! antialiased.

@@ -14,33 +14,33 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-nextwm - period desktops for X11: NeXTSTEP 3.3, OS/2 Warp 4, ...
+starwm - STAR/WM, period desktops for X11: NeXTSTEP 3.3, OS/2 Warp 4, ...
 
 usage:
-  nextwm [--scheme ID]        manage the X display in $DISPLAY
-  nextwm nested [WxH] [--fullscreen] [--scheme ID]
+  starwm [--scheme ID]        manage the X display in $DISPLAY
+  starwm nested [WxH] [--fullscreen] [--scheme ID]
                               start a rootful Xwayland window inside the
                               current Wayland session and manage that
-  nextwm scheme [ID]          switch the running desktop to another scheme
+  starwm scheme [ID]          switch the running desktop to another scheme
                               (windows stay open), or list the schemes
-  nextwm import [ID] SOURCE   copy the original icons and fonts out of a
+  starwm import [ID] SOURCE   copy the original icons and fonts out of a
                               disk image of that system (default nextstep)
-  nextwm icons [ID]           list the imported icon names
-  nextwm clipboard            carry the text clipboard between the nested
+  starwm icons [ID]           list the imported icon names
+  starwm clipboard            carry the text clipboard between the nested
                               display and the Wayland session (started
                               automatically)
-  nextwm bus-proxy SOCKET     serve the session bus without the desktop portal
+  starwm bus-proxy SOCKET     serve the session bus without the desktop portal
                               (started automatically)
-  nextwm restart              restart the window manager on $DISPLAY in
+  starwm restart              restart the window manager on $DISPLAY in
                               place (new build or config); windows stay open
-  nextwm help
+  starwm help
 
 schemes: nextstep, warp
 
 files:
-  config   $XDG_CONFIG_HOME/nextwm/config (nextstep), warpwm/config (warp)
-  data     $XDG_DATA_HOME/nextwm, $XDG_DATA_HOME/warpwm
-  scheme   $XDG_STATE_HOME/nextwm/scheme  (the one last chosen)
+  config   $XDG_CONFIG_HOME/starwm/SCHEME/config
+  data     $XDG_DATA_HOME/starwm/SCHEME
+  scheme   $XDG_STATE_HOME/starwm/scheme  (the one last chosen)
 ";
 
 /// The monitor in use and its size, where the compositor can be asked
@@ -140,7 +140,7 @@ fn run_wm(scheme: &Scheme) -> ExitCode {
         Ok(false) => ExitCode::SUCCESS,
         Ok(true) => ExitCode::from(RESTART),
         Err(e) => {
-            eprintln!("nextwm: {e}");
+            eprintln!("starwm: {e}");
             ExitCode::FAILURE
         }
     }
@@ -152,7 +152,7 @@ fn request_restart() -> Result<(), Box<dyn std::error::Error>> {
     use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
-    let atom = conn.intern_atom(false, b"_NEXTWM_RESTART")?.reply()?.atom;
+    let atom = conn.intern_atom(false, b"_STARWM_RESTART")?.reply()?.atom;
     let ev = ClientMessageEvent::new(32, root, atom, [0u32; 5]);
     conn.send_event(false, root, EventMask::SUBSTRUCTURE_NOTIFY, ev)?;
     // A round trip, so the server has acted on the request before we hang up.
@@ -172,7 +172,7 @@ fn scheme_arg(args: &mut Vec<String>) -> Result<Option<&'static Scheme>, String>
 }
 
 fn fail(e: impl std::fmt::Display) -> ExitCode {
-    eprintln!("nextwm: {e}");
+    eprintln!("starwm: {e}");
     ExitCode::FAILURE
 }
 
@@ -181,14 +181,14 @@ fn fail(e: impl std::fmt::Display) -> ExitCode {
 fn supervise_wm(exe: &Path) -> ExitCode {
     loop {
         match Command::new(exe).status() {
-            Ok(st) if st.code() == Some(RESTART as i32) => eprintln!("nextwm: restarting the window manager"),
+            Ok(st) if st.code() == Some(RESTART as i32) => eprintln!("starwm: restarting the window manager"),
             Ok(st) if st.success() => return ExitCode::SUCCESS,
             Ok(st) => {
-                eprintln!("nextwm: window manager ended ({st})");
+                eprintln!("starwm: window manager ended ({st})");
                 return ExitCode::FAILURE;
             }
             Err(e) => {
-                eprintln!("nextwm: cannot run {}: {e}", exe.display());
+                eprintln!("starwm: cannot run {}: {e}", exe.display());
                 return ExitCode::FAILURE;
             }
         }
@@ -196,9 +196,10 @@ fn supervise_wm(exe: &Path) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    config::migrate();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Resolved now: after a rebuild this path names the new binary.
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("nextwm"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("starwm"));
     let named = match scheme_arg(&mut args) {
         Ok(s) => s,
         Err(e) => return fail(e),
@@ -206,8 +207,8 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         None => {
             let code = run_wm(named.unwrap_or_else(scheme::chosen));
-            if code == ExitCode::from(RESTART) && std::env::var_os("NEXTWM_SUPERVISED").is_none() {
-                // Not under `nextwm nested`: replace ourselves. Without
+            if code == ExitCode::from(RESTART) && std::env::var_os("STARWM_SUPERVISED").is_none() {
+                // Not under `starwm nested`: replace ourselves. Without
                 // arguments, so a scheme switched to meanwhile is the one
                 // that starts.
                 use std::os::unix::process::CommandExt;
@@ -216,7 +217,7 @@ fn main() -> ExitCode {
             }
             code
         }
-        Some("bus-proxy") => match args.get(1).ok_or("usage: nextwm bus-proxy SOCKET".into()).and_then(|p| busproxy::run(Path::new(p))) {
+        Some("bus-proxy") => match args.get(1).ok_or("usage: starwm bus-proxy SOCKET".into()).and_then(|p| busproxy::run(Path::new(p))) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("bus-proxy: {e}")),
         },
@@ -244,7 +245,7 @@ fn main() -> ExitCode {
             // choice is for the next start.
             if std::env::var_os("DISPLAY").is_some() {
                 if let Err(e) = request_restart() {
-                    eprintln!("nextwm: {} chosen for the next start ({e})", s.name);
+                    eprintln!("starwm: {} chosen for the next start ({e})", s.name);
                 }
             }
             ExitCode::SUCCESS
@@ -267,22 +268,22 @@ fn main() -> ExitCode {
                 Err(e) => return fail(e),
             };
             std::env::set_var("DISPLAY", &display);
-            eprintln!("nextwm: nested X display {display}");
-            std::env::set_var("NEXTWM_SUPERVISED", "1");
+            eprintln!("starwm: nested X display {display}");
+            std::env::set_var("STARWM_SUPERVISED", "1");
             let code = supervise_wm(&exe);
             let _ = x.kill();
             let _ = x.wait();
             code
         }
         Some("import") => {
-            // nextwm import [SCHEME] SOURCE
+            // starwm import [SCHEME] SOURCE
             let (s, source) = match (args.get(1), args.get(2)) {
                 (Some(id), Some(src)) => match scheme::find(id) {
                     Some(s) => (s, src),
                     None => return fail(format!("no scheme `{id}`")),
                 },
                 (Some(src), None) => (scheme::find(scheme::DEFAULT).unwrap(), src),
-                _ => return fail("usage: nextwm import [SCHEME] SOURCE"),
+                _ => return fail("usage: starwm import [SCHEME] SOURCE"),
             };
             match (s.import)(Path::new(source)) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -290,9 +291,9 @@ fn main() -> ExitCode {
             }
         }
         Some("cat") => {
-            // Write a file of a disk image to stdout: nextwm cat IMAGE PATH
+            // Write a file of a disk image to stdout: starwm cat IMAGE PATH
             let (Some(image), Some(path)) = (args.get(1), args.get(2)) else {
-                return fail("usage: nextwm cat IMAGE PATH");
+                return fail("usage: starwm cat IMAGE PATH");
             };
             let data = scheme::nextstep::ufs::Ufs::open(Path::new(image)).and_then(|mut f| {
                 let node = f.lookup(path)?;
@@ -304,9 +305,9 @@ fn main() -> ExitCode {
             }
         }
         Some("ls") => {
-            // List a directory tree of a disk image: nextwm ls IMAGE PATH
+            // List a directory tree of a disk image: starwm ls IMAGE PATH
             let (Some(image), Some(top)) = (args.get(1), args.get(2)) else {
-                return fail("usage: nextwm ls IMAGE PATH");
+                return fail("usage: starwm ls IMAGE PATH");
             };
             match scheme::nextstep::ufs::Ufs::open(Path::new(image)).and_then(|mut f| f.walk(top)) {
                 Ok(list) => {

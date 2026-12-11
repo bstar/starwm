@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=XSession
+Name=STAR/WM
+Comment=Period desktops: NeXTSTEP, OS/2 Warp
+Exec=starwm
+DesktopNames=starwm

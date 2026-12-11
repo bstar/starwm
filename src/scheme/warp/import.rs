@@ -1,4 +1,4 @@
-//! `nextwm import warp`: take the original icons, title bar buttons, fonts and
+//! `starwm import warp`: take the original icons, title bar buttons, fonts and
 //! desktop backgrounds from an OS/2 Warp 4 installation CD.
 //!
 //! Nothing of OS/2 is built into this program. The CD keeps the system's

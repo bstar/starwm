@@ -1,5 +1,5 @@
 //! Read-only userspace reader for NeXTSTEP disk images: NeXT disk label plus
-//! big-endian 4.3BSD UFS. Lets `nextwm import` pull icons straight out of an
+//! big-endian 4.3BSD UFS. Lets `starwm import` pull icons straight out of an
 //! install image without root or a kernel ufs module.
 
 use std::collections::HashSet;

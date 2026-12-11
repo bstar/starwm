@@ -34,7 +34,7 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE_TOOLTIP, _NET_WM_WINDOW_TYPE_MENU,
         _NET_WM_WINDOW_TYPE_DROPDOWN_MENU, _NET_WM_WINDOW_TYPE_POPUP_MENU,
         _NET_WM_WINDOW_TYPE_COMBO, _NET_WM_WINDOW_TYPE_DND,
-        MANAGER, _XSETTINGS_S0, _XSETTINGS_SETTINGS, _NEXTWM_APPMENU, _NEXTWM_RESTART,
+        MANAGER, _XSETTINGS_S0, _XSETTINGS_SETTINGS, _STARWM_APPMENU, _STARWM_RESTART,
     }
 }
 
@@ -372,7 +372,7 @@ pub struct Wm {
     cmd_mask: u16,
     cascade: i32,
     running: bool,
-    /// Set when the loop ended because `nextwm restart` asked for it.
+    /// Set when the loop ended because `starwm restart` asked for it.
     pub restart: bool,
 }
 
@@ -380,17 +380,17 @@ fn px(argb: u32) -> u32 {
     argb & 0x00FF_FFFF
 }
 
-/// A line for `$XDG_RUNTIME_DIR/nextwm.log`, written only while the file
-/// `nextwm-debug` exists next to it: what windows ask for and what they
+/// A line for `$XDG_RUNTIME_DIR/starwm.log`, written only while the file
+/// `starwm-debug` exists next to it: what windows ask for and what they
 /// get, to see why a program does not end up where it should.
 fn debug(line: impl FnOnce() -> String) {
     use std::io::Write;
     static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     let Some(dir) = DIR.get_or_init(|| std::env::var_os("XDG_RUNTIME_DIR").map(Into::into)) else { return };
-    if !dir.join("nextwm-debug").exists() {
+    if !dir.join("starwm-debug").exists() {
         return;
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("nextwm.log")) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("starwm.log")) {
         let _ = writeln!(f, "{}", line());
     }
 }
@@ -427,7 +427,7 @@ fn spawn(cmd: &str) {
                 let _ = child.wait();
             });
         }
-        Err(e) => eprintln!("nextwm: cannot run `{cmd}`: {e}"),
+        Err(e) => eprintln!("starwm: cannot run `{cmd}`: {e}"),
     }
 }
 
@@ -477,7 +477,7 @@ impl Wm {
         let (sw, sh) = (screen.width_in_pixels as i32, screen.height_in_pixels as i32);
         let fmt = setup.pixmap_formats.iter().find(|f| f.depth == depth);
         if fmt.map(|f| f.bits_per_pixel) != Some(32) || setup.image_byte_order != ImageOrder::LSB_FIRST {
-            return Err("nextwm needs a 24/32-bit TrueColor, LSB-first X display".into());
+            return Err("starwm needs a 24/32-bit TrueColor, LSB-first X display".into());
         }
 
         // Become the window manager.
@@ -533,7 +533,7 @@ impl Wm {
             crate::busproxy::start();
         }
         FONTCONFIG.get_or_init(|| if cfg.original_fonts { super::config::session_fontconfig() } else { None });
-        let appmenus = if cfg.app_menus { start_appmenus(root, atoms._NEXTWM_APPMENU) } else { None };
+        let appmenus = if cfg.app_menus { start_appmenus(root, atoms._STARWM_APPMENU) } else { None };
         let mut wm = Wm {
             conn,
             root,
@@ -576,7 +576,7 @@ impl Wm {
         wm.create_dock()?;
         if wm.assets.get("tile").is_none() {
             eprintln!(
-                "nextwm: no original icons in {} -- run `nextwm import <NeXTSTEP disk image>`",
+                "starwm: no original icons in {} -- run `starwm import <NeXTSTEP disk image>`",
                 wm.assets.dir.display()
             );
         }
@@ -690,7 +690,7 @@ impl Wm {
         for w in [self.root, check] {
             self.conn.change_property32(PropMode::REPLACE, w, a._NET_SUPPORTING_WM_CHECK, AtomEnum::WINDOW, &[check])?;
         }
-        self.conn.change_property8(PropMode::REPLACE, check, a._NET_WM_NAME, a.UTF8_STRING, b"nextwm")?;
+        self.conn.change_property8(PropMode::REPLACE, check, a._NET_WM_NAME, a.UTF8_STRING, b"starwm")?;
         if let Some(font) = self.cfg.app_font.clone() {
             // Act as the XSETTINGS manager so toolkits take their interface
             // font from us rather than from the host desktop's settings.
@@ -1643,7 +1643,7 @@ impl Wm {
             match config::in_default_terminal(&cmd) {
                 Some(c) => cmd = c,
                 None => {
-                    eprintln!("nextwm: no terminal to run `{cmd}` in");
+                    eprintln!("starwm: no terminal to run `{cmd}` in");
                     return Ok(());
                 }
             }
@@ -2782,11 +2782,11 @@ impl Wm {
     fn client_message(&mut self, e: ClientMessageEvent) -> Res<()> {
         let a = self.atoms;
         let d = e.data.as_data32();
-        if e.type_ == a._NEXTWM_APPMENU {
+        if e.type_ == a._STARWM_APPMENU {
             // A window registered or withdrew its menus.
             return self.update_menu();
         }
-        if e.type_ == a._NEXTWM_RESTART {
+        if e.type_ == a._STARWM_RESTART {
             self.restart = true;
             self.running = false;
             return Ok(());
@@ -2900,8 +2900,8 @@ impl Wm {
             }
             Event::MappingNotify(_) => self.load_keymap()?,
             Event::Error(err) => {
-                if std::env::var_os("NEXTWM_DEBUG").is_some() {
-                    eprintln!("nextwm: X error: {err:?}");
+                if std::env::var_os("STARWM_DEBUG").is_some() {
+                    eprintln!("starwm: X error: {err:?}");
                 }
             }
             _ => {}
@@ -3015,7 +3015,7 @@ fn start_appmenus(root: Window, atom: Atom) -> Option<AppMenus> {
         let _ = poke.send_event(false, root, EventMask::SUBSTRUCTURE_NOTIFY, ev);
         let _ = poke.flush();
     };
-    AppMenus::start(notify).map_err(|e| eprintln!("nextwm: application menus are off: {e}")).ok()
+    AppMenus::start(notify).map_err(|e| eprintln!("starwm: application menus are off: {e}")).ok()
 }
 
 /// An XSETTINGS property holding string settings (little-endian).

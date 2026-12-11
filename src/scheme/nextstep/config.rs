@@ -38,11 +38,11 @@ pub struct Config {
 }
 
 pub fn data_dir() -> PathBuf {
-    crate::config::data_dir("nextwm", "NEXTWM_DATA")
+    crate::config::data_dir("starwm/nextstep", "STARWM_NEXTSTEP_DATA")
 }
 
 pub fn config_path() -> PathBuf {
-    crate::config::config_path("nextwm", "NEXTWM_CONFIG")
+    crate::config::config_path("starwm/nextstep", "STARWM_NEXTSTEP_CONFIG")
 }
 
 /// The five tiles of the stock NeXTSTEP 3.0 dock, each pointed at the
@@ -67,7 +67,7 @@ fn default_dock() -> Vec<(&'static str, Option<(String, String)>)> {
 
 fn default_text() -> String {
     let mut s = String::from(
-        "# nextwm configuration\n\
+        "# starwm configuration\n\
          #\n\
          # background  = #RRGGBB     desktop colour\n\
          # command_key = alt|super|none   modifier for m/w/h/q (miniaturize, close, hide, quit) and Return (full screen)\n\
@@ -81,7 +81,7 @@ fn default_text() -> String {
          #\n\
          # dock ICON | WM_CLASS[,WM_CLASS...] | COMMAND\n\
          #     One dock tile, top to bottom. ICON names an imported original\n\
-         #     (see `nextwm icons nextstep`) or is a path to a TIFF.\n\
+         #     (see `starwm icons nextstep`) or is a path to a TIFF.\n\
          # icon WM_CLASS = ICON\n\
          #     Original icon to use for an application that is not in the dock.\n\
          \n\
@@ -182,7 +182,7 @@ pub fn parse(text: &str) -> Config {
                 continue;
             }
         }
-        eprintln!("nextwm: config line {} ignored: {}", n + 1, raw);
+        eprintln!("starwm: config line {} ignored: {}", n + 1, raw);
     }
     cfg
 }
@@ -198,7 +198,7 @@ pub fn load() -> Config {
                 let _ = fs::create_dir_all(dir);
             }
             if fs::write(&path, &t).is_ok() {
-                eprintln!("nextwm: wrote default config to {}", path.display());
+                eprintln!("starwm: wrote default config to {}", path.display());
             }
             t
         }
@@ -242,7 +242,7 @@ mod tests {
 }
 
 /// A fontconfig file for the programs of this session that adds the original
-/// NeXTSTEP typefaces (`nextwm import` converts the outlines to OpenType) and
+/// NeXTSTEP typefaces (`starwm import` converts the outlines to OpenType) and
 /// makes them the sans-serif and serif faces. Everything else is the
 /// system's and the user's own configuration. None if nothing was imported.
 pub fn session_fontconfig() -> Option<PathBuf> {
@@ -265,7 +265,7 @@ pub fn session_fontconfig() -> Option<PathBuf> {
     xml += &rule("serif", "Times");
     xml += "</fontconfig>\n";
     let dir = PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?);
-    let path = dir.join("nextwm-fonts.conf");
+    let path = dir.join("starwm-fonts.conf");
     fs::write(&path, xml).ok()?;
     Some(path)
 }

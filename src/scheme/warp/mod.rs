@@ -21,7 +21,7 @@ pub const SCHEME: Scheme = Scheme {
         let dest = config::data_dir();
         let s = import::run(source, &dest).map_err(|e| e.to_string())?;
         println!(
-            "nextwm: {} icons, {} bitmaps, {} fonts and {} backgrounds written to {}",
+            "starwm: {} icons, {} bitmaps, {} fonts and {} backgrounds written to {}",
             s.icons,
             s.bitmaps,
             s.fonts,
@@ -29,7 +29,7 @@ pub const SCHEME: Scheme = Scheme {
             dest.display()
         );
         for line in &s.skipped {
-            eprintln!("nextwm: skipped {line}");
+            eprintln!("starwm: skipped {line}");
         }
         Ok(())
     },

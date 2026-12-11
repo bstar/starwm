@@ -1,4 +1,4 @@
-# nextwm
+# starwm
 
 An X11 window manager that can be any of several period desktops, written
 in Rust. It is meant to run nested: one window (or one workspace) of your
@@ -10,22 +10,27 @@ with ordinary Linux programs running inside it.
 Each desktop is a *scheme*. Two exist:
 
 * `nextstep`: NeXTSTEP 3.3: title and resize bars, the dock, miniwindows,
-  the floating main menu. Its config is `$XDG_CONFIG_HOME/nextwm/config`
-  and its data `$XDG_DATA_HOME/nextwm`.
+  the floating main menu. Its config is
+  `$XDG_CONFIG_HOME/starwm/nextstep/config` and its data
+  `$XDG_DATA_HOME/starwm/nextstep`.
 * `warp`: OS/2 Warp 4: Workplace Shell objects on the desktop, the
-  WarpCenter, pop-up menus. Its config is `$XDG_CONFIG_HOME/warpwm/config`
-  and its data `$XDG_DATA_HOME/warpwm`. (This was warpwm, a program of its
-  own.)
+  WarpCenter, pop-up menus. Its config is
+  `$XDG_CONFIG_HOME/starwm/warp/config` and its data
+  `$XDG_DATA_HOME/starwm/warp`. (This was warpwm, a program of its own.)
+
+STAR/WM was called nextwm. On its first run it moves the old `nextwm` and
+`warpwm` config, data and state directories to the places above, and leaves
+a link at each old path.
 
 Switch the running desktop at any time; windows stay open:
 
-    nextwm scheme             # list them; * marks the current one
-    nextwm scheme warp
-    nextwm --scheme warp      # start with one (it is remembered)
+    starwm scheme             # list them; * marks the current one
+    starwm scheme warp
+    starwm --scheme warp      # start with one (it is remembered)
 
-The choice is kept in `$XDG_STATE_HOME/nextwm/scheme`. A switch hands the
+The choice is kept in `$XDG_STATE_HOME/starwm/scheme`. A switch hands the
 windows back to the X server and starts the other scheme in place, as
-`nextwm restart` does, so only one scheme's fonts and pictures are ever in
+`starwm restart` does, so only one scheme's fonts and pictures are ever in
 memory.
 
 A new desktop is a module under `src/scheme/` and a line in
@@ -39,7 +44,7 @@ programs whose theme is `system` read it through `starcore::desktop` and
 dress themselves to match, and follow a switch. A final exit removes the
 file; one left by a crash names a dead pid and is ignored.
 
-The icons are not redrawn. `nextwm import` copies the original TIFFs out of a
+The icons are not redrawn. `starwm import` copies the original TIFFs out of a
 NeXTSTEP install image that you supply, and the window manager decodes them at
 run time. None of that material is part of this repository (`/orig` is
 git-ignored; imported icons live in your data directory).
@@ -48,12 +53,12 @@ git-ignored; imported icons live in your data directory).
 
     nix shell nixpkgs#cargo nixpkgs#rustc -c cargo build --release
 
-The binary is `target/release/nextwm`. It needs only an X server at run time.
+The binary is `target/release/starwm`. It needs only an X server at run time.
 
 ## Import the original icons
 
-    nextwm import /path/to/NS30_2GB.dd
-    nextwm icons          # list the names you can use in the config
+    starwm import /path/to/NS30_2GB.dd
+    starwm icons          # list the names you can use in the config
 
 The importer reads the image directly (NeXT disk label + big-endian 4.3BSD
 UFS), so no root, loop mount or kernel `ufs` module is needed. It takes:
@@ -63,7 +68,7 @@ UFS), so no root, loop mount or kernel `ufs` module is needed. It takes:
 * the `__ICON` segment linked into every application binary: the application
   icon and its document icons.
 
-They land in `$XDG_DATA_HOME/nextwm/{system,apps,docs}` byte-for-byte. Each
+They land in `$XDG_DATA_HOME/starwm/nextstep/{system,apps,docs}` byte-for-byte. Each
 file holds a 2-bit grey and a 12-bit colour version; `mono = true` in the
 config selects the grey ones.
 
@@ -80,22 +85,22 @@ The same import copies the fonts from `/NextLibrary/Fonts`:
   Times the serif face; set `app_font = Helvetica 9` for menus and dialogs.
   Your fontconfig outside the session is not touched. For example:
 
-      nix shell nixpkgs#fontforge -c nextwm import /path/to/NS30_2GB.dd
+      nix shell nixpkgs#fontforge -c starwm import /path/to/NS30_2GB.dd
 
 Like the icons, the fonts are copyrighted and stay in your data directory.
 
-Without imported icons nextwm still runs, with plain labelled tiles.
+Without imported icons starwm still runs, with plain labelled tiles.
 
 ### OS/2 Warp 4
 
-    nextwm import warp /path/to/warp4.iso
-    nextwm icons warp
+    starwm import warp /path/to/warp4.iso
+    starwm icons warp
 
 `SOURCE` is the CD image itself (the ISO 9660 file system is read directly)
 or a directory holding the CD's files. The importer unpacks what it needs
 from the installation archives (`OS2IMAGE/DISK_n/*`, IBM's PACK2 format with
 its FTCOMP compression), reads the resources out of the LX libraries, and
-writes to `$XDG_DATA_HOME/warpwm`:
+writes to `$XDG_DATA_HOME/starwm/warp`:
 
 * `icons/`: the Workplace Shell's object icons (`PMWP.DLL`), at 40 pixels
   with a 20 pixel `-mini` version each; the title-bar buttons
@@ -107,14 +112,14 @@ writes to `$XDG_DATA_HOME/warpwm`:
 `smooth_fonts = true` in its config draws antialiased text instead, from
 [Workplace Sans](https://www.altsan.org/creative/fonts/workplace/) (SIL Open
 Font License): put `WorkplaceSans.ttf` and `WorkplaceSans-Bold.ttf` in
-`$XDG_DATA_HOME/warpwm/fonts/`.
+`$XDG_DATA_HOME/starwm/warp/fonts/`.
 
 ## Run
 
-    nextwm nested                 # 1120x832, the MegaPixel Display size
-    nextwm nested 1600x1000
-    nextwm nested --fullscreen    # the monitor in use, at its resolution (niri)
-    nextwm nested 1280x1024 --fullscreen   # that size, stretched over it
+    starwm nested                 # 1120x832, the MegaPixel Display size
+    starwm nested 1600x1000
+    starwm nested --fullscreen    # the monitor in use, at its resolution (niri)
+    starwm nested 1280x1024 --fullscreen   # that size, stretched over it
 
 `nested` starts a rootful Xwayland window in the current Wayland session and
 manages it; the X server exits with the window manager. The desktop follows
@@ -122,7 +127,7 @@ the size of that window, so tiling or fullscreening it in the host compositor
 just works. Under niri that holds for `--fullscreen` too: niri is asked to
 make the window fullscreen, so taking it out of fullscreen and back changes
 the resolution to match. (A size given with `--fullscreen` stays that size,
-stretched.) Plain `nextwm` manages whatever `$DISPLAY` points at (Xephyr, a
+stretched.) Plain `starwm` manages whatever `$DISPLAY` points at (Xephyr, a
 real X server).
 
 Programs launched from the dock get `DISPLAY` set and are steered to X11
@@ -140,15 +145,15 @@ To give it a workspace of its own under niri:
 
 ### As a session of its own
 
-On an X server of its own, nextwm is the whole desktop. `share/xsessions/nextwm.desktop`
-is the session file a login screen lists; `nextwm` has to be on the session's
+On an X server of its own, starwm is the whole desktop. `share/xsessions/starwm.desktop`
+is the session file a login screen lists; `starwm` has to be on the session's
 `PATH`:
 
-    sudo install -Dm644 share/xsessions/nextwm.desktop /usr/local/share/xsessions/nextwm.desktop
+    sudo install -Dm644 share/xsessions/starwm.desktop /usr/local/share/xsessions/starwm.desktop
 
 SDDM, LightDM and GDM read that directory, as does the login screen of
 [niri-on-omarchy](https://github.com/bstar/niri-on-omarchy). From a console,
-`startx /path/to/nextwm` does the same. **Log Out** in the main menu ends the
+`startx /path/to/starwm` does the same. **Log Out** in the main menu ends the
 session.
 
 It is a window manager and nothing more: the screen is the X server's as it
@@ -188,7 +193,7 @@ login screens run first.
   instead of asking the outer desktop for one. Everything else on the bus
   (keyring, notifications, ...) is untouched. `hide_portal = false` turns
   this off.
-* `nextwm restart` reloads the window manager and its configuration in
+* `starwm restart` reloads the window manager and its configuration in
   place; open windows stay open.
 * **Mail**: [Tortuga Mail](https://github.com/bstar/tortuga-mail) is a mail
   reader drawn like the rest, for Gmail. It is a program of its own; once it
@@ -205,7 +210,7 @@ login screens run first.
 
 ## Configuration
 
-`$XDG_CONFIG_HOME/nextwm/config` is written on first run:
+`$XDG_CONFIG_HOME/starwm/nextstep/config` is written on first run:
 
     background = #555555
     command_key = alt            # alt | super | none

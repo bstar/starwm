@@ -42,11 +42,11 @@ pub struct Config {
 }
 
 pub fn data_dir() -> PathBuf {
-    crate::config::data_dir("warpwm", "WARPWM_DATA")
+    crate::config::data_dir("starwm/warp", "STARWM_WARP_DATA")
 }
 
 pub fn config_path() -> PathBuf {
-    crate::config::config_path("warpwm", "WARPWM_CONFIG")
+    crate::config::config_path("starwm/warp", "STARWM_WARP_CONFIG")
 }
 
 /// The objects of a fresh Warp 4 desktop that have a counterpart here, each
@@ -79,11 +79,11 @@ fn default_objects() -> Vec<(&'static str, &'static str, &'static str, Option<(S
 
 fn default_text() -> String {
     let mut s = String::from(
-        "# nextwm configuration for the OS/2 Warp scheme\n\
+        "# starwm configuration for the OS/2 Warp scheme\n\
          #\n\
          # background  = #RRGGBB     desktop colour\n\
          # wallpaper   = NAME|PATH|none   the desktop's bitmap: an imported background\n\
-         #                           (see `nextwm icons warp`) or a PNG, stretched to the screen\n\
+         #                           (see `starwm icons warp`) or a PNG, stretched to the screen\n\
          # command_key = alt|super|none   modifier for Space (programs), Home (full screen),\n\
          #                           and for moving (left button) and sizing (right button) a window from anywhere\n\
          # pm_keys     = true|false  Alt+F4 close, Ctrl+Esc window list, Alt+Esc next window,\n\
@@ -97,7 +97,7 @@ fn default_text() -> String {
          #\n\
          # object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
          #     An object on the desktop, placed down the left edge in this order.\n\
-         #     ICON names an imported original (see `nextwm icons warp`) or is a path\n\
+         #     ICON names an imported original (see `starwm icons warp`) or is a path\n\
          #     to a PNG. COMMAND is a command line, or one of\n\
          #     @programs (the list of installed programs), @windows (the Window\n\
          #     List), @shutdown.\n\
@@ -197,7 +197,7 @@ pub fn parse(text: &str) -> Config {
                 continue;
             }
         }
-        eprintln!("nextwm: config line {} ignored: {}", n + 1, raw);
+        eprintln!("starwm: config line {} ignored: {}", n + 1, raw);
     }
     cfg
 }
@@ -213,7 +213,7 @@ pub fn load() -> Config {
                 let _ = fs::create_dir_all(dir);
             }
             if fs::write(&path, &t).is_ok() {
-                eprintln!("nextwm: wrote default config to {}", path.display());
+                eprintln!("starwm: wrote default config to {}", path.display());
             }
             t
         }

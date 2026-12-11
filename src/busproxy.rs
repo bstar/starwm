@@ -1,4 +1,4 @@
-//! `nextwm bus-proxy`: a session bus for the programs inside the nested
+//! `starwm bus-proxy`: a session bus for the programs inside the nested
 //! display that is the real one in every respect but one: the desktop portal
 //! (`org.freedesktop.portal.Desktop`) cannot be found on it.
 //!
@@ -43,7 +43,7 @@ fn socket_path() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
     let display = std::env::var("DISPLAY").ok()?;
     let n: String = display.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    Some(Path::new(&dir).join(format!("nextwm-bus-{n}")))
+    Some(Path::new(&dir).join(format!("starwm-bus-{n}")))
 }
 
 /// Make sure a proxy runs for this display. It is its own process and stays
@@ -68,14 +68,14 @@ pub fn start() {
                     Ok(())
                 });
             }
-            let mut child = cmd.spawn().map_err(|e| eprintln!("nextwm: cannot start the bus proxy: {e}")).ok()?;
+            let mut child = cmd.spawn().map_err(|e| eprintln!("starwm: cannot start the bus proxy: {e}")).ok()?;
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
             let t = Instant::now();
             while UnixStream::connect(&path).is_err() {
                 if t.elapsed() > Duration::from_secs(2) {
-                    eprintln!("nextwm: the bus proxy did not come up");
+                    eprintln!("starwm: the bus proxy did not come up");
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(20));
