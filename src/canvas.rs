@@ -99,6 +99,26 @@ impl Image {
         }
     }
 
+    /// Blend `c` over the `n` by `n` logical pixels at (x, y), each by its
+    /// coverage in `cov` (row by row, 0 to 255): a hand-tuned glyph.
+    pub fn mask(&mut self, x: i32, y: i32, n: i32, cov: &[u8], c: u32) {
+        let s = self.s;
+        for (i, &a) in cov.iter().enumerate().take((n * n) as usize) {
+            if a == 0 {
+                continue;
+            }
+            let (lx, ly) = (x + i as i32 % n, y + i as i32 / n);
+            for yy in (ly * s).max(0)..((ly + 1) * s).min(self.h) {
+                for xx in (lx * s).max(0)..((lx + 1) * s).min(self.w) {
+                    let under = &mut self.px[(yy * self.w + xx) as usize];
+                    let a = u32::from(a);
+                    let mix = |sh: u32| (((c >> sh) & 255) * a + ((*under >> sh) & 255) * (255 - a)) / 255;
+                    *under = 0xFF00_0000 | mix(16) << 16 | mix(8) << 8 | mix(0);
+                }
+            }
+        }
+    }
+
     pub fn hline(&mut self, x: i32, y: i32, w: i32, c: u32) {
         self.fill(x, y, w, 1, c);
     }

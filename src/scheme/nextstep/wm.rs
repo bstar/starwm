@@ -1313,7 +1313,27 @@ impl Wm {
 
     /// The close box's cross, antialiased.
     fn close_cross(img: &mut Image, x: i32, y: i32) {
-        // Through pixel centres, so the diagonals stay sharp.
+        if img.s == 1 {
+            // At its own size, a glyph drawn on the pixel grid: a one-pixel
+            // diagonal core with half-tone shoulders, symmetric both ways,
+            // which no line rasterised between pixels can match.
+            const H: u8 = 128;
+            #[rustfmt::skip]
+            const CROSS: [u8; 81] = [
+                255, H,   0,   0,   0,   0,   0,   H,   255,
+                H,   255, H,   0,   0,   0,   H,   255, H,
+                0,   H,   255, H,   0,   H,   255, H,   0,
+                0,   0,   H,   255, H,   255, H,   0,   0,
+                0,   0,   0,   H,   255, H,   0,   0,   0,
+                0,   0,   H,   255, H,   255, H,   0,   0,
+                0,   H,   255, H,   0,   H,   255, H,   0,
+                H,   255, H,   0,   0,   0,   H,   255, H,
+                255, H,   0,   0,   0,   0,   0,   H,   255,
+            ];
+            img.mask(x + 3, y + 3, 9, &CROSS, BLACK);
+            return;
+        }
+        // Enlarged, a smooth line through pixel centres.
         let (a, b) = (x as f32 + 3.5, x as f32 + BTN as f32 - 3.5);
         let (t, u) = (y as f32 + 3.5, y as f32 + BTN as f32 - 3.5);
         img.line_aa((a, t), (b, u), 1.5, BLACK);
