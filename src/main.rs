@@ -6,6 +6,7 @@ mod clipboard;
 mod config;
 mod desktop;
 mod glyphs;
+mod hostenv;
 mod scheme;
 
 use scheme::{Scheme, SCHEMES};
@@ -196,6 +197,7 @@ fn supervise_wm(exe: &Path) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    hostenv::scrub();
     config::migrate();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Resolved now: after a rebuild this path names the new binary.
