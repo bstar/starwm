@@ -525,7 +525,7 @@ impl Wm {
 
         let atoms = Atoms::new(&conn)?.reply()?;
         let cfg = config::load();
-        let density = if cfg.scale > 0 { cfg.scale } else if sh >= 1800 { 2 } else { 1 };
+        let density = cfg.scale.max(1);
         SCALE.store(density, std::sync::atomic::Ordering::Relaxed);
         let gc = conn.generate_id()?;
         conn.create_gc(gc, root, &CreateGCAux::new().graphics_exposures(0))?;

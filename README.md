@@ -224,7 +224,7 @@ login screens run first.
     original_fonts = true        # programs here use the imported Helvetica and Times
     smooth_fonts = true          # antialiased titles and menus from the Helvetica outlines
     font_size = 13               # their em, in pixels
-    scale = auto                 # 1, 2 or 3: the size of title bars, menus and the dock; auto is 2 at 1800+ pixels high
+    scale = 1                    # 2 or 3 draws title bars, menus and the dock that many times as large
     app_menus = true             # the focused program's own menus in the main menu
     hide_portal = true           # keep the outer desktop's portal out, so file panels open in here
     # workspace = thunar         # NeXT tile runs this instead of the launcher

@@ -35,8 +35,7 @@ pub struct Config {
     pub smooth_fonts: bool,
     /// The em of that text, in pixels.
     pub font_size: f32,
-    /// Device pixels to each pixel of the window manager's own drawing;
-    /// 0 picks 2 for a screen 1800 or more pixels high, else 1.
+    /// Device pixels to each pixel of the window manager's own drawing.
     pub scale: i32,
     pub workspace: Option<String>,
     pub dock: Vec<DockEntry>,
@@ -93,8 +92,7 @@ fn default_text() -> String {
          # original_fonts = true|false  programs here use the imported Helvetica and Times\n\
          # smooth_fonts = true|false antialiased titles and menus from the Helvetica outlines\n\
          # font_size   = PIXELS      the em of that text; 13 matches the 12-pixel screen font\n\
-         # scale       = auto|1|2|3  draw title bars, menus and the dock this many times as large;\n\
-         #                           auto is 2 on a screen 1800 or more pixels high\n\
+         # scale       = 1|2|3       draw title bars, menus and the dock this many times as large\n\
          # hide_portal = true|false  hide the outer desktop's portal, so file panels open in here\n\
          # workspace   = COMMAND     run from the NeXT tile instead of the built-in launcher\n\
          #\n\
@@ -136,7 +134,7 @@ pub fn parse(text: &str) -> Config {
         original_fonts: true,
         smooth_fonts: true,
         font_size: 13.0,
-        scale: 0,
+        scale: 1,
         workspace: None,
         dock: Vec::new(),
         icons: Vec::new(),
@@ -186,13 +184,7 @@ pub fn parse(text: &str) -> Config {
                     cfg.smooth_fonts = v == "true";
                     v == "true" || v == "false"
                 }
-                "scale" => match v {
-                    "auto" => {
-                        cfg.scale = 0;
-                        true
-                    }
-                    _ => v.parse::<i32>().ok().filter(|s| (1..=3).contains(s)).map(|s| cfg.scale = s).is_some(),
-                },
+                "scale" => v.parse::<i32>().ok().filter(|s| (1..=3).contains(s)).map(|s| cfg.scale = s).is_some(),
                 "font_size" => v.parse::<f32>().ok().filter(|s| (8.0..=40.0).contains(s)).map(|s| cfg.font_size = s).is_some(),
                 "hide_portal" => {
                     cfg.hide_portal = v == "true";
