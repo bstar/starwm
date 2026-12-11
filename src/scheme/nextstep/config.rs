@@ -31,6 +31,10 @@ pub struct Config {
     pub hide_portal: bool,
     /// Give programs in this session the imported NeXTSTEP typefaces.
     pub original_fonts: bool,
+    /// Draw the window manager's own text antialiased, from the outlines.
+    pub smooth_fonts: bool,
+    /// The em of that text, in pixels.
+    pub font_size: f32,
     pub workspace: Option<String>,
     pub dock: Vec<DockEntry>,
     /// WM_CLASS -> icon name, for applications that are not in the dock.
@@ -76,6 +80,8 @@ fn default_text() -> String {
          # app_font    = FAMILY SIZE menu and dialog font given to GTK and Chromium programs\n\
          # app_menus   = true|false  show the focused program's File/Edit/... menus in the main menu\n\
          # original_fonts = true|false  programs here use the imported Helvetica and Times\n\
+         # smooth_fonts = true|false antialiased titles and menus from the Helvetica outlines\n\
+         # font_size   = PIXELS      the em of that text; 13 matches the 12-pixel screen font\n\
          # hide_portal = true|false  hide the outer desktop's portal, so file panels open in here\n\
          # workspace   = COMMAND     run from the NeXT tile instead of the built-in launcher\n\
          #\n\
@@ -115,6 +121,8 @@ pub fn parse(text: &str) -> Config {
         app_menus: true,
         hide_portal: true,
         original_fonts: true,
+        smooth_fonts: true,
+        font_size: 13.0,
         workspace: None,
         dock: Vec::new(),
         icons: Vec::new(),
@@ -160,6 +168,11 @@ pub fn parse(text: &str) -> Config {
                     cfg.original_fonts = v == "true";
                     v == "true" || v == "false"
                 }
+                "smooth_fonts" => {
+                    cfg.smooth_fonts = v == "true";
+                    v == "true" || v == "false"
+                }
+                "font_size" => v.parse::<f32>().ok().filter(|s| (8.0..=40.0).contains(s)).map(|s| cfg.font_size = s).is_some(),
                 "hide_portal" => {
                     cfg.hide_portal = v == "true";
                     v == "true" || v == "false"

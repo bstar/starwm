@@ -47,6 +47,36 @@ impl Image {
         }
     }
 
+    /// A line `width` pixels wide with round ends from (x0, y0) to (x1, y1),
+    /// in pixel coordinates (a pixel's centre is at +0.5), antialiased by
+    /// 4x4 supersampling.
+    pub fn line_aa(&mut self, (x0, y0): (f32, f32), (x1, y1): (f32, f32), width: f32, c: u32) {
+        let r = width / 2.0;
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len2 = (dx * dx + dy * dy).max(f32::EPSILON);
+        let (bx0, bx1) = ((x0.min(x1) - r).floor() as i32, (x0.max(x1) + r).ceil() as i32);
+        let (by0, by1) = ((y0.min(y1) - r).floor() as i32, (y0.max(y1) + r).ceil() as i32);
+        for y in by0.max(0)..by1.min(self.h) {
+            for x in bx0.max(0)..bx1.min(self.w) {
+                let mut hits = 0u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let (px, py) = (x as f32 + (sx as f32 + 0.5) / 4.0, y as f32 + (sy as f32 + 0.5) / 4.0);
+                        let t = (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0);
+                        let (ex, ey) = (px - x0 - t * dx, py - y0 - t * dy);
+                        hits += u32::from(ex * ex + ey * ey <= r * r);
+                    }
+                }
+                if hits > 0 {
+                    let a = hits * 255 / 16;
+                    let under = &mut self.px[(y * self.w + x) as usize];
+                    let mix = |s: u32| (((c >> s) & 255) * a + ((*under >> s) & 255) * (255 - a)) / 255;
+                    *under = 0xFF00_0000 | mix(16) << 16 | mix(8) << 8 | mix(0);
+                }
+            }
+        }
+    }
+
     pub fn hline(&mut self, x: i32, y: i32, w: i32, c: u32) {
         self.fill(x, y, w, 1, c);
     }

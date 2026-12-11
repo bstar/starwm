@@ -222,6 +222,8 @@ login screens run first.
     dock_click = double          # or single: launch dock tiles with one click
     app_font = Helvetica 9       # menu/dialog font for GTK and Chromium programs
     original_fonts = true        # programs here use the imported Helvetica and Times
+    smooth_fonts = true          # antialiased titles and menus from the Helvetica outlines
+    font_size = 13               # their em, in pixels
     app_menus = true             # the focused program's own menus in the main menu
     hide_portal = true           # keep the outer desktop's portal out, so file panels open in here
     # workspace = thunar         # NeXT tile runs this instead of the launcher

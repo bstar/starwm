@@ -547,6 +547,10 @@ impl Wm {
         }
         FONTCONFIG.get_or_init(|| if cfg.original_fonts { super::config::session_fontconfig() } else { None });
         let appmenus = if cfg.app_menus { start_appmenus(root, atoms._STARWM_APPMENU) } else { None };
+        let bold = smooth_font(&cfg, &fonts, "Helvetica-Bold", "Helvetica:bold")
+            .unwrap_or_else(|| Font::load(&fonts, "Helvetica-Bold", 12, include_str!("../../../fonts/helvB12.bdf")));
+        let regular = smooth_font(&cfg, &fonts, "Helvetica", "Helvetica")
+            .unwrap_or_else(|| Font::load(&fonts, "Helvetica", 12, include_str!("../../../fonts/helvR12.bdf")));
         let mut wm = Wm {
             conn,
             root,
@@ -558,8 +562,8 @@ impl Wm {
             xor_gc,
             cfg,
             assets,
-            bold: Font::load(&fonts, "Helvetica-Bold", 12, include_str!("../../../fonts/helvB12.bdf")),
-            regular: Font::load(&fonts, "Helvetica", 12, include_str!("../../../fonts/helvR12.bdf")),
+            bold,
+            regular,
             small: Font::load(&fonts, "Helvetica", 8, include_str!("../../../fonts/helvR08.bdf")),
             clients: Vec::new(),
             focused: None,
@@ -1287,10 +1291,26 @@ impl Wm {
         })
     }
 
+    /// The close box's cross, antialiased.
+    fn close_cross(img: &mut Image, x: i32, y: i32) {
+        // Through pixel centres, so the diagonals stay sharp.
+        let (a, b) = (x as f32 + 3.5, x as f32 + BTN as f32 - 3.5);
+        let (t, u) = (y as f32 + 3.5, y as f32 + BTN as f32 - 3.5);
+        img.line_aa((a, t), (b, u), 1.5, BLACK);
+        img.line_aa((b, t), (a, u), 1.5, BLACK);
+    }
+
     fn draw_button(img: &mut Image, x: i32, y: i32, b: Btn, pressed: bool) {
         if let Some(kit) = Self::kit_buttons() {
             let i = if b == Btn::Close { 0 } else { 2 } + usize::from(pressed);
             img.blit(&kit[i], x, y);
+            if b == Btn::Close {
+                // The sheet's X is two-bit; keep its bevel and draw the
+                // cross again, smooth.
+                let face = img.px[((y + BTN / 2) * img.w + x + 2).clamp(0, img.px.len() as i32 - 1) as usize];
+                img.fill(x + 2, y + 2, BTN - 4, BTN - 4, face);
+                Self::close_cross(img, x, y);
+            }
             return;
         }
         img.fill(x, y, BTN, BTN, if pressed { WHITE } else { LIGHT });
@@ -1298,14 +1318,7 @@ impl Wm {
         img.hline(x + 1, y + BTN - 2, BTN - 2, DARK);
         img.vline(x + BTN - 2, y + 1, BTN - 2, DARK);
         match b {
-            Btn::Close => {
-                for i in 0..7 {
-                    for (px_, py) in [(x + 3 + i, y + 3 + i), (x + 10 - i, y + 3 + i)] {
-                        img.set(px_, py, BLACK);
-                        img.set(px_ + 1, py, DARK);
-                    }
-                }
-            }
+            Btn::Close => Self::close_cross(img, x, y),
             Btn::Mini => {
                 // A miniature window: outline with a heavy title strip.
                 img.fill(x + 3, y + 3, 8, 8, WHITE);
@@ -3088,4 +3101,18 @@ fn xsettings(strings: &[(&str, &str)]) -> Vec<u8> {
         pad(&mut b);
     }
     b
+}
+
+/// The outline font `name` for the window manager's own text when
+/// `smooth_fonts` asks for it: the imported NeXTSTEP outline, else what
+/// fontconfig gives for `pattern`.
+fn smooth_font(cfg: &Config, fonts: &std::path::Path, name: &str, pattern: &str) -> Option<Font> {
+    if !cfg.smooth_fonts {
+        return None;
+    }
+    let imported = fonts.join("otf").join(format!("{name}.otf"));
+    Font::outline(&imported, cfg.font_size).or_else(|| {
+        let out = std::process::Command::new("fc-match").arg("--format=%{file}").arg(pattern).output().ok()?;
+        Font::outline(std::path::Path::new(std::str::from_utf8(&out.stdout).ok()?), cfg.font_size)
+    })
 }
