@@ -38,7 +38,25 @@ x11rb::atom_manager! {
     }
 }
 
-// Frame metrics, in pixels.
+/// Device pixels to a pixel of the window manager's own drawing.
+static SCALE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+
+fn scale() -> i32 {
+    SCALE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Logical pixels, as the metrics below and all drawing use, to device
+/// pixels, as X geometry and events use.
+fn d(v: i32) -> i32 {
+    v * scale()
+}
+
+/// Device pixels to logical ones, rounding up so a drawing covers them.
+fn l(v: i32) -> i32 {
+    (v + scale() - 1) / scale()
+}
+
+// Frame metrics, in logical pixels.
 const TITLE_H: i32 = 23; // 1 border + 21 bar + 1 separator
 const RESIZE_H: i32 = 9; // 1 separator + 7 bar + 1 border
 const BORDER: i32 = 1;
@@ -115,18 +133,18 @@ impl Client {
         !(h.max.0 > 0 && h.max.1 > 0 && h.min == h.max)
     }
     fn top(&self) -> i32 {
-        if self.deco() { TITLE_H } else { 0 }
+        if self.deco() { d(TITLE_H) } else { 0 }
     }
     fn left(&self) -> i32 {
-        if self.deco() { BORDER } else { 0 }
+        if self.deco() { d(BORDER) } else { 0 }
     }
     fn bottom(&self) -> i32 {
         if !self.deco() {
             0
         } else if self.resizable() {
-            RESIZE_H
+            d(RESIZE_H)
         } else {
-            BORDER
+            d(BORDER)
         }
     }
     fn fw(&self) -> i32 {
@@ -507,6 +525,8 @@ impl Wm {
 
         let atoms = Atoms::new(&conn)?.reply()?;
         let cfg = config::load();
+        let density = if cfg.scale > 0 { cfg.scale } else if sh >= 1800 { 2 } else { 1 };
+        SCALE.store(density, std::sync::atomic::Ordering::Relaxed);
         let gc = conn.generate_id()?;
         conn.create_gc(gc, root, &CreateGCAux::new().graphics_exposures(0))?;
         let xor_gc = conn.generate_id()?;
@@ -948,7 +968,7 @@ impl Wm {
             c.x -= c.left();
             c.y -= c.top();
         } else if panel {
-            c.x = (self.sw - TILE - c.fw()) / 2;
+            c.x = (self.sw - d(TILE) - c.fw()) / 2;
             c.y = (self.sh - c.fh()) / 3;
         } else {
             let step = self.cascade % 8;
@@ -959,7 +979,7 @@ impl Wm {
         if decorated {
             c.fit_height(self.sh);
             c.x = c.x.clamp(-(c.fw() - 40), (self.sw - 40).max(0));
-            c.y = c.y.clamp(0, (self.sh - TITLE_H).max(0));
+            c.y = c.y.clamp(0, (self.sh - d(TITLE_H)).max(0));
             // A new window opens with its resize bar on screen.
             c.y = c.y.min((self.sh - c.fh()).max(0));
         }
@@ -1264,7 +1284,7 @@ impl Wm {
     fn button_x(c: &Client, b: Btn) -> i32 {
         match b {
             Btn::Mini => BORDER + BTN_PAD - 1,
-            Btn::Close => c.fw() - BORDER - BTN_PAD + 1 - BTN,
+            Btn::Close => l(c.fw()) - BORDER - BTN_PAD + 1 - BTN,
         }
     }
 
@@ -1307,7 +1327,8 @@ impl Wm {
             if b == Btn::Close {
                 // The sheet's X is two-bit; keep its bevel and draw the
                 // cross again, smooth.
-                let face = img.px[((y + BTN / 2) * img.w + x + 2).clamp(0, img.px.len() as i32 - 1) as usize];
+                let at = ((y + BTN / 2) * img.w + x + 2) * img.s;
+                let face = img.px[at.clamp(0, img.px.len() as i32 - 1) as usize];
                 img.fill(x + 2, y + 2, BTN - 4, BTN - 4, face);
                 Self::close_cross(img, x, y);
             }
@@ -1335,7 +1356,7 @@ impl Wm {
         if !c.deco() || !c.visible() {
             return Ok(());
         }
-        let w = c.fw();
+        let w = l(c.fw());
         // Key window: black. Main window (its panel is key): dark grey.
         let key = self.focused == Some(c.win);
         let main = !key
@@ -1350,7 +1371,7 @@ impl Wm {
         } else {
             (LIGHT, WHITE, DARK, BLACK)
         };
-        let mut img = Image::new(w, TITLE_H, BLACK);
+        let mut img = Image::at(w, TITLE_H, BLACK, scale());
         img.fill(1, 1, w - 2, TITLE_H - 2, fill);
         img.bevel(1, 1, w - 2, TITLE_H - 2, hi, lo);
         let mut room = w - 2 * 8;
@@ -1371,8 +1392,8 @@ impl Wm {
         if !c.deco() || !c.visible() || !c.resizable() {
             return Ok(());
         }
-        let w = c.fw();
-        let mut img = Image::new(w, RESIZE_H, BLACK);
+        let w = l(c.fw());
+        let mut img = Image::at(w, RESIZE_H, BLACK, scale());
         img.fill(1, 1, w - 2, RESIZE_H - 2, LIGHT);
         img.hline(1, 1, w - 2, WHITE);
         img.hline(1, RESIZE_H - 2, w - 2, DARK);
@@ -1390,12 +1411,13 @@ impl Wm {
     // ---- tiles ----------------------------------------------------------
 
     fn tile_base(&mut self) -> Image {
+        let mut img = Image::at(TILE, TILE, LIGHT, scale());
         if let Some(t) = self.assets.get("tile") {
-            if (t.w, t.h) == (TILE, TILE) {
-                return t;
+            if (t.w / t.s, t.h / t.s) == (TILE, TILE) {
+                img.blit(&t, 0, 0);
+                return img;
             }
         }
-        let mut img = Image::new(TILE, TILE, LIGHT);
         img.bevel(0, 0, TILE, TILE, WHITE, BLACK);
         img.hline(1, TILE - 2, TILE - 2, DARK);
         img.vline(TILE - 2, 1, TILE - 2, DARK);
@@ -1403,7 +1425,7 @@ impl Wm {
     }
 
     fn blit_icon(&self, img: &mut Image, icon: &Image) {
-        img.blit(icon, (TILE - icon.w) / 2, (TILE - icon.h) / 2);
+        img.blit(icon, (TILE - icon.w / icon.s) / 2, (TILE - icon.h / icon.s) / 2);
     }
 
     /// Stand-in used only when no icon is available at all: the name in a box.
@@ -1477,11 +1499,12 @@ impl Wm {
             return self.close_launcher();
         }
         let apps = apps::load_apps();
-        let rows = ((self.sh - LAUNCHER_TOP - 10) / LAUNCHER_ROW).clamp(3, 14);
+        // In logical pixels, as the launcher is drawn.
+        let rows = ((l(self.sh) - LAUNCHER_TOP - 10) / LAUNCHER_ROW).clamp(3, 14);
         let (w, h) = (LAUNCHER_W, LAUNCHER_TOP + rows * LAUNCHER_ROW + 10);
-        let x = (self.sw - TILE - w).max(0);
-        let y = self.dock_off.min(self.sh - h).max(0);
-        let win = self.make_window(x, y, w, h, LIGHT)?;
+        let x = (self.sw - d(TILE + w)).max(0);
+        let y = self.dock_off.min(self.sh - d(h)).max(0);
+        let win = self.make_window(x, y, d(w), d(h), LIGHT)?;
         self.conn.map_window(win)?;
         self.conn.grab_keyboard(false, win, CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?;
         let shown = (0..apps.len()).collect();
@@ -1546,7 +1569,7 @@ impl Wm {
     fn draw_launcher(&mut self) -> Res<()> {
         let Some(mut l) = self.launcher.take() else { return Ok(()) };
         let (w, h) = (l.w, l.h);
-        let mut img = Image::new(w, h, BLACK);
+        let mut img = Image::at(w, h, BLACK, scale());
         img.bevel(1, 1, w - 2, TITLE_H - 2, DARK, BLACK);
         let title = "Applications";
         img.text(&self.bold, (w - self.bold.width(title)) / 2, 16, title, WHITE);
@@ -1869,7 +1892,7 @@ impl Wm {
             }
             IconKind::Mini(w) => {
                 let icon = self.client_icon(w);
-                img.blit(&icon, (TILE - icon.w) / 2, 13);
+                img.blit(&icon, (TILE - icon.w / icon.s) / 2, 13);
                 // Miniwindow title strip.
                 img.fill(2, 2, TILE - 5, 11, BLACK);
                 let title = self.idx(w).map(|i| self.clients[i].title.clone()).unwrap_or_default();
@@ -1885,7 +1908,7 @@ impl Wm {
         kinds.extend((0..self.cfg.dock.len()).map(DockKind::App));
         kinds.push(DockKind::Recycler);
         for kind in kinds {
-            let win = self.make_window(0, 0, TILE, TILE, LIGHT)?;
+            let win = self.make_window(0, 0, d(TILE), d(TILE), LIGHT)?;
             self.dock.push(DockTile { win, kind, launching: None });
         }
         self.layout_dock()?;
@@ -1899,7 +1922,7 @@ impl Wm {
         for (i, t) in self.dock.iter().enumerate() {
             self.conn.configure_window(
                 t.win,
-                &ConfigureWindowAux::new().x(self.sw - TILE).y(self.dock_off + i as i32 * TILE),
+                &ConfigureWindowAux::new().x(self.sw - d(TILE)).y(self.dock_off + i as i32 * d(TILE)),
             )?;
         }
         Ok(())
@@ -1946,17 +1969,17 @@ impl Wm {
         }
         for kind in want {
             if !self.icons.iter().any(|t| t.kind == kind) {
-                let win = self.make_window(0, self.sh, TILE, TILE, LIGHT)?;
+                let win = self.make_window(0, self.sh, d(TILE), d(TILE), LIGHT)?;
                 self.icons.push(IconTile { win, kind });
                 self.conn.map_window(win)?;
             }
         }
-        let per_row = ((self.sw - TILE) / TILE).max(1);
+        let per_row = ((self.sw - d(TILE)) / d(TILE)).max(1);
         for (i, t) in self.icons.iter().enumerate() {
             let (col, row) = (i as i32 % per_row, i as i32 / per_row);
             self.conn.configure_window(
                 t.win,
-                &ConfigureWindowAux::new().x(col * TILE).y(self.sh - TILE * (row + 1)),
+                &ConfigureWindowAux::new().x(col * d(TILE)).y(self.sh - d(TILE) * (row + 1)),
             )?;
         }
         for i in 0..self.icons.len() {
@@ -2164,14 +2187,14 @@ impl Wm {
     fn place_level(&mut self, l: usize) -> Res<()> {
         let title = self.level_title(l);
         let items = items_at(&self.menu.items, &self.menu.levels[l].path);
-        let w = self.menu_width(&title, items);
-        let h = TITLE_H + items.len() as i32 * ITEM_H;
+        let w = d(self.menu_width(&title, items));
+        let h = d(TITLE_H + items.len() as i32 * ITEM_H);
         let (x, y) = match l {
             0 => (self.menu.x, self.menu.y),
             _ => {
                 let p = &self.menu.levels[l - 1];
                 let k = *self.menu.levels[l].path.last().unwrap() as i32;
-                (p.x + p.w, (p.y + TITLE_H + k * ITEM_H).min(self.sh - h).max(0))
+                (p.x + p.w, (p.y + d(TITLE_H + k * ITEM_H)).min(self.sh - h).max(0))
             }
         };
         let lv = &mut self.menu.levels[l];
@@ -2201,8 +2224,9 @@ impl Wm {
     }
 
     fn render_menu(&self, title: &str, items: &[MenuItem], w: i32, hl: Option<usize>) -> Image {
+        let w = l(w);
         let h = TITLE_H + items.len() as i32 * ITEM_H;
-        let mut img = Image::new(w, h, BLACK);
+        let mut img = Image::at(w, h, BLACK, scale());
         img.fill(1, 1, w - 2, TITLE_H - 2, BLACK);
         img.bevel(1, 1, w - 2, TITLE_H - 2, DARK, BLACK);
         img.text(&self.bold, 6, 16, title, WHITE);
@@ -2241,8 +2265,8 @@ impl Wm {
     fn menu_hit(&self, rx: i32, ry: i32) -> Option<(usize, usize)> {
         self.menu.levels.iter().enumerate().rev().find_map(|(l, lv)| {
             let n = items_at(&self.menu.items, &lv.path).len();
-            let k = (ry - lv.y - TITLE_H).div_euclid(ITEM_H);
-            (rx >= lv.x && rx < lv.x + lv.w && ry >= lv.y + TITLE_H && (k as usize) < n).then_some((l, k as usize))
+            let k = (ry - lv.y - d(TITLE_H)).div_euclid(d(ITEM_H));
+            (rx >= lv.x && rx < lv.x + lv.w && ry >= lv.y + d(TITLE_H) && (k as usize) < n).then_some((l, k as usize))
         })
     }
 
@@ -2267,9 +2291,9 @@ impl Wm {
         self.open_at(0, None)?;
         self.menu.popped.get_or_insert((self.menu.x, self.menu.y));
         let w = self.menu.levels[0].w;
-        let h = TITLE_H + self.menu.items.len() as i32 * ITEM_H;
+        let h = d(TITLE_H + self.menu.items.len() as i32 * ITEM_H);
         self.menu.x = (rx - w / 2).clamp(0, (self.sw - w).max(0));
-        self.menu.y = (ry - TITLE_H / 2).clamp(0, (self.sh - h).max(0));
+        self.menu.y = (ry - d(TITLE_H) / 2).clamp(0, (self.sh - h).max(0));
         self.place_level(0)?;
         let top = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
         self.conn.configure_window(self.menu.levels[0].win, &top)?;
@@ -2355,8 +2379,9 @@ impl Wm {
             return Ok(());
         }
         let lines = self.panel_text(&kind).1.len() as i32;
+        // In logical pixels, as the panel is drawn.
         let (w, h) = (350, 150 + 16 * (lines - 2).max(0));
-        let win = self.make_window((self.sw - w) / 2, (self.sh - h) / 3, w, h, LIGHT)?;
+        let win = self.make_window((self.sw - d(w)) / 2, (self.sh - d(h)) / 3, d(w), d(h), LIGHT)?;
         self.conn.map_window(win)?;
         self.panel = Some(Panel { win, w, h, pressed: None, kind });
         self.restack()?;
@@ -2375,7 +2400,7 @@ impl Wm {
 
     fn draw_panel(&self) -> Res<()> {
         let Some(p) = &self.panel else { return Ok(()) };
-        let mut img = Image::new(p.w, p.h, BLACK);
+        let mut img = Image::at(p.w, p.h, BLACK, scale());
         img.fill(1, 1, p.w - 2, TITLE_H - 2, BLACK);
         img.bevel(1, 1, p.w - 2, TITLE_H - 2, DARK, BLACK);
         img.fill(1, TITLE_H, p.w - 2, p.h - TITLE_H - 1, LIGHT);
@@ -2402,6 +2427,7 @@ impl Wm {
 
     fn panel_hit(&self, ex: i32, ey: i32) -> Option<usize> {
         let p = self.panel.as_ref()?;
+        let (ex, ey) = (ex / scale(), ey / scale());
         Self::panel_buttons(&p.kind)
             .iter()
             .position(|(_, x)| ex >= *x && ex < x + 78 && ey >= p.h - 36 && ey < p.h - 12)
@@ -2450,7 +2476,7 @@ impl Wm {
         // (A click on the NeXT tile does so when the button comes up.)
         if let Some(l) = &self.launcher {
             if l.win == e.event {
-                return self.launcher_press(e.detail, ey);
+                return self.launcher_press(e.detail, ey / scale());
             }
             if self.dock.first().is_none_or(|t| t.win != e.event) {
                 self.close_launcher()?;
@@ -2503,7 +2529,7 @@ impl Wm {
         }
 
         if let Some(l) = self.menu.levels.iter().position(|lv| lv.win == e.event) {
-            if ey < TITLE_H {
+            if ey < d(TITLE_H) {
                 if l == 0 {
                     self.drag = Drag::MenuMove { dx: rx - self.menu.x, dy: ry - self.menu.y };
                 }
@@ -2576,7 +2602,7 @@ impl Wm {
         let c = &self.clients[i];
         if ey < c.top() {
             let over = |b: Btn| {
-                let bx = Self::button_x(c, b);
+                let (bx, ex, ey) = (Self::button_x(c, b), ex / scale(), ey / scale());
                 ex >= bx && ex < bx + BTN && ey >= BTN_PAD && ey < BTN_PAD + BTN
             };
             let btn = if c.has_mini() && over(Btn::Mini) {
@@ -2595,9 +2621,9 @@ impl Wm {
                 None => self.drag = Drag::Move { win, dx: rx - c.x, dy: ry - c.y },
             }
         } else if c.resizable() && ey >= c.top() + c.h {
-            let edge = if ex < GRIP {
+            let edge = if ex < d(GRIP) {
                 Edge::Left
-            } else if ex >= c.fw() - GRIP {
+            } else if ex >= c.fw() - d(GRIP) {
                 Edge::Right
             } else {
                 Edge::Bottom
@@ -2632,7 +2658,7 @@ impl Wm {
                 let (sw, sh) = (self.sw, self.sh);
                 let c = &mut self.clients[i];
                 c.x = (rx - dx).clamp(-(c.fw() - 40), sw - 40);
-                c.y = (ry - dy).clamp(0, sh - TITLE_H);
+                c.y = (ry - dy).clamp(0, sh - d(TITLE_H));
                 self.conn.configure_window(c.frame, &ConfigureWindowAux::new().x(c.x).y(c.y))?;
             }
             Drag::Resize { win, edge, sx, sy, orig, cur, drawn } => {
@@ -2646,7 +2672,7 @@ impl Wm {
                     Edge::Right => w += rx - sx,
                     Edge::Bottom => {}
                 }
-                let (w, h) = c.constrain(w.max(2 * GRIP), h.max(1));
+                let (w, h) = c.constrain(w.max(d(2 * GRIP)), h.max(1));
                 let x = if edge == Edge::Left { orig.0 + orig.2 - (w + extra_w) } else { orig.0 };
                 let new = (x, orig.1, w + extra_w, h + extra_h);
                 if new != cur {
@@ -2660,8 +2686,9 @@ impl Wm {
             Drag::Button { win, btn } => {
                 let Some(i) = self.idx(win) else { return Ok(()) };
                 let c = &self.clients[i];
-                let bx = c.x + Self::button_x(c, btn);
-                let inside = rx >= bx && rx < bx + BTN && ry >= c.y + BTN_PAD && ry < c.y + BTN_PAD + BTN;
+                let bx = c.x + d(Self::button_x(c, btn));
+                let inside =
+                    rx >= bx && rx < bx + d(BTN) && ry >= c.y + d(BTN_PAD) && ry < c.y + d(BTN_PAD + BTN);
                 let want = inside.then_some(btn);
                 if c.pressed != want {
                     self.clients[i].pressed = want;
@@ -2671,13 +2698,13 @@ impl Wm {
             Drag::Menu => self.menu_track(rx, ry)?,
             Drag::MenuMove { dx, dy } => {
                 self.menu.x = (rx - dx).clamp(0, self.sw - 20);
-                self.menu.y = (ry - dy).clamp(0, self.sh - TITLE_H);
+                self.menu.y = (ry - dy).clamp(0, self.sh - d(TITLE_H));
                 for l in 0..self.menu.levels.len() {
                     self.place_level(l)?;
                 }
             }
             Drag::Dock { sy, orig } => {
-                let off = (orig + ry - sy).clamp(0, (self.sh - TILE).max(0));
+                let off = (orig + ry - sy).clamp(0, (self.sh - d(TILE)).max(0));
                 if off != self.dock_off {
                     self.dock_off = off;
                     self.layout_dock()?;
@@ -2906,7 +2933,7 @@ impl Wm {
         debug(|| format!("screen {}x{} -> {w}x{h}", self.sw, self.sh));
         (self.sw, self.sh) = (w, h);
         self.close_launcher()?;
-        self.dock_off = self.dock_off.clamp(0, (h - TILE).max(0));
+        self.dock_off = self.dock_off.clamp(0, (h - d(TILE)).max(0));
         self.layout_dock()?;
         let wins: Vec<Window> = self.clients.iter().map(|c| c.win).collect();
         for win in wins {
@@ -2917,7 +2944,7 @@ impl Wm {
             } else if c.decorated {
                 c.fit_height(h);
                 c.x = c.x.clamp(-(c.fw() - 40), (w - 40).max(0));
-                c.y = c.y.clamp(0, (h - TITLE_H).max(0));
+                c.y = c.y.clamp(0, (h - d(TITLE_H)).max(0));
             }
             self.apply_geometry(win)?;
         }
@@ -3111,8 +3138,8 @@ fn smooth_font(cfg: &Config, fonts: &std::path::Path, name: &str, pattern: &str)
         return None;
     }
     let imported = fonts.join("otf").join(format!("{name}.otf"));
-    Font::outline(&imported, cfg.font_size).or_else(|| {
+    Font::outline_at(&imported, cfg.font_size, scale()).or_else(|| {
         let out = std::process::Command::new("fc-match").arg("--format=%{file}").arg(pattern).output().ok()?;
-        Font::outline(std::path::Path::new(std::str::from_utf8(&out.stdout).ok()?), cfg.font_size)
+        Font::outline_at(std::path::Path::new(std::str::from_utf8(&out.stdout).ok()?), cfg.font_size, scale())
     })
 }

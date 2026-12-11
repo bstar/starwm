@@ -39,6 +39,9 @@ pub struct Font {
     /// Pixels above and below the baseline.
     pub ascent: i32,
     pub descent: i32,
+    /// Device pixels per logical pixel the glyphs are drawn at: 1 for the
+    /// screen fonts, the display's scale for an outline.
+    pub scale: i32,
     outline: Option<Outline>,
 }
 
@@ -134,14 +137,21 @@ impl Font {
     /// The outline font in `file` (TrueType or OpenType) with an em of `em`
     /// pixels, drawn antialiased.
     pub fn outline(file: &std::path::Path, em: f32) -> Option<Font> {
+        Font::outline_at(file, em, 1)
+    }
+
+    /// The same, its glyphs drawn `scale` times as fine for a display with
+    /// that many device pixels to a logical one. Metrics stay logical.
+    pub fn outline_at(file: &std::path::Path, em: f32, scale: i32) -> Option<Font> {
         let data: &'static [u8] = Box::leak(std::fs::read(file).ok()?.into_boxed_slice());
         let face: &'static ttf_parser::Face<'static> = Box::leak(Box::new(ttf_parser::Face::parse(data, 0).ok()?));
-        let scale = em / face.units_per_em() as f32;
+        let units = em / face.units_per_em() as f32;
         Some(Font {
             glyphs: HashMap::new(),
-            ascent: (face.ascender() as f32 * scale).round() as i32,
-            descent: (-face.descender() as f32 * scale).round() as i32,
-            outline: Some(Outline { face, em, drawn: Default::default() }),
+            ascent: (face.ascender() as f32 * units).round() as i32,
+            descent: (-face.descender() as f32 * units).round() as i32,
+            scale: scale.max(1),
+            outline: Some(Outline { face, em: em * scale.max(1) as f32, drawn: Default::default() }),
         })
     }
 
@@ -202,7 +212,7 @@ impl Font {
             ascent = glyphs.values().map(|g| g.yoff + g.h).max().unwrap_or(10);
             descent = glyphs.values().map(|g| -g.yoff).max().unwrap_or(3).max(0);
         }
-        Font { glyphs, ascent, descent, outline: None }
+        Font { glyphs, ascent, descent, scale: 1, outline: None }
     }
 
     /// Height of a line of text.
@@ -233,8 +243,10 @@ impl Font {
             .expect("font has no fallback glyph")
     }
 
+    /// The width of `s` in logical pixels.
     pub fn width(&self, s: &str) -> i32 {
-        s.chars().map(|c| self.glyph(c).advance).sum()
+        let device: i32 = s.chars().map(|c| self.glyph(c).advance).sum();
+        (device + self.scale - 1) / self.scale
     }
 
     /// Shorten `s` to fit `max` pixels, ending in "..." as NeXTSTEP and OS/2 do.
@@ -242,7 +254,9 @@ impl Font {
         if self.width(s) <= max {
             return s.to_string();
         }
-        let dots = self.width("...");
+        // In device pixels.
+        let max = max * self.scale;
+        let dots = self.width("...") * self.scale;
         let mut out = String::new();
         let mut w = 0;
         for c in s.chars() {

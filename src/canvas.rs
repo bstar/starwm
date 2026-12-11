@@ -15,26 +15,46 @@ pub const SHADOW: u32 = 0xFF80_8080;
 pub const BLACK: u32 = 0xFF00_0000;
 
 /// ARGB, premultiplied alpha, row-major.
+///
+/// `w`, `h` and `px` are device pixels. Drawing takes logical coordinates,
+/// each `s` device pixels wide: an image for a 2x display is drawn by the
+/// same code as one for a 1x display, with text and lines twice as fine.
 #[derive(Clone)]
 pub struct Image {
     pub w: i32,
     pub h: i32,
+    pub s: i32,
     pub px: Vec<u32>,
 }
 
 impl Image {
     pub fn new(w: i32, h: i32, color: u32) -> Image {
-        let (w, h) = (w.max(1), h.max(1));
-        Image { w, h, px: vec![color; (w * h) as usize] }
+        Image::at(w, h, color, 1)
+    }
+
+    /// `w` by `h` logical pixels at `s` device pixels each.
+    pub fn at(w: i32, h: i32, color: u32, s: i32) -> Image {
+        let s = s.max(1);
+        let (w, h) = (w.max(1) * s, h.max(1) * s);
+        Image { w, h, s, px: vec![color; (w * h) as usize] }
     }
 
     pub fn set(&mut self, x: i32, y: i32, c: u32) {
-        if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            self.px[(y * self.w + x) as usize] = c;
+        if self.s == 1 {
+            if x >= 0 && y >= 0 && x < self.w && y < self.h {
+                self.px[(y * self.w + x) as usize] = c;
+            }
+        } else {
+            self.fill(x, y, 1, 1, c);
         }
     }
 
     pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
+        let s = self.s;
+        self.fill_device(x * s, y * s, w * s, h * s, c);
+    }
+
+    fn fill_device(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
         let x0 = x.max(0);
         let y0 = y.max(0);
         let x1 = (x + w).min(self.w);
@@ -51,7 +71,9 @@ impl Image {
     /// in pixel coordinates (a pixel's centre is at +0.5), antialiased by
     /// 4x4 supersampling.
     pub fn line_aa(&mut self, (x0, y0): (f32, f32), (x1, y1): (f32, f32), width: f32, c: u32) {
-        let r = width / 2.0;
+        let k = self.s as f32;
+        let (x0, y0, x1, y1) = (x0 * k, y0 * k, x1 * k, y1 * k);
+        let r = width * k / 2.0;
         let (dx, dy) = (x1 - x0, y1 - y0);
         let len2 = (dx * dx + dy * dy).max(f32::EPSILON);
         let (bx0, bx1) = ((x0.min(x1) - r).floor() as i32, (x0.max(x1) + r).ceil() as i32);
@@ -94,18 +116,16 @@ impl Image {
         self.vline(x, y, h - 1, tl);
     }
 
-    /// Source-over composite of a premultiplied image.
+    /// Source-over composite of a premultiplied image, its top left at the
+    /// logical point (dx, dy). A source finer than this image is used at
+    /// its own density only when they match; a coarser one is enlarged.
     pub fn blit(&mut self, src: &Image, dx: i32, dy: i32) {
-        for sy in 0..src.h {
-            let y = dy + sy;
-            if y < 0 || y >= self.h {
-                continue;
-            }
-            for sx in 0..src.w {
-                let x = dx + sx;
-                if x < 0 || x >= self.w {
-                    continue;
-                }
+        let k = (self.s / src.s).max(1);
+        let (dx, dy) = (dx * self.s, dy * self.s);
+        for y in dy.max(0)..(dy + src.h * k).min(self.h) {
+            let sy = (y - dy) / k;
+            for x in dx.max(0)..(dx + src.w * k).min(self.w) {
+                let sx = (x - dx) / k;
                 let s = src.px[(sy * src.w + sx) as usize];
                 let a = s >> 24;
                 if a == 0 {
@@ -130,6 +150,10 @@ impl Image {
 
     /// Draw text with its baseline at `y`. Returns the advance.
     pub fn text(&mut self, font: &Font, x: i32, y: i32, s: &str, c: u32) -> i32 {
+        if self.s != font.scale {
+            return self.text_enlarged(font, x, y, s, c);
+        }
+        let (x, y) = (x * self.s, y * self.s);
         let mut pen = x;
         for ch in s.chars() {
             let g = font.glyph(ch);
@@ -161,13 +185,44 @@ impl Image {
                 let yy = y - g.yoff - g.h + row as i32;
                 for col in 0..g.w {
                     if bits & (1u32 << (31 - col)) != 0 {
-                        self.set(pen + g.xoff + col, yy, c);
+                        self.fill_device(pen + g.xoff + col, yy, 1, 1, c);
                     }
                 }
             }
             pen += g.advance;
         }
-        pen - x
+        (pen - x + self.s - 1) / self.s
+    }
+
+    /// Text in a font coarser than the image (a screen font on a 2x
+    /// display): drawn at its own size, then each pixel enlarged.
+    fn text_enlarged(&mut self, font: &Font, x: i32, y: i32, s: &str, c: u32) -> i32 {
+        let w = font.width(s) + 2;
+        let (asc, desc) = (font.ascent.max(1) + 4, font.descent.max(1) + 4);
+        let mut tmp = Image::at(w, asc + desc, 0, font.scale);
+        let adv = tmp.text(font, 1, asc, s, 0xFFFF_FFFF);
+        // White on transparent becomes coverage, painted in `c`.
+        let k = self.s / font.scale.max(1);
+        let (ox, oy) = ((x - 1) * self.s, (y - asc) * self.s);
+        for ty in 0..tmp.h {
+            for tx in 0..tmp.w {
+                let a = tmp.px[(ty * tmp.w + tx) as usize] & 0xFF;
+                if a == 0 {
+                    continue;
+                }
+                for yy in oy + ty * k..oy + (ty + 1) * k {
+                    for xx in ox + tx * k..ox + (tx + 1) * k {
+                        if xx < 0 || yy < 0 || xx >= self.w || yy >= self.h {
+                            continue;
+                        }
+                        let under = &mut self.px[(yy * self.w + xx) as usize];
+                        let mix = |s: u32| (((c >> s) & 255) * a + ((*under >> s) & 255) * (255 - a)) / 255;
+                        *under = 0xFF00_0000 | mix(16) << 16 | mix(8) << 8 | mix(0);
+                    }
+                }
+            }
+        }
+        adv
     }
 
     /// Nearest-neighbour/box scale, used for client-supplied icons only.
