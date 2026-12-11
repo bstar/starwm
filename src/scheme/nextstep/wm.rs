@@ -159,6 +159,14 @@ impl Client {
     fn visible(&self) -> bool {
         !self.mini && !self.hidden
     }
+    /// Size a framed window to the steps it asks for, such as a terminal's
+    /// whole character cells, so it is not left with a strip it cannot fill.
+    /// A full-screen window keeps the screen's size instead.
+    fn snap(&mut self) {
+        if self.decorated && !self.fullscreen {
+            (self.w, self.h) = self.constrain(self.w, self.h);
+        }
+    }
     /// Keep the frame no taller than the screen, so the title bar and the
     /// resize bar can both be on screen at once.
     fn fit_height(&mut self, sh: i32) {
@@ -977,6 +985,7 @@ impl Wm {
             c.y = 60 + step * 24;
         }
         if decorated {
+            c.snap();
             c.fit_height(self.sh);
             c.x = c.x.clamp(-(c.fw() - 40), (self.sw - 40).max(0));
             c.y = c.y.clamp(0, (self.sh - d(TITLE_H)).max(0));
@@ -2853,6 +2862,9 @@ impl Wm {
             c.h = (e.height as i32).max(1);
             c.fit_height(sh);
         }
+        if e.value_mask.intersects(ConfigWindow::WIDTH | ConfigWindow::HEIGHT) {
+            c.snap();
+        }
         if e.value_mask.contains(ConfigWindow::X) {
             c.x = e.x as i32 - c.left();
         }
@@ -2872,9 +2884,12 @@ impl Wm {
                 self.draw_icon_tile(t)?;
             }
         } else if e.atom == u32::from(AtomEnum::WM_NORMAL_HINTS) {
-            let was = self.clients[i].resizable();
-            self.clients[i].hints = self.read_hints(e.window);
-            if was != self.clients[i].resizable() {
+            let hints = self.read_hints(e.window);
+            let c = &mut self.clients[i];
+            let (was, size) = (c.resizable(), (c.w, c.h));
+            c.hints = hints;
+            c.snap();
+            if was != c.resizable() || size != (c.w, c.h) {
                 self.apply_geometry(e.window)?;
             }
         } else if e.atom == a._NET_WM_ICON {
