@@ -34,7 +34,7 @@ use smithay::wayland::compositor::{
     self, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, Damage, SubsurfaceCachedState,
     SurfaceAttributes,
 };
-use smithay::wayland::dmabuf::{get_dmabuf, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
+use smithay::wayland::dmabuf::{get_dmabuf, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint, PointerConstraintsHandler, PointerConstraintsState};
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
@@ -69,6 +69,8 @@ use wayland_protocols::wp::relative_pointer::zv1::client::{
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+mod xwl;
 
 type Res<T> = Result<T, String>;
 
@@ -198,6 +200,8 @@ pub struct State {
     /// Bottom to top.
     windows: Vec<Window>,
     cursor: CursorImageStatus,
+    /// The X desktop, when there is one.
+    xwl: Option<xwl::Xwl>,
     running: bool,
     start: Instant,
 }
@@ -205,6 +209,8 @@ pub struct State {
 #[derive(Default)]
 struct ClientState {
     compositor: CompositorClientState,
+    /// The X server of the desktop.
+    xwayland: bool,
 }
 
 impl ClientData for ClientState {
@@ -246,6 +252,7 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        self.x_commit(surface);
         self.forward(surface);
         // An xdg surface's first commit asks for its first configure.
         if let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) {
@@ -289,7 +296,6 @@ impl State {
             Some(BufferAssignment::Removed) => Some(None),
             None => None,
         };
-        let is_window = self.windows.iter().any(|w| w.toplevel.wl_surface() == surface);
         let Some(m) = self.mirrors.get_mut(&surface.id()) else { return };
         if let Some(hb) = host_buffer {
             let (dx, dy) = delta.map(|d| (d.x, d.y)).unwrap_or((0, 0));
@@ -320,7 +326,8 @@ impl State {
             }
             m.view = viewport;
         }
-        if !is_window {
+        // A window's place is ours to say; a subsurface's, its client's.
+        if compositor::get_parent(surface).is_some() {
             if let Some(sub) = &m.sub {
                 sub.set_position(location.x, location.y);
             }
@@ -399,6 +406,7 @@ impl State {
     }
 
     fn surface_gone(&mut self, surface: &WlSurface) {
+        self.x_surface_gone(surface);
         if let Some(m) = self.mirrors.remove(&surface.id()) {
             self.reverse.remove(&m.host.id());
             if let Some(s) = m.sub {
@@ -580,7 +588,7 @@ impl XdgShellHandler for State {
 
     fn toplevel_destroyed(&mut self, toplevel: ToplevelSurface) {
         self.windows.retain(|w| w.toplevel != toplevel);
-        let top = self.windows.last().map(|w| w.toplevel.wl_surface().clone());
+        let top = self.windows.last().map(|w| w.toplevel.wl_surface().clone()).or_else(|| self.x_any_surface());
         self.focus(top);
     }
 
@@ -945,9 +953,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if pressed {
                     // Click to focus and raise.
                     let over = state.host.pointer_over.as_ref().and_then(|(h, _)| state.client_of(h));
-                    if let Some(top) = over.and_then(|s| state.toplevel_of(&s)) {
+                    if let Some(top) = over.as_ref().and_then(|s| state.toplevel_of(s)) {
                         state.window_at_top(&top);
                         state.focus(Some(top));
+                    } else if let Some(s) = over.filter(|s| state.is_x_surface(s)) {
+                        // X sends keys on to its own focus: any surface of
+                        // its will do, and the one it has is kept.
+                        let on_x = state.keyboard.current_focus().is_some_and(|f| f.is_alive() && state.is_x_surface(&f));
+                        if !on_x {
+                            state.focus(Some(s));
+                        }
                     }
                 }
                 let st = if pressed {
@@ -955,6 +970,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 } else {
                     smithay::backend::input::ButtonState::Released
                 };
+                log(|| format!("button {button} {pressed} over {:?} at {:?}", state.host.pointer_over.as_ref().and_then(|(h, _)| state.client_of(h)).map(|s| s.id()), state.host.pointer_at));
                 pointer.button(state, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time, button, state: st });
             }
             wl_pointer::Event::Axis { time, axis: WEnum::Value(axis), value } => {
@@ -973,6 +989,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
 impl State {
     fn pointer_motion(&mut self, time: u32) {
         let pointer = self.pointer.clone();
+        if !self.focus_is_alive() {
+            if let Some(s) = self.x_any_surface() {
+                self.focus(Some(s));
+            }
+        }
         let (x, y) = self.host.pointer_at;
         // Coordinates are the host surface's own; a focus origin of zero
         // makes them the client surface's too.
@@ -1159,6 +1180,7 @@ pub fn run(command: &[String]) -> Res<()> {
         passed: HashMap::new(),
         windows: Vec::new(),
         cursor: CursorImageStatus::default_named(),
+        xwl: None,
         running: true,
         start: Instant::now(),
     };
@@ -1169,7 +1191,12 @@ pub fn run(command: &[String]) -> Res<()> {
     if state.host.dmabuf.is_some() && !state.host.formats.is_empty() {
         let formats = state.host.formats.clone();
         log(|| format!("{} dmabuf formats from the host", formats.len()));
-        state.dmabuf_global = Some(state.dmabuf.create_global::<State>(&dh, formats));
+        // With the GPU named, as Xwayland needs to render on it.
+        let feedback = render_node().and_then(|dev| DmabufFeedbackBuilder::new(dev, formats.clone()).build().ok());
+        state.dmabuf_global = Some(match feedback {
+            Some(f) => state.dmabuf.create_global_with_default_feedback::<State>(&dh, &f),
+            None => state.dmabuf.create_global::<State>(&dh, formats),
+        });
     }
     let _ = &state.seat;
     let _ = &state.host.toplevel;
@@ -1195,6 +1222,9 @@ pub fn run(command: &[String]) -> Res<()> {
         })
         .map_err(|e| e.to_string())?;
     eprintln!("starwm: Wayland display {name}");
+    if std::env::var_os("STARWM_WL_BARE").is_none() {
+        xwl::start(&mut state, &event_loop.handle(), &name)?;
+    }
     let mut child = match command.split_first() {
         Some((program, args)) => Some(
             std::process::Command::new(program)
@@ -1221,4 +1251,13 @@ pub fn run(command: &[String]) -> Res<()> {
         }
     }
     Ok(())
+}
+
+/// The device number of the GPU's render node.
+fn render_node() -> Option<libc::dev_t> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::fs::read_dir("/dev/dri").ok()?;
+    let mut nodes: Vec<_> = dir.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD"))).collect();
+    nodes.sort();
+    Some(std::fs::metadata(nodes.first()?).ok()?.rdev() as libc::dev_t)
 }
