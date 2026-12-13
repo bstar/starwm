@@ -167,9 +167,14 @@ Proton, set `PROTON_ENABLE_WAYLAND=1` too (GE-Proton). A Wine prefix has one
 session: quit what is already running in it first, or the new program
 opens wherever that session is.
 
-It is new and has no scheme chrome yet: windows are placed in a cascade,
-click raises and focuses, programs draw their own title bars, and there is no
-Xwayland for X11 programs. `STARWM_WL_DEBUG=1` logs to stderr.
+The desktop is there too. `starwm wayland` starts its own Xwayland,
+rootless, and the scheme's window manager on it: the dock or WarpCenter,
+desktop icons, menus, frames, and command-key move and resize all work as in
+`nested`, and X11 programs get frames as usual. Each X window is shown as a
+subsurface of its own, in X's stacking order. Native Wayland windows (the
+game) sit above the desktop, placed in a cascade and drawing their own title
+bars; click raises and focuses them. `STARWM_WL_BARE=1` leaves X and the
+desktop out. `STARWM_WL_DEBUG=1` logs to stderr.
 
 ### As a session of its own
 
@@ -272,6 +277,8 @@ application with no mapping shows the icon it supplies itself
 
     src/main.rs     command line, nested Xwayland, restarts and scheme switches
     src/wl.rs       `starwm wayland`: the passthrough Wayland compositor
+    src/wl/xwl.rs   its rootless Xwayland, and X windows as subsurfaces
+    src/scheme/rootless.rs  what a WM does differently on rootless X
     src/scheme/     the schemes and their registry (mod.rs)
     src/canvas.rs   software drawing; everything is rendered client-side
     src/bdf.rs      fonts: imported NeXT (.bepf) and OS/2 (BDF) screen fonts,
