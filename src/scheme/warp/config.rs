@@ -84,7 +84,7 @@ fn default_text() -> String {
          # background  = #RRGGBB     desktop colour\n\
          # wallpaper   = NAME|PATH|none   the desktop's bitmap: an imported background\n\
          #                           (see `starwm icons warp`) or a PNG, stretched to the screen\n\
-         # command_key = alt|super|none   modifier for Space (programs), Home (full screen),\n\
+         # command_key = alt|super|none   modifier for Space (programs), F or Home (full screen),\n\
          #                           and for moving (left button) and sizing (right button) a window from anywhere\n\
          # pm_keys     = true|false  Alt+F4 close, Ctrl+Esc window list, Alt+Esc next window,\n\
          #                           Alt+F5 restore, Alt+F9 minimize, Alt+F10 maximize, Alt+F11 hide\n\

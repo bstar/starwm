@@ -818,6 +818,8 @@ impl Wm {
             (' ' as u32, Action::Launcher),
             // Return: the key games and players use for this.
             (0xff0d, Action::FullScreen),
+            // F: as niri's Mod+F.
+            ('f' as u32, Action::FullScreen),
         ];
         for (sym, action) in wanted {
             let code = map.chunks(per).position(|syms| syms.first() == Some(&sym));

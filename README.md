@@ -211,7 +211,7 @@ login screens run first.
   that has no dock tile gets a white tile with moving dots in the icon row
   until its window opens. `workspace = COMMAND` makes the NeXT tile run
   something else instead (on a double-click).
-* **Full screen**: command key + Return, or Windows > Full Screen, gives the
+* **Full screen**: command key + F or Return, or Windows > Full Screen, gives the
   focused window the whole screen, over the dock, and takes it back. It works
   on any window, so a game need not be told to do it itself. Programs that
   ask for full screen on their own get it the same way.

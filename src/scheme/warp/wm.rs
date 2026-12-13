@@ -907,6 +907,8 @@ impl Wm {
             wanted.push((' ' as u32, self.cmd_mask, Action::Programs));
             // Home: what took a windowed session to the full screen.
             wanted.push((0xff50, self.cmd_mask, Action::FullScreen));
+            // F: as niri's Mod+F.
+            wanted.push(('f' as u32, self.cmd_mask, Action::FullScreen));
         }
         if self.cfg.pm_keys {
             wanted.extend([
@@ -2473,7 +2475,7 @@ impl Wm {
             item("Restore", "Alt+F5", Action::Restore),
             item("Minimize", "Alt+F9", Action::Minimize),
             item("Maximize", "Alt+F10", Action::Maximize),
-            item("Full screen", "Alt+Home", Action::FullScreen),
+            item("Full screen", "Alt+F", Action::FullScreen),
             separator(),
             item("Close", "Alt+F4", Action::Close),
             separator(),
