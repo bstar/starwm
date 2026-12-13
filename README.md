@@ -147,6 +147,30 @@ To give it a workspace of its own under niri:
         open-fullscreen true
     }
 
+### Games: `starwm wayland`
+
+    starwm wayland -- wow-forever --battlenet
+
+A rootful Xwayland is an X server drawing into one Wayland window, so every
+frame a game renders is copied once more before the host compositor shows
+it, and Wine's Wayland driver, which games run best on, can't be used.
+`starwm wayland` is the other way round: a Wayland compositor that programs
+connect to directly. It draws nothing itself. Each window becomes a
+subsurface of one fullscreen host window, and a program's GPU buffers are
+handed to the host compositor as they are, so a game's frames reach the
+screen without a copy, paced by the host at the monitor's refresh rate.
+Pointer locks and raw mouse motion (mouselook) are forwarded to the host.
+
+The command after `--` starts inside it, with `WAYLAND_DISPLAY` pointing
+there and `DISPLAY` unset. Wine picks its Wayland driver then; under
+Proton, set `PROTON_ENABLE_WAYLAND=1` too (GE-Proton). A Wine prefix has one
+session: quit what is already running in it first, or the new program
+opens wherever that session is.
+
+It is new and has no scheme chrome yet: windows are placed in a cascade,
+click raises and focuses, programs draw their own title bars, and there is no
+Xwayland for X11 programs. `STARWM_WL_DEBUG=1` logs to stderr.
+
 ### As a session of its own
 
 On an X server of its own, starwm is the whole desktop. `share/xsessions/starwm.desktop`
@@ -247,6 +271,7 @@ application with no mapping shows the icon it supplies itself
 ## Layout
 
     src/main.rs     command line, nested Xwayland, restarts and scheme switches
+    src/wl.rs       `starwm wayland`: the passthrough Wayland compositor
     src/scheme/     the schemes and their registry (mod.rs)
     src/canvas.rs   software drawing; everything is rendered client-side
     src/bdf.rs      fonts: imported NeXT (.bepf) and OS/2 (BDF) screen fonts,
