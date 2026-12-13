@@ -11,6 +11,7 @@
 //! GNOME) is one more module here and one more line in [`SCHEMES`].
 
 pub mod nextstep;
+pub mod rootless;
 pub mod warp;
 
 use std::error::Error;

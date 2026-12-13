@@ -6,6 +6,7 @@ use crate::apps::{self, App};
 use crate::bdf::Font;
 use crate::canvas::{Image, BLACK, GREY, SHADOW, WHITE};
 use super::config::{self, CommandKey, Config, Object};
+use crate::scheme::rootless::{self, Rootless};
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::PathBuf;
@@ -424,6 +425,8 @@ pub struct Wm {
     atoms: Atoms,
     gc: Gcontext,
     xor_gc: Gcontext,
+    /// On the rootless X server of `starwm wayland`.
+    rootless: Option<Rootless>,
     cfg: Config,
     assets: Assets,
     bold: Font,
@@ -659,6 +662,7 @@ impl Wm {
             &ChangeWindowAttributesAux::new().background_pixel(px(cfg.background)).cursor(arrow),
         )?;
         conn.clear_area(false, root, 0, 0, 0, 0)?;
+        let rootless = if rootless::enabled() { Some(Rootless::new(&conn, root, sw, sh, 0x00FF_FFFF)?) } else { None };
 
         let assets = Assets { dir: config::data_dir(), cache: HashMap::new() };
         if cfg.hide_portal {
@@ -674,6 +678,7 @@ impl Wm {
             atoms,
             gc,
             xor_gc,
+            rootless,
             cfg,
             assets,
             bold,
@@ -1684,6 +1689,9 @@ impl Wm {
         };
         self.conn.change_window_attributes(self.root, &aux)?;
         self.conn.clear_area(false, self.root, 0, 0, 0, 0)?;
+        if let Some(r) = &self.rootless {
+            r.background(&self.conn, &aux)?;
+        }
         Ok(())
     }
 
@@ -2769,9 +2777,13 @@ impl Wm {
             || self.wc.as_ref().is_some_and(|w| w.win == win)
             || self.panel.as_ref().is_some_and(|p| p.win == win)
             || self.list.as_ref().is_some_and(|l| l.win == win)
+            || self.rootless.as_ref().is_some_and(|r| r.owns(win))
     }
 
     fn outline(&self, r: (i32, i32, i32, i32)) -> Res<()> {
+        if let Some(rl) = &self.rootless {
+            return rl.outline(&self.conn, r);
+        }
         let rect = |k: i32| Rectangle {
             x: (r.0 + k) as i16,
             y: (r.1 + k) as i16,
@@ -3245,6 +3257,11 @@ impl Wm {
     }
 
     fn client_message(&mut self, e: ClientMessageEvent) -> Res<()> {
+        if let Some(r) = &self.rootless {
+            if r.relay(&self.conn, self.root, &e)? {
+                return Ok(());
+            }
+        }
         let a = self.atoms;
         let d = e.data.as_data32();
         if e.type_ == a._STARWM_RESTART {
@@ -3307,6 +3324,9 @@ impl Wm {
         }
         debug(|| format!("screen {}x{} -> {w}x{h}", self.sw, self.sh));
         (self.sw, self.sh) = (w, h);
+        if let Some(r) = &self.rootless {
+            r.resized(&self.conn, w, h)?;
+        }
         self.close_list()?;
         self.close_menu()?;
         self.set_wallpaper()?;
@@ -3417,6 +3437,9 @@ impl Wm {
         use std::os::fd::AsRawFd;
         let fd = self.conn.stream().as_raw_fd();
         while self.running {
+            if let Some(r) = &self.rootless {
+                r.settle(&self.conn)?;
+            }
             self.conn.flush()?;
             let Some(mut ev) = self.conn.poll_for_event()? else {
                 // Nothing to do: wait for the server, or for the clock.
