@@ -7,6 +7,7 @@ use crate::bdf::Font;
 use crate::canvas::{Image, BLACK, DARK, LIGHT, WHITE};
 use super::config::{self, CommandKey, Config};
 use super::tiff;
+use crate::scheme::rootless::{self, Rootless};
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::PathBuf;
@@ -373,6 +374,8 @@ pub struct Wm {
     atoms: Atoms,
     gc: Gcontext,
     xor_gc: Gcontext,
+    /// On the rootless X server of `starwm wayland`.
+    rootless: Option<Rootless>,
     cfg: Config,
     assets: Assets,
     bold: Font,
@@ -553,11 +556,16 @@ impl Wm {
         conn.open_font(font, b"cursor")?;
         let cursor = conn.generate_id()?;
         conn.create_glyph_cursor(cursor, font, font, 68, 69, 0, 0, 0, 0xFFFF, 0xFFFF, 0xFFFF)?;
-        conn.change_window_attributes(
-            root,
-            &ChangeWindowAttributesAux::new().background_pixel(px(cfg.background)).cursor(cursor),
-        )?;
+        let desk = ChangeWindowAttributesAux::new().background_pixel(px(cfg.background)).cursor(cursor);
+        conn.change_window_attributes(root, &desk)?;
         conn.clear_area(false, root, 0, 0, 0, 0)?;
+        let rootless = if rootless::enabled() {
+            let r = Rootless::new(&conn, root, sw, sh, 0x00FF_FFFF)?;
+            r.background(&conn, &desk)?;
+            Some(r)
+        } else {
+            None
+        };
 
         let assets = Assets { dir: config::data_dir(), mono: cfg.mono, cache: HashMap::new() };
         let fonts = config::data_dir().join("fonts");
@@ -588,6 +596,7 @@ impl Wm {
             atoms,
             gc,
             xor_gc,
+            rootless,
             cfg,
             assets,
             bold,
@@ -2471,9 +2480,13 @@ impl Wm {
             || self.clients.iter().any(|c| c.frame == win)
             || self.panel.as_ref().is_some_and(|p| p.win == win)
             || self.launcher.as_ref().is_some_and(|l| l.win == win)
+            || self.rootless.as_ref().is_some_and(|r| r.owns(win))
     }
 
     fn outline(&self, r: (i32, i32, i32, i32)) -> Res<()> {
+        if let Some(rl) = &self.rootless {
+            return rl.outline(&self.conn, r);
+        }
         let rects = [
             Rectangle { x: r.0 as i16, y: r.1 as i16, width: (r.2 - 1).max(1) as u16, height: (r.3 - 1).max(1) as u16 },
             Rectangle {
@@ -2904,6 +2917,11 @@ impl Wm {
     }
 
     fn client_message(&mut self, e: ClientMessageEvent) -> Res<()> {
+        if let Some(r) = &self.rootless {
+            if r.relay(&self.conn, self.root, &e)? {
+                return Ok(());
+            }
+        }
         let a = self.atoms;
         let d = e.data.as_data32();
         if e.type_ == a._STARWM_APPMENU {
@@ -2967,6 +2985,9 @@ impl Wm {
         }
         debug(|| format!("screen {}x{} -> {w}x{h}", self.sw, self.sh));
         (self.sw, self.sh) = (w, h);
+        if let Some(r) = &self.rootless {
+            r.resized(&self.conn, w, h)?;
+        }
         self.close_launcher()?;
         self.dock_off = self.dock_off.clamp(0, (h - d(TILE)).max(0));
         self.layout_dock()?;
@@ -3066,6 +3087,9 @@ impl Wm {
 
     pub fn run(&mut self) -> Res<()> {
         while self.running {
+            if let Some(r) = &self.rootless {
+                r.settle(&self.conn)?;
+            }
             self.conn.flush()?;
             let timers = self.dock.iter().any(|t| t.launching.is_some()) || !self.launches.is_empty();
             let ev = if timers {
