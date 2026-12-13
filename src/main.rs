@@ -8,6 +8,7 @@ mod desktop;
 mod glyphs;
 mod hostenv;
 mod scheme;
+mod wl;
 
 use scheme::{Scheme, SCHEMES};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,10 @@ usage:
   starwm nested [WxH] [--fullscreen] [--scheme ID]
                               start a rootful Xwayland window inside the
                               current Wayland session and manage that
+  starwm wayland [-- COMMAND...]
+                              run as a Wayland compositor inside the current
+                              Wayland session (experimental: no chrome yet);
+                              programs' GPU frames pass straight to the host
   starwm scheme [ID]          switch the running desktop to another scheme
                               (windows stay open), or list the schemes
   starwm import [ID] SOURCE   copy the original icons and fonts out of a
@@ -223,6 +228,13 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("bus-proxy: {e}")),
         },
+        Some("wayland") => {
+            let command = args.iter().position(|a| a == "--").map(|i| args[i + 1..].to_vec()).unwrap_or_default();
+            match wl::run(&command) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(format!("wayland: {e}")),
+            }
+        }
         Some("clipboard") => match clipboard::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("clipboard: {e}")),

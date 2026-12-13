@@ -1,0 +1,1014 @@
+//! `starwm wayland`: STAR/WM as a Wayland compositor nested in another one.
+//!
+//! It composites nothing itself. The host compositor (niri) gets one
+//! fullscreen window, the desktop, and every surface a program shows here
+//! becomes a subsurface of it. A program's GPU buffers (dmabufs) are handed
+//! to the host as they are, so a game's frames reach the screen with no
+//! copy in between, paced by the host's own frame callbacks. Shared-memory
+//! buffers, which are small and few, are copied.
+
+use std::collections::HashMap;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use calloop_wayland_source::WaylandSource;
+use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
+use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
+use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle};
+use smithay::input::{Seat, SeatHandler, SeatState};
+use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::reexports::calloop::generic::Generic;
+use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
+use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
+use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer as SBuffer;
+use smithay::reexports::wayland_server::protocol::wl_callback::WlCallback as SCallback;
+use smithay::reexports::wayland_server::protocol::wl_output::{Transform as STransform, WlOutput};
+use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
+use smithay::utils::{Serial, Transform, SERIAL_COUNTER};
+use smithay::wayland::buffer::BufferHandler;
+use smithay::wayland::compositor::{
+    self, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, Damage, SubsurfaceCachedState,
+    SurfaceAttributes,
+};
+use smithay::wayland::dmabuf::{get_dmabuf, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
+use smithay::wayland::output::{OutputHandler, OutputManagerState};
+use smithay::wayland::selection::data_device::{
+    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+};
+use smithay::wayland::selection::SelectionHandler;
+use smithay::wayland::shell::xdg::{
+    PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
+};
+use smithay::wayland::shm::{with_buffer_contents, ShmHandler, ShmState};
+use smithay::wayland::socket::ListeningSocketSource;
+use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
+use smithay::{
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat, delegate_shm, delegate_viewporter,
+    delegate_xdg_shell,
+};
+
+use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::protocol::{
+    wl_buffer::WlBuffer as HBuffer, wl_callback::WlCallback as HCallback, wl_compositor::WlCompositor,
+    wl_keyboard, wl_pointer, wl_registry, wl_seat as hseat, wl_shm, wl_shm_pool, wl_subcompositor::WlSubcompositor,
+    wl_subsurface::WlSubsurface as HSub, wl_surface::WlSurface as HSurface,
+};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1};
+use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
+use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+type Res<T> = Result<T, String>;
+
+fn log(line: impl FnOnce() -> String) {
+    if std::env::var_os("STARWM_WL_DEBUG").is_some() {
+        eprintln!("starwm-wl: {}", line());
+    }
+}
+
+/// The host's half of a client surface.
+struct Mirror {
+    host: HSurface,
+    /// Set once the client surface becomes a subsurface or a window.
+    sub: Option<HSub>,
+    viewport: Option<WpViewport>,
+    /// What the viewport was last told, to send only changes.
+    view: (Option<(f64, f64, f64, f64)>, Option<(i32, i32)>),
+    scale: i32,
+    transform: STransform,
+    /// Host shared-memory buffers this surface's copies go to.
+    shm: Vec<ShmBuf>,
+}
+
+/// A memfd-backed host buffer; `busy` while the host may still read it.
+struct ShmBuf {
+    buffer: HBuffer,
+    ptr: *mut u8,
+    len: usize,
+    w: i32,
+    h: i32,
+    stride: i32,
+    format: u32,
+    busy: Arc<AtomicBool>,
+}
+
+impl Drop for ShmBuf {
+    fn drop(&mut self) {
+        self.buffer.destroy();
+        unsafe { libc::munmap(self.ptr.cast(), self.len) };
+    }
+}
+
+/// User data of a host buffer.
+enum HostBuf {
+    /// A client's dmabuf, passed through: the host's release is the client's.
+    Client(SBuffer),
+    /// A copy of a client's shared-memory buffer.
+    Copy(Arc<AtomicBool>),
+}
+
+struct Window {
+    toplevel: ToplevelSurface,
+    x: i32,
+    y: i32,
+    /// Where it was before it went fullscreen.
+    saved: Option<(i32, i32)>,
+}
+
+struct Host {
+    conn: Connection,
+    qh: QueueHandle<State>,
+    compositor: WlCompositor,
+    subcompositor: WlSubcompositor,
+    shm: wl_shm::WlShm,
+    dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
+    viewporter: Option<WpViewporter>,
+    root: HSurface,
+    toplevel: xdg_toplevel::XdgToplevel,
+    _xdg_surface: xdg_surface::XdgSurface,
+    size: (i32, i32),
+    configured: bool,
+    background: Option<ShmBuf>,
+    formats: Vec<Format>,
+    pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// The host surface under the pointer, and the serial of its enter.
+    pointer_over: Option<(HSurface, u32)>,
+    pointer_at: (f64, f64),
+}
+
+pub struct State {
+    dh: DisplayHandle,
+    compositor: CompositorState,
+    shm: ShmState,
+    dmabuf: DmabufState,
+    dmabuf_global: Option<DmabufGlobal>,
+    xdg: XdgShellState,
+    seat_state: SeatState<State>,
+    seat: Seat<State>,
+    keyboard: KeyboardHandle<State>,
+    pointer: PointerHandle<State>,
+    _outputs: OutputManagerState,
+    _viewporter: ViewporterState,
+    data_device: DataDeviceState,
+    output: Output,
+    host: Host,
+    /// Client surface to its mirror on the host.
+    mirrors: HashMap<ObjectId, Mirror>,
+    /// Host surface back to the client surface it mirrors.
+    reverse: HashMap<wayland_client::backend::ObjectId, WlSurface>,
+    /// A client dmabuf's host buffer, made once and reused every frame.
+    passed: HashMap<ObjectId, HBuffer>,
+    /// Bottom to top.
+    windows: Vec<Window>,
+    cursor: CursorImageStatus,
+    running: bool,
+    start: Instant,
+}
+
+#[derive(Default)]
+struct ClientState {
+    compositor: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _: ClientId) {}
+    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+}
+
+// ---- the server half ----------------------------------------------------
+
+impl CompositorHandler for State {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client.get_data::<ClientState>().unwrap().compositor
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        let host = self.host.compositor.create_surface(&self.host.qh, ());
+        let viewport = self.host.viewporter.as_ref().map(|v| v.get_viewport(&host, &self.host.qh, ()));
+        self.reverse.insert(host.id(), surface.clone());
+        self.mirrors.insert(
+            surface.id(),
+            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new() },
+        );
+        compositor::add_destruction_hook(surface, |state: &mut State, surface: &WlSurface| state.surface_gone(surface));
+    }
+
+    fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
+        let (Some(parent), Some(child)) = (self.mirrors.get(&parent.id()), self.mirrors.get(&surface.id())) else {
+            return;
+        };
+        let sub = self.host.subcompositor.get_subsurface(&child.host, &parent.host, &self.host.qh, ());
+        // Every surface commits on its own: a game's frames never wait for
+        // its parent's.
+        sub.set_desync();
+        self.mirrors.get_mut(&surface.id()).unwrap().sub = Some(sub);
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        self.forward(surface);
+        // An xdg surface's first commit asks for its first configure.
+        if let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) {
+            if !w.toplevel.is_initial_configure_sent() {
+                w.toplevel.send_configure();
+            }
+        }
+    }
+}
+
+impl State {
+    /// Hand one committed client surface state to its host surface.
+    fn forward(&mut self, surface: &WlSurface) {
+        let (buffer, damage, scale, transform, callbacks, delta, location, viewport) =
+            compositor::with_states(surface, |states| {
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                let cur = attrs.current();
+                // Taken, so smithay never releases a buffer the host may
+                // still be showing: its release comes from the host.
+                let buffer = cur.buffer.take();
+                let damage = std::mem::take(&mut cur.damage);
+                let callbacks = std::mem::take(&mut cur.frame_callbacks);
+                let delta = cur.buffer_delta.take();
+                let (scale, transform) = (cur.buffer_scale, cur.buffer_transform);
+                drop(attrs);
+                let location = states.cached_state.get::<SubsurfaceCachedState>().current().location;
+                let mut vp = states.cached_state.get::<ViewportCachedState>();
+                let vp = vp.current();
+                let viewport = (vp.src.map(|r| (r.loc.x, r.loc.y, r.size.w, r.size.h)), vp.dst.map(|s| (s.w, s.h)));
+                (buffer, damage, scale, transform, callbacks, delta, location, viewport)
+            });
+        let qh = self.host.qh.clone();
+        let host_buffer = match &buffer {
+            Some(BufferAssignment::NewBuffer(b)) => match self.host_buffer(surface, b) {
+                Some(hb) => Some(Some(hb)),
+                None => {
+                    b.release();
+                    None
+                }
+            },
+            Some(BufferAssignment::Removed) => Some(None),
+            None => None,
+        };
+        let is_window = self.windows.iter().any(|w| w.toplevel.wl_surface() == surface);
+        let Some(m) = self.mirrors.get_mut(&surface.id()) else { return };
+        if let Some(hb) = host_buffer {
+            let (dx, dy) = delta.map(|d| (d.x, d.y)).unwrap_or((0, 0));
+            m.host.attach(hb.as_ref(), dx, dy);
+        }
+        if m.scale != scale {
+            m.host.set_buffer_scale(scale);
+            m.scale = scale;
+        }
+        if m.transform != transform {
+            if let Ok(t) = wayland_client::protocol::wl_output::Transform::try_from(u32::from(transform)) {
+                m.host.set_buffer_transform(t);
+            }
+            m.transform = transform;
+        }
+        if let Some(vp) = &m.viewport {
+            if m.view.0 != viewport.0 {
+                match viewport.0 {
+                    Some((x, y, w, h)) => vp.set_source(x, y, w, h),
+                    None => vp.set_source(-1.0, -1.0, -1.0, -1.0),
+                }
+            }
+            if m.view.1 != viewport.1 {
+                match viewport.1 {
+                    Some((w, h)) => vp.set_destination(w, h),
+                    None => vp.set_destination(-1, -1),
+                }
+            }
+            m.view = viewport;
+        }
+        if !is_window {
+            if let Some(sub) = &m.sub {
+                sub.set_position(location.x, location.y);
+            }
+        }
+        for d in damage {
+            match d {
+                Damage::Surface(r) => m.host.damage(r.loc.x, r.loc.y, r.size.w, r.size.h),
+                Damage::Buffer(r) => m.host.damage_buffer(r.loc.x, r.loc.y, r.size.w, r.size.h),
+            }
+        }
+        if !callbacks.is_empty() {
+            m.host.frame(&qh, callbacks);
+        }
+        m.host.commit();
+    }
+
+    /// The host buffer to show for a client buffer: the dmabuf itself, or a
+    /// copy of shared memory.
+    fn host_buffer(&mut self, surface: &WlSurface, b: &SBuffer) -> Option<HBuffer> {
+        if let Ok(dmabuf) = get_dmabuf(b) {
+            if let Some(hb) = self.passed.get(&b.id()) {
+                return Some(hb.clone());
+            }
+            let host = self.host.dmabuf.as_ref()?;
+            let params = host.create_params(&self.host.qh, ());
+            let modifier: u64 = dmabuf.format().modifier.into();
+            for (i, ((fd, offset), stride)) in dmabuf.handles().zip(dmabuf.offsets()).zip(dmabuf.strides()).enumerate() {
+                params.add(fd, i as u32, offset, stride, (modifier >> 32) as u32, modifier as u32);
+            }
+            let flags = if dmabuf.y_inverted() {
+                zwp_linux_buffer_params_v1::Flags::YInvert
+            } else {
+                zwp_linux_buffer_params_v1::Flags::empty()
+            };
+            let size = dmabuf.size();
+            let hb = params.create_immed(
+                size.w,
+                size.h,
+                dmabuf.format().code as u32,
+                flags,
+                &self.host.qh,
+                HostBuf::Client(b.clone()),
+            );
+            params.destroy();
+            log(|| format!("dmabuf {}x{} {:?} passed through", size.w, size.h, dmabuf.format().code));
+            self.passed.insert(b.id(), hb.clone());
+            return Some(hb);
+        }
+        // Shared memory: copy into a host buffer the host is done with,
+        // and give the client its buffer straight back.
+        let (shm, qh) = (self.host.shm.clone(), self.host.qh.clone());
+        let m = self.mirrors.get_mut(&surface.id())?;
+        let out = with_buffer_contents(b, |ptr, len, d| {
+            let format = u32::from(d.format);
+            let need = (d.stride * d.height) as usize;
+            if d.offset as usize + need > len {
+                return None;
+            }
+            m.shm.retain(|s| s.busy.load(Ordering::Acquire) || (s.w, s.h, s.stride, s.format) == (d.width, d.height, d.stride, format));
+            let i = match m.shm.iter().position(|s| !s.busy.load(Ordering::Acquire)) {
+                Some(i) => i,
+                None => {
+                    m.shm.push(ShmBuf::new(&shm, &qh, d.width, d.height, d.stride, format)?);
+                    m.shm.len() - 1
+                }
+            };
+            let s = &m.shm[i];
+            unsafe { std::ptr::copy_nonoverlapping(ptr.add(d.offset as usize), s.ptr, need) };
+            s.busy.store(true, Ordering::Release);
+            Some(s.buffer.clone())
+        })
+        .ok()
+        .flatten();
+        b.release();
+        out
+    }
+
+    fn surface_gone(&mut self, surface: &WlSurface) {
+        if let Some(m) = self.mirrors.remove(&surface.id()) {
+            self.reverse.remove(&m.host.id());
+            if let Some(s) = m.sub {
+                s.destroy();
+            }
+            if let Some(v) = m.viewport {
+                v.destroy();
+            }
+            m.host.destroy();
+        }
+    }
+
+    fn window_at_top(&mut self, surface: &WlSurface) {
+        let Some(i) = self.windows.iter().position(|w| w.toplevel.wl_surface() == surface) else { return };
+        let w = self.windows.remove(i);
+        if let (Some(top), Some(m)) =
+            (self.windows.last().and_then(|t| self.mirrors.get(&t.toplevel.wl_surface().id())), self.mirrors.get(&surface.id()))
+        {
+            if let Some(sub) = &m.sub {
+                sub.place_above(&top.host);
+            }
+        }
+        self.windows.push(w);
+        self.host.root.commit();
+    }
+
+    fn focus(&mut self, surface: Option<WlSurface>) {
+        let keyboard = self.keyboard.clone();
+        keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+    }
+
+    fn place(&mut self, surface: &WlSurface, x: i32, y: i32) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
+            (w.x, w.y) = (x, y);
+        }
+        if let Some(sub) = self.mirrors.get(&surface.id()).and_then(|m| m.sub.as_ref()) {
+            sub.set_position(x, y);
+        }
+        self.host.root.commit();
+    }
+
+    /// The client surface a host surface mirrors, and the window it is in.
+    fn client_of(&self, host: &HSurface) -> Option<WlSurface> {
+        self.reverse.get(&host.id()).cloned()
+    }
+
+    fn toplevel_of(&self, surface: &WlSurface) -> Option<WlSurface> {
+        let mut s = surface.clone();
+        while let Some(p) = compositor::get_parent(&s) {
+            s = p;
+        }
+        self.windows.iter().any(|w| w.toplevel.wl_surface() == &s).then_some(s)
+    }
+
+    fn time(&self) -> u32 {
+        self.start.elapsed().as_millis() as u32
+    }
+
+    fn set_cursor(&self) {
+        let (Some(p), Some((_, serial))) = (&self.host.pointer, &self.host.pointer_over) else { return };
+        match &self.cursor {
+            CursorImageStatus::Hidden => p.set_cursor(*serial, None, 0, 0),
+            CursorImageStatus::Surface(s) => {
+                let hot = compositor::with_states(s, |st| {
+                    st.data_map
+                        .get::<smithay::input::pointer::CursorImageSurfaceData>()
+                        .map(|d| d.lock().unwrap().hotspot)
+                        .unwrap_or_default()
+                });
+                if let Some(m) = self.mirrors.get(&s.id()) {
+                    p.set_cursor(*serial, Some(&m.host), hot.x, hot.y);
+                }
+            }
+            // A named cursor: the host's own, as it was on entering.
+            CursorImageStatus::Named(_) => {}
+        }
+    }
+}
+
+impl BufferHandler for State {
+    fn buffer_destroyed(&mut self, buffer: &SBuffer) {
+        if let Some(hb) = self.passed.remove(&buffer.id()) {
+            hb.destroy();
+        }
+    }
+}
+
+impl ShmHandler for State {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm
+    }
+}
+
+impl DmabufHandler for State {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf
+    }
+
+    fn dmabuf_imported(&mut self, _: &DmabufGlobal, _: smithay::backend::allocator::dmabuf::Dmabuf, notifier: ImportNotifier) {
+        // The host is the one to import it; it was offered only formats the
+        // host takes.
+        let _ = notifier.successful::<State>();
+    }
+}
+
+impl XdgShellHandler for State {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg
+    }
+
+    fn new_toplevel(&mut self, toplevel: ToplevelSurface) {
+        let surface = toplevel.wl_surface().clone();
+        let Some(m) = self.mirrors.get_mut(&surface.id()) else { return };
+        let sub = self.host.subcompositor.get_subsurface(&m.host, &self.host.root, &self.host.qh, ());
+        sub.set_desync();
+        m.sub = Some(sub);
+        let n = self.windows.len() as i32;
+        let (x, y) = (48 + 32 * (n % 8), 48 + 32 * (n % 8));
+        self.windows.push(Window { toplevel, x, y, saved: None });
+        self.place(&surface, x, y);
+        self.focus(Some(surface));
+    }
+
+    fn new_popup(&mut self, popup: PopupSurface, positioner: PositionerState) {
+        let surface = popup.wl_surface().clone();
+        let parent = popup.get_parent_surface();
+        let (Some(parent), Some(_)) = (parent.and_then(|p| self.mirrors.get(&p.id()).map(|m| m.host.clone())), self.mirrors.get(&surface.id())) else {
+            return;
+        };
+        let geometry = positioner.get_geometry();
+        let m = self.mirrors.get_mut(&surface.id()).unwrap();
+        let sub = self.host.subcompositor.get_subsurface(&m.host, &parent, &self.host.qh, ());
+        sub.set_desync();
+        sub.set_position(geometry.loc.x, geometry.loc.y);
+        m.sub = Some(sub);
+        popup.with_pending_state(|s| s.geometry = geometry);
+        let _ = popup.send_configure();
+    }
+
+    fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
+
+    fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
+        let geometry = positioner.get_geometry();
+        if let Some(sub) = self.mirrors.get(&popup.wl_surface().id()).and_then(|m| m.sub.as_ref()) {
+            sub.set_position(geometry.loc.x, geometry.loc.y);
+        }
+        popup.with_pending_state(|s| s.geometry = geometry);
+        popup.send_repositioned(token);
+    }
+
+    fn fullscreen_request(&mut self, toplevel: ToplevelSurface, _: Option<WlOutput>) {
+        let surface = toplevel.wl_surface().clone();
+        let (w, h) = self.host.size;
+        toplevel.with_pending_state(|s| {
+            s.states.set(xdg_toplevel_state::Fullscreen);
+            s.size = Some((w, h).into());
+        });
+        toplevel.send_configure();
+        if let Some(win) = self.windows.iter_mut().find(|win| win.toplevel.wl_surface() == &surface) {
+            win.saved.get_or_insert((win.x, win.y));
+        }
+        self.place(&surface, 0, 0);
+        self.window_at_top(&surface);
+        log(|| format!("fullscreen {w}x{h}"));
+    }
+
+    fn unfullscreen_request(&mut self, toplevel: ToplevelSurface) {
+        let surface = toplevel.wl_surface().clone();
+        toplevel.with_pending_state(|s| {
+            s.states.unset(xdg_toplevel_state::Fullscreen);
+            s.size = None;
+        });
+        toplevel.send_configure();
+        let saved = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &surface).and_then(|w| w.saved.take());
+        if let Some((x, y)) = saved {
+            self.place(&surface, x, y);
+        }
+    }
+
+    fn toplevel_destroyed(&mut self, toplevel: ToplevelSurface) {
+        self.windows.retain(|w| w.toplevel != toplevel);
+        let top = self.windows.last().map(|w| w.toplevel.wl_surface().clone());
+        self.focus(top);
+    }
+
+    fn title_changed(&mut self, toplevel: ToplevelSurface) {
+        let title = compositor::with_states(toplevel.wl_surface(), |s| {
+            s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().title.clone())
+        });
+        log(|| format!("title {title:?}"));
+    }
+}
+
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as xdg_toplevel_state;
+
+impl SeatHandler for State {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<State> {
+        &mut self.seat_state
+    }
+
+    fn cursor_image(&mut self, _: &Seat<State>, image: CursorImageStatus) {
+        self.cursor = image;
+        self.set_cursor();
+    }
+}
+
+impl OutputHandler for State {}
+
+// Copy and paste between the programs in here; the host's clipboard is not
+// bridged yet.
+impl SelectionHandler for State {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for State {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device
+    }
+}
+
+impl ClientDndGrabHandler for State {}
+impl ServerDndGrabHandler for State {}
+
+delegate_compositor!(State);
+delegate_shm!(State);
+delegate_dmabuf!(State);
+delegate_xdg_shell!(State);
+delegate_seat!(State);
+delegate_output!(State);
+delegate_viewporter!(State);
+delegate_data_device!(State);
+
+// ---- the host half ------------------------------------------------------
+
+impl ShmBuf {
+    fn new(shm: &wl_shm::WlShm, qh: &QueueHandle<State>, w: i32, h: i32, stride: i32, format: u32) -> Option<ShmBuf> {
+        let len = (stride * h) as usize;
+        let fd = unsafe { libc::memfd_create(c"starwm-wl".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return None;
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } < 0 {
+            return None;
+        }
+        let ptr = unsafe {
+            libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd.as_raw_fd(), 0)
+        };
+        if ptr == libc::MAP_FAILED {
+            return None;
+        }
+        let pool = shm.create_pool(fd.as_fd(), len as i32, qh, ());
+        let busy = Arc::new(AtomicBool::new(false));
+        let fmt = wl_shm::Format::try_from(format).ok()?;
+        let buffer = pool.create_buffer(0, w, h, stride, fmt, qh, HostBuf::Copy(busy.clone()));
+        pool.destroy();
+        Some(ShmBuf { buffer, ptr: ptr.cast(), len, w, h, stride, format, busy })
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+macro_rules! ignore_events {
+    ($($t:ty),*) => {$(
+        impl Dispatch<$t, ()> for State {
+            fn event(_: &mut Self, _: &$t, _: <$t as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+        }
+    )*};
+}
+
+ignore_events!(
+    WlCompositor,
+    WlSubcompositor,
+    HSub,
+    HSurface,
+    wl_shm::WlShm,
+    wl_shm_pool::WlShmPool,
+    WpViewporter,
+    WpViewport,
+    zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1
+);
+
+impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        event: zwp_linux_dmabuf_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_linux_dmabuf_v1::Event::Modifier { format, modifier_hi, modifier_lo } = event {
+            if let Ok(code) = Fourcc::try_from(format) {
+                let modifier = Modifier::from(((modifier_hi as u64) << 32) | modifier_lo as u64);
+                state.host.formats.push(Format { code, modifier });
+            }
+        }
+    }
+}
+
+impl Dispatch<HBuffer, HostBuf> for State {
+    fn event(_: &mut Self, _: &HBuffer, event: wayland_client::protocol::wl_buffer::Event, data: &HostBuf, _: &Connection, _: &QueueHandle<Self>) {
+        if let wayland_client::protocol::wl_buffer::Event::Release = event {
+            match data {
+                HostBuf::Client(b) => {
+                    if b.is_alive() {
+                        b.release();
+                    }
+                }
+                HostBuf::Copy(busy) => busy.store(false, Ordering::Release),
+            }
+        }
+    }
+}
+
+impl Dispatch<HCallback, Vec<SCallback>> for State {
+    fn event(
+        _: &mut Self,
+        _: &HCallback,
+        event: wayland_client::protocol::wl_callback::Event,
+        callbacks: &Vec<SCallback>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_client::protocol::wl_callback::Event::Done { callback_data } = event {
+            for c in callbacks {
+                c.done(callback_data);
+            }
+        }
+    }
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
+    fn event(_: &mut Self, wm: &xdg_wm_base::XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, ()> for State {
+    fn event(state: &mut Self, s: &xdg_surface::XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            s.ack_configure(serial);
+            state.host.configured = true;
+            state.paint_background();
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
+    fn event(state: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => {
+                if state.host.size != (width, height) {
+                    state.host.size = (width, height);
+                    state.host.background = None;
+                    state.output_size();
+                }
+            }
+            xdg_toplevel::Event::Close => state.running = false,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<hseat::WlSeat, ()> for State {
+    fn event(state: &mut Self, seat: &hseat::WlSeat, event: hseat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        if let hseat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
+            if caps.contains(hseat::Capability::Pointer) && state.host.pointer.is_none() {
+                state.host.pointer = Some(seat.get_pointer(qh, ()));
+            }
+            if caps.contains(hseat::Capability::Keyboard) && state.host.keyboard.is_none() {
+                state.host.keyboard = Some(seat.get_keyboard(qh, ()));
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for State {
+    fn event(state: &mut Self, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let pointer = state.pointer.clone();
+        match event {
+            wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
+                state.host.pointer_over = Some((surface, serial));
+                state.host.pointer_at = (surface_x, surface_y);
+                state.set_cursor();
+                state.pointer_motion(state.time());
+            }
+            wl_pointer::Event::Leave { .. } => {
+                state.host.pointer_over = None;
+                pointer.motion(state, None, &MotionEvent { location: (0.0, 0.0).into(), serial: SERIAL_COUNTER.next_serial(), time: state.time() });
+                pointer.frame(state);
+            }
+            wl_pointer::Event::Motion { time, surface_x, surface_y } => {
+                state.host.pointer_at = (surface_x, surface_y);
+                state.pointer_motion(time);
+            }
+            wl_pointer::Event::Button { time, button, state: WEnum::Value(b), .. } => {
+                let pressed = b == wl_pointer::ButtonState::Pressed;
+                if pressed {
+                    // Click to focus and raise.
+                    let over = state.host.pointer_over.as_ref().and_then(|(h, _)| state.client_of(h));
+                    if let Some(top) = over.and_then(|s| state.toplevel_of(&s)) {
+                        state.window_at_top(&top);
+                        state.focus(Some(top));
+                    }
+                }
+                let st = if pressed {
+                    smithay::backend::input::ButtonState::Pressed
+                } else {
+                    smithay::backend::input::ButtonState::Released
+                };
+                pointer.button(state, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time, button, state: st });
+            }
+            wl_pointer::Event::Axis { time, axis: WEnum::Value(axis), value } => {
+                let a = match axis {
+                    wl_pointer::Axis::HorizontalScroll => smithay::backend::input::Axis::Horizontal,
+                    _ => smithay::backend::input::Axis::Vertical,
+                };
+                pointer.axis(state, AxisFrame::new(time).value(a, value));
+            }
+            wl_pointer::Event::Frame => pointer.frame(state),
+            _ => {}
+        }
+    }
+}
+
+impl State {
+    fn pointer_motion(&mut self, time: u32) {
+        let pointer = self.pointer.clone();
+        let (x, y) = self.host.pointer_at;
+        // Coordinates are the host surface's own; a focus origin of zero
+        // makes them the client surface's too.
+        let focus = self.host.pointer_over.as_ref().and_then(|(h, _)| self.client_of(h)).map(|s| (s, (0.0, 0.0).into()));
+        pointer.motion(self, focus, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+    }
+
+    fn paint_background(&mut self) {
+        if self.host.background.is_some() || !self.host.configured {
+            return;
+        }
+        let (w, h) = self.host.size;
+        // One pixel, stretched by the host when it can.
+        let (bw, bh) = if self.host.viewporter.is_some() { (1, 1) } else { (w, h) };
+        let Some(buf) = ShmBuf::new(&self.host.shm, &self.host.qh, bw, bh, bw * 4, wl_shm::Format::Xrgb8888 as u32) else {
+            return;
+        };
+        let px = unsafe { std::slice::from_raw_parts_mut(buf.ptr.cast::<u32>(), (bw * bh) as usize) };
+        px.fill(0xff2f_4f4f);
+        self.host.root.attach(Some(&buf.buffer), 0, 0);
+        if let Some(v) = &self.host.viewporter {
+            let vp = v.get_viewport(&self.host.root, &self.host.qh, ());
+            vp.set_destination(w, h);
+        }
+        self.host.root.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        self.host.root.commit();
+        self.host.background = Some(buf);
+    }
+
+    fn output_size(&mut self) {
+        let (w, h) = self.host.size;
+        let mode = OutputMode { size: (w, h).into(), refresh: 60_000 };
+        self.output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(1)), Some((0, 0).into()));
+        self.output.set_preferred(mode);
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(state: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let keyboard = state.keyboard.clone();
+        match event {
+            wl_keyboard::Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => {
+                let map = unsafe {
+                    libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_READ, libc::MAP_PRIVATE, fd.as_raw_fd(), 0)
+                };
+                if map != libc::MAP_FAILED {
+                    let bytes = unsafe { std::slice::from_raw_parts(map.cast::<u8>(), size as usize) };
+                    let text = String::from_utf8_lossy(bytes).trim_end_matches('\0').to_string();
+                    unsafe { libc::munmap(map, size as usize) };
+                    if let Err(e) = keyboard.set_keymap_from_string(state, text) {
+                        log(|| format!("keymap: {e:?}"));
+                    }
+                }
+            }
+            wl_keyboard::Event::Key { time, key, state: WEnum::Value(k), .. } => {
+                let st = if k == wl_keyboard::KeyState::Pressed {
+                    smithay::backend::input::KeyState::Pressed
+                } else {
+                    smithay::backend::input::KeyState::Released
+                };
+                keyboard.input::<(), _>(state, (key + 8).into(), st, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---- running it ---------------------------------------------------------
+
+/// Run the compositor in the current Wayland session; start `command`, if
+/// given, inside it.
+pub fn run(command: &[String]) -> Res<()> {
+    let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland session to run in: {e}"))?;
+    let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
+    let qh = queue.handle();
+    let bind_err = |name: &'static str| move |e: wayland_client::globals::BindError| format!("host has no {name}: {e}");
+    let compositor: WlCompositor = globals.bind(&qh, 4..=6, ()).map_err(bind_err("wl_compositor"))?;
+    let subcompositor: WlSubcompositor = globals.bind(&qh, 1..=1, ()).map_err(bind_err("wl_subcompositor"))?;
+    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).map_err(bind_err("wl_shm"))?;
+    let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).map_err(bind_err("xdg_wm_base"))?;
+    // Version 3 lists formats and modifiers outright.
+    let dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1> = globals.bind(&qh, 3..=3, ()).ok();
+    let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+    let _seat: Option<hseat::WlSeat> = globals.bind(&qh, 5..=8, ()).ok();
+
+    let root = compositor.create_surface(&qh, ());
+    let xdg_surface = wm.get_xdg_surface(&root, &qh, ());
+    let toplevel = xdg_surface.get_toplevel(&qh, ());
+    toplevel.set_title("STAR/WM".into());
+    toplevel.set_app_id("starwm".into());
+    toplevel.set_fullscreen(None);
+    root.commit();
+
+    let mut event_loop: EventLoop<State> = EventLoop::try_new().map_err(|e| e.to_string())?;
+    let display: Display<State> = Display::new().map_err(|e| e.to_string())?;
+    let dh = display.handle();
+    let mut seat_state = SeatState::new();
+    let mut seat = seat_state.new_wl_seat(&dh, "seat0");
+    let keyboard = seat.add_keyboard(XkbConfig::default(), 600, 25).map_err(|e| format!("keyboard: {e:?}"))?;
+    let pointer = seat.add_pointer();
+    let output = Output::new(
+        "STAR-1".into(),
+        PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "STAR".into(), model: "WM".into() },
+    );
+    let _global = output.create_global::<State>(&dh);
+
+    let mut state = State {
+        compositor: CompositorState::new::<State>(&dh),
+        shm: ShmState::new::<State>(&dh, vec![]),
+        dmabuf: DmabufState::new(),
+        dmabuf_global: None,
+        xdg: XdgShellState::new::<State>(&dh),
+        seat_state,
+        seat,
+        keyboard,
+        pointer,
+        _outputs: OutputManagerState::new_with_xdg_output::<State>(&dh),
+        _viewporter: ViewporterState::new::<State>(&dh),
+        data_device: DataDeviceState::new::<State>(&dh),
+        output,
+        host: Host {
+            conn: conn.clone(),
+            qh,
+            compositor,
+            subcompositor,
+            shm,
+            dmabuf,
+            viewporter,
+            root,
+            toplevel,
+            _xdg_surface: xdg_surface,
+            size: (1920, 1080),
+            configured: false,
+            background: None,
+            formats: Vec::new(),
+            pointer: None,
+            keyboard: None,
+            pointer_over: None,
+            pointer_at: (0.0, 0.0),
+        },
+        dh: dh.clone(),
+        mirrors: HashMap::new(),
+        reverse: HashMap::new(),
+        passed: HashMap::new(),
+        windows: Vec::new(),
+        cursor: CursorImageStatus::default_named(),
+        running: true,
+        start: Instant::now(),
+    };
+    // Formats, the first configure and the seat's devices.
+    queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
+    queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
+    state.output_size();
+    if state.host.dmabuf.is_some() && !state.host.formats.is_empty() {
+        let formats = state.host.formats.clone();
+        log(|| format!("{} dmabuf formats from the host", formats.len()));
+        state.dmabuf_global = Some(state.dmabuf.create_global::<State>(&dh, formats));
+    }
+    let _ = &state.seat;
+    let _ = &state.host.toplevel;
+
+    WaylandSource::new(conn, queue)
+        .insert(event_loop.handle())
+        .map_err(|e| format!("host connection: {e}"))?;
+    event_loop
+        .handle()
+        .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
+            unsafe { display.get_mut().dispatch_clients(state).map_err(std::io::Error::other)? };
+            Ok(PostAction::Continue)
+        })
+        .map_err(|e| e.to_string())?;
+    let socket = ListeningSocketSource::new_auto().map_err(|e| e.to_string())?;
+    let name = socket.socket_name().to_string_lossy().into_owned();
+    event_loop
+        .handle()
+        .insert_source(socket, |stream, _, state| {
+            if let Err(e) = state.dh.insert_client(stream, Arc::new(ClientState::default())) {
+                log(|| format!("client: {e}"));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    eprintln!("starwm: Wayland display {name}");
+    let mut child = match command.split_first() {
+        Some((program, args)) => Some(
+            std::process::Command::new(program)
+                .args(args)
+                .env("WAYLAND_DISPLAY", &name)
+                .env_remove("DISPLAY")
+                .spawn()
+                .map_err(|e| format!("{program}: {e}"))?,
+        ),
+        None => None,
+    };
+    while state.running {
+        event_loop.dispatch(Some(std::time::Duration::from_millis(250)), &mut state).map_err(|e| e.to_string())?;
+        state.dh.flush_clients().map_err(|e| e.to_string())?;
+        let _ = state.host.conn.flush();
+        if let Some(c) = &mut child {
+            if let Ok(Some(_)) = c.try_wait() {
+                child = None;
+                if std::env::var_os("STARWM_WL_EXIT_WITH_CHILD").is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}

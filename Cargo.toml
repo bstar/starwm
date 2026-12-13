@@ -14,6 +14,11 @@ png = "0.17"
 serde_json = "1"
 # Outlines and emoji pictures from system fonts, for text the NeXT fonts lack.
 ttf-parser = "0.25"
+# `starwm wayland`: the compositor half, and a client of the host session.
+smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
+calloop-wayland-source = "0.4"
 
 [profile.release]
 opt-level = 2
