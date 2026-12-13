@@ -56,7 +56,7 @@ use smithay::{
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
     wl_buffer::WlBuffer as HBuffer, wl_callback::WlCallback as HCallback, wl_compositor::WlCompositor,
-    wl_keyboard, wl_pointer, wl_registry, wl_seat as hseat, wl_shm, wl_shm_pool, wl_subcompositor::WlSubcompositor,
+    wl_keyboard, wl_output as houtput, wl_pointer, wl_registry, wl_seat as hseat, wl_shm, wl_shm_pool, wl_subcompositor::WlSubcompositor,
     wl_subsurface::WlSubsurface as HSub, wl_surface::WlSurface as HSurface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
@@ -163,6 +163,10 @@ struct Host {
     /// The host surface under the pointer, and the serial of its enter.
     pointer_over: Option<(HSurface, u32)>,
     pointer_at: (f64, f64),
+    /// Each host output's refresh rate, in mHz.
+    refresh: HashMap<wayland_client::backend::ObjectId, i32>,
+    /// The refresh rate of the output the desktop is on.
+    hz: i32,
 }
 
 pub struct State {
@@ -770,7 +774,6 @@ ignore_events!(
     WlCompositor,
     WlSubcompositor,
     HSub,
-    HSurface,
     wl_shm::WlShm,
     wl_shm_pool::WlShmPool,
     WpViewporter,
@@ -825,6 +828,32 @@ impl Dispatch<HCallback, Vec<SCallback>> for State {
         if let wayland_client::protocol::wl_callback::Event::Done { callback_data } = event {
             for c in callbacks {
                 c.done(callback_data);
+            }
+        }
+    }
+}
+
+impl Dispatch<houtput::WlOutput, ()> for State {
+    fn event(state: &mut Self, output: &houtput::WlOutput, event: houtput::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let houtput::Event::Mode { flags: WEnum::Value(flags), refresh, .. } = event {
+            if flags.contains(houtput::Mode::Current) && refresh > 0 {
+                state.host.refresh.insert(output.id(), refresh);
+            }
+        }
+    }
+}
+
+impl Dispatch<HSurface, ()> for State {
+    fn event(state: &mut Self, surface: &HSurface, event: wayland_client::protocol::wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wayland_client::protocol::wl_surface::Event::Enter { output } = event {
+            if *surface == state.host.root {
+                if let Some(&hz) = state.host.refresh.get(&output.id()) {
+                    if hz != state.host.hz {
+                        state.host.hz = hz;
+                        state.output_size();
+                        log(|| format!("on a {:.1} Hz output", hz as f64 / 1000.0));
+                    }
+                }
             }
         }
     }
@@ -964,7 +993,7 @@ impl State {
 
     fn output_size(&mut self) {
         let (w, h) = self.host.size;
-        let mode = OutputMode { size: (w, h).into(), refresh: 60_000 };
+        let mode = OutputMode { size: (w, h).into(), refresh: self.host.hz };
         self.output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(1)), Some((0, 0).into()));
         self.output.set_preferred(mode);
     }
@@ -1021,6 +1050,12 @@ pub fn run(command: &[String]) -> Res<()> {
     let constraints: Option<hconstraints::ZwpPointerConstraintsV1> = globals.bind(&qh, 1..=1, ()).ok();
     let relative: Option<hrelmgr::ZwpRelativePointerManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let _seat: Option<hseat::WlSeat> = globals.bind(&qh, 5..=8, ()).ok();
+    // Their refresh rates, for games that pace themselves by the output's.
+    for g in globals.contents().clone_list() {
+        if g.interface == "wl_output" {
+            globals.registry().bind::<houtput::WlOutput, _, _>(g.name, g.version.min(4), &qh, ());
+        }
+    }
 
     let root = compositor.create_surface(&qh, ());
     let xdg_surface = wm.get_xdg_surface(&root, &qh, ());
@@ -1081,6 +1116,8 @@ pub fn run(command: &[String]) -> Res<()> {
             keyboard: None,
             pointer_over: None,
             pointer_at: (0.0, 0.0),
+            refresh: HashMap::new(),
+            hz: 60_000,
         },
         dh: dh.clone(),
         mirrors: HashMap::new(),
