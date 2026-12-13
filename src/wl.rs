@@ -896,15 +896,26 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
 impl Dispatch<hseat::WlSeat, ()> for State {
     fn event(state: &mut Self, seat: &hseat::WlSeat, event: hseat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         if let hseat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
+            // A device taken away leaves its object dead: let go of it, and
+            // take a new one when one is back.
             if caps.contains(hseat::Capability::Pointer) && state.host.pointer.is_none() {
                 let p = seat.get_pointer(qh, ());
                 if let Some(r) = &state.host.relative {
                     r.get_relative_pointer(&p, qh, ());
                 }
                 state.host.pointer = Some(p);
+            } else if !caps.contains(hseat::Capability::Pointer) {
+                if let Some(p) = state.host.pointer.take() {
+                    p.release();
+                }
+                state.host.pointer_over = None;
             }
             if caps.contains(hseat::Capability::Keyboard) && state.host.keyboard.is_none() {
                 state.host.keyboard = Some(seat.get_keyboard(qh, ()));
+            } else if !caps.contains(hseat::Capability::Keyboard) {
+                if let Some(k) = state.host.keyboard.take() {
+                    k.release();
+                }
             }
         }
     }
@@ -1011,6 +1022,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     let bytes = unsafe { std::slice::from_raw_parts(map.cast::<u8>(), size as usize) };
                     let text = String::from_utf8_lossy(bytes).trim_end_matches('\0').to_string();
                     unsafe { libc::munmap(map, size as usize) };
+                    log(|| format!("keymap from the host, {} bytes", text.len()));
                     if let Err(e) = keyboard.set_keymap_from_string(state, text) {
                         log(|| format!("keymap: {e:?}"));
                     }
@@ -1023,6 +1035,28 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     smithay::backend::input::KeyState::Released
                 };
                 keyboard.input::<(), _>(state, (key + 8).into(), st, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
+            }
+            // The host's word on modifiers is final: some keyboards (virtual
+            // ones) change them with no key at all.
+            wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, .. } => {
+                // The usual places of the modifiers in an xkb keymap, which
+                // the host's is.
+                log(|| format!("modifiers {mods_depressed:#x} {mods_latched:#x} {mods_locked:#x} focus {:?}", keyboard.current_focus().map(|f| f.id())));
+                let held = mods_depressed | mods_latched;
+                let mut m = keyboard.modifier_state();
+                m.shift = held & 1 != 0;
+                m.caps_lock = mods_locked & 2 != 0;
+                m.ctrl = held & 4 != 0;
+                m.alt = held & 8 != 0;
+                m.num_lock = mods_locked & 16 != 0;
+                m.logo = held & 64 != 0;
+                if keyboard.set_modifier_state(m) != 0 {
+                    if let Some(focus) = keyboard.current_focus() {
+                        use smithay::input::keyboard::KeyboardTarget;
+                        let (seat, mods) = (state.seat.clone(), keyboard.modifier_state());
+                        focus.modifiers(&seat, state, mods, SERIAL_COUNTER.next_serial());
+                    }
+                }
             }
             _ => {}
         }
