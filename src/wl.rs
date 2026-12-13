@@ -16,7 +16,7 @@ use std::time::Instant;
 use calloop_wayland_source::WaylandSource;
 use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
-use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle};
+use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle, RelativeMotionEvent};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
@@ -36,6 +36,8 @@ use smithay::wayland::compositor::{
 };
 use smithay::wayland::dmabuf::{get_dmabuf, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
+use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint, PointerConstraintsHandler, PointerConstraintsState};
+use smithay::wayland::relative_pointer::RelativePointerManagerState;
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
 };
@@ -47,8 +49,8 @@ use smithay::wayland::shm::{with_buffer_contents, ShmHandler, ShmState};
 use smithay::wayland::socket::ListeningSocketSource;
 use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat, delegate_shm, delegate_viewporter,
-    delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_pointer_constraints,
+    delegate_relative_pointer, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
 };
 
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
@@ -59,6 +61,12 @@ use wayland_client::protocol::{
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1};
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_confined_pointer_v1 as hconfined, zwp_locked_pointer_v1 as hlocked, zwp_pointer_constraints_v1 as hconstraints,
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1 as hrelmgr, zwp_relative_pointer_v1 as hrel,
+};
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
@@ -111,6 +119,20 @@ enum HostBuf {
     Copy(Arc<AtomicBool>),
 }
 
+enum HostConstraint {
+    Locked(hlocked::ZwpLockedPointerV1),
+    Confined(hconfined::ZwpConfinedPointerV1),
+}
+
+impl HostConstraint {
+    fn destroy(&self) {
+        match self {
+            HostConstraint::Locked(l) => l.destroy(),
+            HostConstraint::Confined(c) => c.destroy(),
+        }
+    }
+}
+
 struct Window {
     toplevel: ToplevelSurface,
     x: i32,
@@ -135,6 +157,8 @@ struct Host {
     background: Option<ShmBuf>,
     formats: Vec<Format>,
     pointer: Option<wl_pointer::WlPointer>,
+    constraints: Option<hconstraints::ZwpPointerConstraintsV1>,
+    relative: Option<hrelmgr::ZwpRelativePointerManagerV1>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     /// The host surface under the pointer, and the serial of its enter.
     pointer_over: Option<(HSurface, u32)>,
@@ -155,6 +179,10 @@ pub struct State {
     _outputs: OutputManagerState,
     _viewporter: ViewporterState,
     data_device: DataDeviceState,
+    _constraints: PointerConstraintsState,
+    _relative: RelativePointerManagerState,
+    /// A client's pointer lock or confinement, held on the host for it.
+    held: HashMap<ObjectId, (WlSurface, HostConstraint)>,
     output: Output,
     host: Host,
     /// Client surface to its mirror on the host.
@@ -591,6 +619,99 @@ impl DataDeviceHandler for State {
     }
 }
 
+impl PointerConstraintsHandler for State {
+    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+        let (Some(hc), Some(hp), Some(m)) = (&self.host.constraints, &self.host.pointer, self.mirrors.get(&surface.id())) else {
+            return;
+        };
+        let locked = with_pointer_constraint(surface, pointer, |c| c.map(|c| matches!(*c, PointerConstraint::Locked(_))));
+        let Some(locked) = locked else { return };
+        // Held for as long as the client holds its own; the client's
+        // lifetime rules are kept on this side.
+        let lifetime = hconstraints::Lifetime::Persistent;
+        let qh = &self.host.qh;
+        let held = if locked {
+            HostConstraint::Locked(hc.lock_pointer(&m.host, hp, None, lifetime, qh, surface.clone()))
+        } else {
+            HostConstraint::Confined(hc.confine_pointer(&m.host, hp, None, lifetime, qh, surface.clone()))
+        };
+        log(|| format!("pointer {} for a client", if locked { "lock" } else { "confinement" }));
+        if let Some((_, old)) = self.held.insert(surface.id(), (surface.clone(), held)) {
+            old.destroy();
+        }
+        m.host.commit();
+    }
+
+    fn cursor_position_hint(&mut self, _: &WlSurface, _: &PointerHandle<Self>, _: smithay::utils::Point<f64, smithay::utils::Logical>) {}
+}
+
+impl State {
+    /// Let go on the host of constraints their clients have let go of.
+    fn release_constraints(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        let pointer = self.pointer.clone();
+        self.held.retain(|_, (surface, held)| {
+            let alive = surface.is_alive() && with_pointer_constraint(surface, &pointer, |c| c.is_some());
+            if !alive {
+                held.destroy();
+                log(|| "pointer released".into());
+            }
+            alive
+        });
+    }
+
+    fn constraint_active(&mut self, surface: &WlSurface, active: bool) {
+        let pointer = self.pointer.clone();
+        with_pointer_constraint(surface, &pointer, |c| {
+            if let Some(c) = c {
+                if active {
+                    c.activate();
+                } else if c.is_active() {
+                    c.deactivate();
+                }
+            }
+        });
+        self.release_constraints();
+    }
+}
+
+impl Dispatch<hlocked::ZwpLockedPointerV1, WlSurface> for State {
+    fn event(state: &mut Self, _: &hlocked::ZwpLockedPointerV1, event: hlocked::Event, surface: &WlSurface, _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            hlocked::Event::Locked => state.constraint_active(surface, true),
+            hlocked::Event::Unlocked => state.constraint_active(surface, false),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<hconfined::ZwpConfinedPointerV1, WlSurface> for State {
+    fn event(state: &mut Self, _: &hconfined::ZwpConfinedPointerV1, event: hconfined::Event, surface: &WlSurface, _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            hconfined::Event::Confined => state.constraint_active(surface, true),
+            hconfined::Event::Unconfined => state.constraint_active(surface, false),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<hrel::ZwpRelativePointerV1, ()> for State {
+    fn event(state: &mut Self, _: &hrel::ZwpRelativePointerV1, event: hrel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let hrel::Event::RelativeMotion { utime_hi, utime_lo, dx, dy, dx_unaccel, dy_unaccel } = event {
+            let pointer = state.pointer.clone();
+            let focus = state.host.pointer_over.as_ref().and_then(|(h, _)| state.client_of(h)).map(|s| (s, (0.0, 0.0).into()));
+            let utime = ((utime_hi as u64) << 32) | utime_lo as u64;
+            pointer.relative_motion(
+                state,
+                focus,
+                &RelativeMotionEvent { delta: (dx, dy).into(), delta_unaccel: (dx_unaccel, dy_unaccel).into(), utime },
+            );
+        }
+    }
+}
+
 impl ClientDndGrabHandler for State {}
 impl ServerDndGrabHandler for State {}
 
@@ -602,6 +723,8 @@ delegate_seat!(State);
 delegate_output!(State);
 delegate_viewporter!(State);
 delegate_data_device!(State);
+delegate_pointer_constraints!(State);
+delegate_relative_pointer!(State);
 
 // ---- the host half ------------------------------------------------------
 
@@ -652,7 +775,9 @@ ignore_events!(
     wl_shm_pool::WlShmPool,
     WpViewporter,
     WpViewport,
-    zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1
+    zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+    hconstraints::ZwpPointerConstraintsV1,
+    hrelmgr::ZwpRelativePointerManagerV1
 );
 
 impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for State {
@@ -743,7 +868,11 @@ impl Dispatch<hseat::WlSeat, ()> for State {
     fn event(state: &mut Self, seat: &hseat::WlSeat, event: hseat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         if let hseat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
             if caps.contains(hseat::Capability::Pointer) && state.host.pointer.is_none() {
-                state.host.pointer = Some(seat.get_pointer(qh, ()));
+                let p = seat.get_pointer(qh, ());
+                if let Some(r) = &state.host.relative {
+                    r.get_relative_pointer(&p, qh, ());
+                }
+                state.host.pointer = Some(p);
             }
             if caps.contains(hseat::Capability::Keyboard) && state.host.keyboard.is_none() {
                 state.host.keyboard = Some(seat.get_keyboard(qh, ()));
@@ -887,6 +1016,10 @@ pub fn run(command: &[String]) -> Res<()> {
     // Version 3 lists formats and modifiers outright.
     let dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1> = globals.bind(&qh, 3..=3, ()).ok();
     let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+    // Mouselook in games: the host locks its pointer for us and reports
+    // raw motion.
+    let constraints: Option<hconstraints::ZwpPointerConstraintsV1> = globals.bind(&qh, 1..=1, ()).ok();
+    let relative: Option<hrelmgr::ZwpRelativePointerManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let _seat: Option<hseat::WlSeat> = globals.bind(&qh, 5..=8, ()).ok();
 
     let root = compositor.create_surface(&qh, ());
@@ -923,6 +1056,9 @@ pub fn run(command: &[String]) -> Res<()> {
         _outputs: OutputManagerState::new_with_xdg_output::<State>(&dh),
         _viewporter: ViewporterState::new::<State>(&dh),
         data_device: DataDeviceState::new::<State>(&dh),
+        _constraints: PointerConstraintsState::new::<State>(&dh),
+        _relative: RelativePointerManagerState::new::<State>(&dh),
+        held: HashMap::new(),
         output,
         host: Host {
             conn: conn.clone(),
@@ -940,6 +1076,8 @@ pub fn run(command: &[String]) -> Res<()> {
             background: None,
             formats: Vec::new(),
             pointer: None,
+            constraints,
+            relative,
             keyboard: None,
             pointer_over: None,
             pointer_at: (0.0, 0.0),
@@ -999,6 +1137,7 @@ pub fn run(command: &[String]) -> Res<()> {
     };
     while state.running {
         event_loop.dispatch(Some(std::time::Duration::from_millis(250)), &mut state).map_err(|e| e.to_string())?;
+        state.release_constraints();
         state.dh.flush_clients().map_err(|e| e.to_string())?;
         let _ = state.host.conn.flush();
         if let Some(c) = &mut child {
