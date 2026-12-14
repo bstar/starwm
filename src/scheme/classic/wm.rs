@@ -11,9 +11,11 @@ use super::Era;
 use crate::apps::{self, App};
 
 mod gnome;
+mod luna;
 mod progman;
 use progman::{PmOp, Progman};
 use crate::bdf::Font;
+use crate::gdi;
 use crate::canvas::Image;
 use crate::scheme::rootless::{self, Rootless};
 use crate::scheme::win7::paint::over;
@@ -180,6 +182,8 @@ impl Client {
             (0, 0, 0, 0)
         } else if era() == Era::Hoary {
             meta(self.maximized).0
+        } else if era() == Era::Xp {
+            (luna::EDGE, luna::EDGE, luna::TOP, luna::EDGE)
         } else {
             (BX, BX, TOP, BB)
         }
@@ -228,6 +232,9 @@ impl Client {
             let fw = self.fw();
             return meta(self.maximized).1.iter().find(|m| m.0 == b).map(|&(_, right, (x, y, w, h))| (if right { fw + x } else { x }, y, w, h));
         }
+        if era() == Era::Xp {
+            return luna::button_rect(self.fw(), b, self.panel);
+        }
         if era() == Era::Win31 {
             // The control-menu box at the left, the arrows at the right,
             // each the height of the bar.
@@ -255,6 +262,9 @@ impl Client {
     }
     /// The caption's icon (98, NT), which opens the window's menu.
     fn on_icon(&self, ex: i32, ey: i32) -> bool {
+        if era() == Era::Xp {
+            return self.deco() && !self.panel && luna::on_icon(ex, ey);
+        }
         !matches!(era(), Era::Win31 | Era::Hoary) && self.deco() && ex >= BX && ex < BX + 18 && ey >= BX && ey < BX + BAR
     }
     /// Which way a press at a frame position sizes the window: (0, 0) when
@@ -286,7 +296,11 @@ impl Client {
     /// On the caption bar, away from its buttons and the sizing border.
     fn on_caption(&self, ex: i32, ey: i32) -> bool {
         let (l, r, t, _) = self.edges();
-        let (top, bar) = if era() == Era::Hoary { (0, t) } else { (BX, BAR) };
+        let (top, bar) = match era() {
+            Era::Hoary => (0, t),
+            Era::Xp => (luna::EDGE, t - luna::EDGE),
+            _ => (BX, BAR),
+        };
         self.deco() && ey >= top && ey < top + bar && ex >= l && ex < self.fw() - r && self.border_at(ex, ey) == (0, 0)
     }
     /// Size a framed window to the steps it asks for, such as a terminal's
@@ -854,6 +868,8 @@ pub struct Wm {
     bold: Font,
     /// GNOME: the Metacity theme the frames are drawn from.
     theme: Option<crate::metacity::Theme>,
+    /// XP: the Luna visual style the frames and taskbar are drawn from.
+    luna: Option<luna::Luna>,
     /// GNOME: the top panel.
     top_panel: Option<Window>,
     /// Pointer shapes: the arrow, and the eight ways of sizing.
@@ -921,6 +937,13 @@ fn fonts(era: Era) -> (Font, Font) {
         };
         return (load("Vera.ttf"), load("VeraBd.ttf"));
     }
+    if era == Era::Xp {
+        if let Some(f) = luna::fonts(&dir) {
+            return f;
+        }
+        eprintln!("starwm: no Tahoma in {} -- run `starwm import winxp <install CD>`", dir.display());
+        return (Font::parse(fallback), Font::parse(fallback));
+    }
     let have = dir.join("MSSansSerif-13.bdf").is_file();
     if !have {
         eprintln!("starwm: no MS Sans Serif in {} -- run `starwm import {} <disk image>`", dir.display(), era.id());
@@ -931,6 +954,11 @@ fn fonts(era: Era) -> (Font, Font) {
         _ => Font::load(&dir, "MSSansSerifBold", 13, fallback),
     };
     (font, bold)
+}
+
+/// The taskbar's height.
+fn task_h() -> i32 {
+    if era() == Era::Xp { luna::TASK_H } else { TASK_H }
 }
 
 /// The clock of the tray.
@@ -1013,6 +1041,7 @@ impl Wm {
             font,
             bold,
             theme: None,
+            luna: None,
             top_panel: None,
             arrow: NONE,
             sizers: HashMap::new(),
@@ -1047,6 +1076,9 @@ impl Wm {
         };
         if era == Era::Hoary {
             wm.load_theme();
+        }
+        if era == Era::Xp {
+            wm.luna = luna::Luna::load(&wm.assets.dir, "blue");
         }
         wm.setup_cursors()?;
         wm.conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().cursor(wm.arrow))?;
@@ -1184,7 +1216,7 @@ impl Wm {
     fn work_bottom(&self) -> i32 {
         match &self.taskbar {
             Some(_) if self.era == Era::Hoary => self.sh - gnome::PANEL_H,
-            Some(_) => self.sh - TASK_H,
+            Some(_) => self.sh - task_h(),
             None => self.sh,
         }
     }
@@ -2025,6 +2057,9 @@ impl Wm {
         if self.era == Era::Hoary {
             return self.paint_metacity(img, ox, oy, c, active);
         }
+        if self.era == Era::Xp {
+            return self.paint_luna(img, ox, oy, c, active);
+        }
         let p = self.pal;
         let (fw, fh) = (c.fw(), c.fh());
         if self.era == Era::Win31 {
@@ -2536,7 +2571,7 @@ impl Wm {
 
     fn create_taskbar(&mut self) -> Res<()> {
         let mask = EventMask::POINTER_MOTION | EventMask::LEAVE_WINDOW;
-        let win = self.make_window(0, self.sh - TASK_H, self.sw, TASK_H, mask)?;
+        let win = self.make_window(0, self.sh - task_h(), self.sw, task_h(), mask)?;
         self.conn.map_window(win)?;
         self.taskbar = Some(Taskbar { win, hot: None, pressed: None, clock: clock_text() });
         self.set_workarea()
@@ -2558,6 +2593,9 @@ impl Wm {
     /// Where the parts of the taskbar are.
     fn tb_layout(&self) -> TbLayout {
         let clock = self.taskbar.as_ref().map(|t| t.clock.as_str()).unwrap_or("");
+        if self.era == Era::Xp {
+            return luna::layout(self.sw, self.font.width(clock.trim()), self.tasks().len() as i32);
+        }
         let tray_w = self.font.width(clock.trim()) + 2 * 11;
         let tray = (self.sw - 2 - tray_w, tray_w);
         let mut x = 2 + START_W + 2;
@@ -2585,6 +2623,9 @@ impl Wm {
     }
 
     fn tb_hit(&self, ex: i32, ey: i32) -> Option<TbHit> {
+        if self.era == Era::Xp {
+            return luna::hit(&self.tb_layout(), ex, ey);
+        }
         if !(4..4 + TB_BTN_H).contains(&ey) && !(ey >= 2 && ex < 2 + START_W) {
             return None;
         }
@@ -2608,6 +2649,9 @@ impl Wm {
     fn draw_taskbar(&mut self) -> Res<()> {
         if self.era == Era::Hoary {
             return self.draw_panels();
+        }
+        if self.era == Era::Xp && self.luna.is_some() {
+            return self.draw_luna_taskbar();
         }
         let Some(tb) = &self.taskbar else { return Ok(()) };
         let (win, hot, pressed, clock) = (tb.win, tb.hot, tb.pressed, tb.clock.trim().to_string());
@@ -2738,7 +2782,7 @@ impl Wm {
             return Ok(());
         }
         let items = self.start_items();
-        self.open_menu_kind(items, 2, self.sh - TASK_H + 2, None, CURRENT_TIME, MenuKind::Start)?;
+        self.open_menu_kind(items, 2, self.sh - task_h() + 2, None, CURRENT_TIME, MenuKind::Start)?;
         self.draw_taskbar()
     }
 
@@ -4312,12 +4356,12 @@ impl Wm {
                     let Some(w) = self.tasks().get(k).copied() else { return Ok(()) };
                     let items = self.system_menu(w);
                     let (_, h) = self.menu_size(MenuKind::Popup, true, &items);
-                    return self.open_menu(items, rx, self.sh - TASK_H - h, Some(w), e.time);
+                    return self.open_menu(items, rx, self.sh - task_h() - h, Some(w), e.time);
                 }
                 (3, _) => {
                     let items = self.taskbar_menu();
                     let (_, h) = self.menu_size(MenuKind::Popup, true, &items);
-                    return self.open_menu(items, rx, self.sh - TASK_H - h, None, e.time);
+                    return self.open_menu(items, rx, self.sh - task_h() - h, None, e.time);
                 }
                 _ => {}
             }
@@ -4782,7 +4826,7 @@ impl Wm {
         self.close_menu()?;
         self.switch_end(false)?;
         self.set_wallpaper()?;
-        let bar_h = if self.era == Era::Hoary { gnome::PANEL_H } else { TASK_H };
+        let bar_h = if self.era == Era::Hoary { gnome::PANEL_H } else { task_h() };
         if let Some(t) = &self.taskbar {
             self.conn.configure_window(t.win, &ConfigureWindowAux::new().y(h - bar_h).width(w as u32))?;
         }
