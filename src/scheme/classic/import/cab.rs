@@ -1,5 +1,5 @@
 //! Microsoft cabinets of one file, as on the Windows NT 4.0 CD (`I386/*._`
-//! with "MSCF" inside): stored or MSZIP blocks. Untrusted input: sizes are
+//! with "MSCF" inside): stored, MSZIP or LZX blocks (Windows XP's). Untrusted input: sizes are
 //! checked and the output is bounded.
 
 use flate2::{Decompress, FlushDecompress, Status};
@@ -48,8 +48,11 @@ pub fn extract_first(d: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let f = folder + index * (8 + folder_res);
-    let (mut at, blocks, kind) = (u32at(d, f)?, u16at(d, f + 4)?, u16at(d, f + 6)? & 0xF);
+    let comp = u16at(d, f + 6)?;
+    let (mut at, blocks, kind) = (u32at(d, f)?, u16at(d, f + 4)?, comp & 0xF);
     let mut out: Vec<u8> = Vec::new();
+    // LZX is one stream across the blocks.
+    let (mut lzx, mut lzx_len) = (Vec::new(), 0usize);
     for _ in 0..blocks {
         let packed = u16at(d, at + 4)?;
         let unpacked = u16at(d, at + 6)?;
@@ -57,6 +60,10 @@ pub fn extract_first(d: &[u8]) -> Option<Vec<u8>> {
         at += 8 + data_res + packed;
         match kind {
             0 => out.extend_from_slice(body),
+            3 => {
+                lzx.extend_from_slice(body);
+                lzx_len += unpacked;
+            }
             1 => {
                 if body.get(..2)? != b"CK" {
                     return None;
@@ -87,9 +94,12 @@ pub fn extract_first(d: &[u8]) -> Option<Vec<u8>> {
             }
             _ => return None,
         }
-        if out.len() > MAX_OUT {
+        if out.len() > MAX_OUT || lzx_len > MAX_OUT {
             return None;
         }
+    }
+    if kind == 3 {
+        out = super::lzx::decompress(&lzx, (comp >> 8 & 0x1F) as u32, lzx_len)?;
     }
     out.get(start..start + size).map(|s| s.to_vec())
 }
@@ -144,4 +154,13 @@ mod tests {
         assert!(extract_first(b"SZDD").is_none());
         assert!(first_name(b"MSCF").is_none());
     }
+}
+
+/// `STARWM_CAB=FILE STARWM_CAB_OUT=OUT cargo test cab_file -- --ignored`
+#[test]
+#[ignore]
+fn cab_file() {
+    let d = std::fs::read(std::env::var("STARWM_CAB").unwrap()).unwrap();
+    let out = extract_first(&d).expect("extract");
+    std::fs::write(std::env::var("STARWM_CAB_OUT").unwrap(), out).unwrap();
 }

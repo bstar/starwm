@@ -33,6 +33,8 @@ pub mod szdd;
 pub mod kwaj;
 #[path = "import/cab.rs"]
 pub mod cab;
+#[path = "import/lzx.rs"]
+pub mod lzx;
 
 use super::Era;
 use crate::scheme::warp::import::iso;
