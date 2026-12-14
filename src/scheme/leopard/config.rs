@@ -40,6 +40,9 @@ pub struct Config {
     /// The em of interface text, in pixels: 13 is Lucida Grande in windows'
     /// titles; menus are a pixel larger.
     pub font_size: f32,
+    /// Font smoothing as Leopard offered it: false is "Standard" (gray, for
+    /// CRTs), true is "Medium" (subpixel, for an RGB flat panel).
+    pub lcd_smoothing: bool,
     /// Font announced to toolkit applications (GTK, Chromium) over XSETTINGS.
     pub app_font: Option<String>,
     /// Keep the outer desktop's portal away from programs in this session.
@@ -228,6 +231,7 @@ fn default_text() -> String {
          #                          button to move a window from anywhere, with the right to size it\n\
          # mac_keys     = true|false Command+Q quit, +W close, +M minimize, +H hide, +Tab next program\n\
          # font_size    = PIXELS    the em of window titles; 13 is Lucida Grande as Leopard has it\n\
+         # font_smoothing = gray|lcd  Leopard's Standard (gray) or Medium (subpixel) text smoothing\n\
          # app_font     = FAMILY SIZE menu and dialog font given to GTK and Chromium programs\n\
          # hide_portal  = true|false hide the outer desktop's portal, so file dialogs open in here\n\
          # refresh_rate = auto|HZ   frames a second; auto follows the monitor (niri)\n\
@@ -285,6 +289,7 @@ pub fn parse(text: &str) -> Config {
         magnified_size: 80,
         dock_autohide: false,
         font_size: 13.0,
+        lcd_smoothing: false,
         app_font: None,
         hide_portal: true,
         refresh_rate: None,
@@ -327,6 +332,7 @@ pub fn parse(text: &str) -> Config {
                 "magnified_size" => px(v, 16, 256).map(|s| cfg.magnified_size = s).is_some(),
                 "dock_autohide" => flag(v, &mut cfg.dock_autohide),
                 "font_size" => v.parse::<f32>().ok().filter(|s| (8.0..=40.0).contains(s)).map(|s| cfg.font_size = s).is_some(),
+                "font_smoothing" => match v { "gray" | "grey" | "standard" => { cfg.lcd_smoothing = false; true } "lcd" | "subpixel" | "medium" => { cfg.lcd_smoothing = true; true } _ => false },
                 "wallpaper" => {
                     cfg.wallpaper = (!v.is_empty() && v != "none").then(|| v.to_string());
                     true

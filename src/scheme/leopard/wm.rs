@@ -507,8 +507,8 @@ fn clock_text() -> String {
     strftime(c"%a %-l:%M %p")
 }
 
-fn load_font(name: &str, em: f32) -> Option<Font> {
-    Font::outline(&config::data_dir().join("fonts").join(name), em)
+fn load_font(name: &str, em: f32, lcd: bool) -> Option<Font> {
+    Font::quartz(&config::data_dir().join("fonts").join(name), em, lcd)
 }
 
 fn fallback_font() -> Font {
@@ -797,12 +797,12 @@ impl Wm {
             crate::busproxy::start();
         }
         let em = cfg.font_size;
-        let font = load_font("LucidaGrande.ttf", em).unwrap_or_else(|| {
+        let font = load_font("LucidaGrande.ttf", em, cfg.lcd_smoothing).unwrap_or_else(|| {
             eprintln!("starwm: no Lucida Grande -- run `starwm import leopard`");
             fallback_font()
         });
-        let menu_font = load_font("LucidaGrande.ttf", em + 1.0).unwrap_or_else(fallback_font);
-        let bold = load_font("LucidaGrande-Bold.ttf", em + 1.0).unwrap_or_else(fallback_font);
+        let menu_font = load_font("LucidaGrande.ttf", em + 1.0, cfg.lcd_smoothing).unwrap_or_else(fallback_font);
+        let bold = load_font("LucidaGrande-Bold.ttf", em + 1.0, cfg.lcd_smoothing).unwrap_or_else(fallback_font);
         let mut wm = Wm {
             conn,
             root,
