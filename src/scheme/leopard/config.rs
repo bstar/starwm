@@ -16,7 +16,7 @@ pub struct Object {
     /// they belong to its Dock icon.
     pub classes: Vec<String>,
     /// A command line, or `@finder`, `@applications`, `@downloads`,
-    /// `@documents`, `@trash`, `@computer`.
+    /// `@documents`, `@folder PATH`, `@trash`, `@computer`.
     pub command: String,
 }
 
@@ -138,7 +138,8 @@ fn default_text() -> String {
          #     A program kept in the Dock; its windows belong to its icon. ICON names an\n\
          #     imported icon (see `starwm icons leopard`), a program's themed icon, or a PNG.\n\
          #     COMMAND is a command line, or @finder, @preferences, @computer, and for a\n\
-         #     stack on the right of the Dock, @applications, @downloads, @documents.\n\
+         #     stack on the right of the Dock, @applications, @downloads, @documents or\n\
+         #     @folder PATH. Dragging in, around and out of the Dock rewrites these lines.\n\
          # icon WM_CLASS = ICON\n\
          #     The icon for a program that has no object.\n\
          \n\
@@ -294,17 +295,61 @@ pub fn set_setting(text: &str, key: &str, value: &str) -> String {
     out
 }
 
-/// Write one setting to the config file, as the Dock's own controls do.
-pub fn save_setting(key: &str, value: &str) {
+/// An object as its config line says it.
+pub fn object_line(kind: &str, o: &Object) -> String {
+    // The bar divides the fields: none in the first three.
+    let clean = |s: &str| s.replace(['|', '\n'], " ").trim().to_string();
+    let classes: Vec<String> = o.classes.iter().map(|c| clean(c)).collect();
+    format!("{kind} {} | {} | {} | {}", clean(&o.icon), clean(&o.title), classes.join(","), o.command.replace('\n', " "))
+}
+
+/// The text with its `dock` lines replaced by these, where the first of
+/// them was, or after the settings and objects when there were none.
+pub fn set_dock(text: &str, dock: &[Object]) -> String {
+    let is_dock = |l: &str| l.trim_start().starts_with("dock ");
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|l| is_dock(l)).unwrap_or_else(|| {
+        let icon = lines.iter().position(|l| l.trim_start().starts_with("icon "));
+        icon.unwrap_or(lines.len())
+    });
+    let mut out: Vec<String> = Vec::new();
+    for (k, l) in lines.iter().enumerate() {
+        if k == at {
+            out.extend(dock.iter().map(|o| object_line("dock", o)));
+        }
+        if !is_dock(l) {
+            out.push(l.to_string());
+        }
+    }
+    if at >= lines.len() {
+        out.extend(dock.iter().map(|o| object_line("dock", o)));
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
+/// Rewrite the config file, keeping what the change leaves alone.
+fn rewrite(what: &str, change: impl FnOnce(&str) -> String) {
     let path = config_path();
     let text = fs::read_to_string(&path).unwrap_or_else(|_| default_text());
     let tmp = path.with_extension("tmp");
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    if fs::write(&tmp, set_setting(&text, key, value)).and_then(|_| fs::rename(&tmp, &path)).is_err() {
-        eprintln!("starwm: could not save {key} to {}", path.display());
+    if fs::write(&tmp, change(&text)).and_then(|_| fs::rename(&tmp, &path)).is_err() {
+        eprintln!("starwm: could not save {what} to {}", path.display());
     }
+}
+
+/// Write one setting to the config file, as the Dock's own controls do.
+pub fn save_setting(key: &str, value: &str) {
+    rewrite(key, |t| set_setting(t, key, value));
+}
+
+/// Write what the Dock keeps, in its order.
+pub fn save_dock(dock: &[Object]) {
+    rewrite("the Dock", |t| set_dock(t, dock));
 }
 
 /// An imported icon, at `size` pixels if the original has that size.
@@ -358,6 +403,24 @@ mod tests {
         assert_eq!(t, "# dock_size = 48\nwallpaper = aurora\ndock_size = 64\ndock_autohide = true\n\ndock finder | Finder | | @finder\n");
         assert!(parse(&t).dock_autohide);
         assert_eq!(set_setting("", "magnification", "false"), "magnification = false\n");
+    }
+
+    #[test]
+    fn the_dock_is_written_where_it_was() {
+        let text = "dock_size = 48\n\ndock finder | Finder | | @finder\n# a note\ndock terminal | Terminal | xterm | xterm\nicon gimp = preview\n";
+        let mut c = parse(text);
+        c.dock.swap(0, 1);
+        c.dock.push(Object { icon: "genericfoldericon".into(), title: "Music | Mine".into(), classes: vec![], command: "@folder /home/me/Music".into() });
+        let t = set_dock(text, &c.dock);
+        assert_eq!(
+            t,
+            "dock_size = 48\n\ndock terminal | Terminal | xterm | xterm\ndock finder | Finder |  | @finder\n\
+             dock genericfoldericon | Music   Mine |  | @folder /home/me/Music\n# a note\nicon gimp = preview\n"
+        );
+        let again = parse(&t);
+        assert_eq!(again.dock.len(), 3);
+        assert_eq!(again.dock[2].command, "@folder /home/me/Music");
+        assert_eq!(set_dock("wallpaper = none\n", &again.dock[..1]), "wallpaper = none\ndock terminal | Terminal | xterm | xterm\n");
     }
 
     #[test]

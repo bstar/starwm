@@ -263,6 +263,8 @@ enum DockKind {
     Stack(usize),
     Mini(Window),
     Trash,
+    /// The room left for what is being dragged in.
+    Gap,
 }
 
 #[derive(Clone)]
@@ -302,6 +304,7 @@ struct Dock {
     shown: f32,
     /// The pointer is on the dividing line, and the cursor says so.
     on_line: bool,
+    carry: Option<Carry>,
 }
 
 /// What a title of the menu bar opens.
@@ -350,6 +353,8 @@ enum Action {
     CleanUp,
     ToggleMagnification,
     ToggleDockHiding,
+    KeepInDock(String),
+    RemoveFromDock(usize),
     Preferences,
     NewFinderWindow,
     LogOff,
@@ -407,6 +412,8 @@ struct Menu {
     armed: bool,
     /// Hanging from the menu bar, square along its top.
     from_bar: bool,
+    /// Where the left button went down on it, to drag a program out.
+    press: Option<(i32, i32)>,
 }
 
 fn items_at<'a>(items: &'a [MenuItem], path: &[usize]) -> &'a [MenuItem] {
@@ -423,7 +430,9 @@ enum Drag {
     Resize { win: Window, dir: (i32, i32), sx: i32, sy: i32, orig: (i32, i32, i32, i32) },
     Button { win: Window, btn: Btn },
     Icon { i: usize, dx: i32, dy: i32, sx: i32, sy: i32, moved: bool },
-    Dock,
+    /// A press on a place of the Dock, from where: past a few pixels it
+    /// carries the place away.
+    Dock { sx: i32, sy: i32 },
     /// The dividing line of the Dock, dragged to size its icons.
     DockSize { sy: i32, orig: i32 },
 }
@@ -543,12 +552,86 @@ fn stack_dir(command: &str) -> Option<PathBuf> {
     match command {
         "@downloads" => Some(user_dir("DOWNLOAD", "Downloads")),
         "@documents" => Some(user_dir("DOCUMENTS", "Documents")),
-        _ => None,
+        _ => command.strip_prefix("@folder ").map(|p| PathBuf::from(p.trim())),
     }
 }
 
 fn is_stack(command: &str) -> bool {
-    matches!(command, "@applications" | "@downloads" | "@documents")
+    matches!(command, "@applications" | "@downloads" | "@documents") || command.starts_with("@folder ")
+}
+
+/// A word for a shell, quoted if it needs to be.
+fn shell_word(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-./=:,+@%".contains(c)) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// The path of a `file:` URI, as a drag gives it.
+fn file_uri_path(uri: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let rest = uri.trim().strip_prefix("file://")?;
+    let path = &rest[rest.find('/')?..];
+    let b = path.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+}
+
+x11rb::atom_manager! {
+    /// What a drag between programs (XDND) says.
+    DndAtoms: DndAtomsCookie {
+        XdndAware,
+        XdndEnter,
+        XdndPosition,
+        XdndStatus,
+        XdndLeave,
+        XdndDrop,
+        XdndFinished,
+        XdndSelection,
+        XdndActionCopy,
+        _NET_WM_PID,
+        TEXT_URI_LIST: b"text/uri-list",
+        _STARWM_DROP,
+    }
+}
+
+/// What is being dragged over the Dock.
+#[derive(Clone)]
+enum Carried {
+    /// One of its own places, taken out of it.
+    Item(DockKind),
+    /// A program from the Applications stack, to keep.
+    New(Object),
+    /// Something another program drags in, from that window.
+    Drop { source: Window },
+}
+
+struct Carry {
+    what: Carried,
+    /// The icon following the pointer, if we draw one.
+    win: Window,
+    size: i32,
+    /// Where it would go, among the places without it.
+    gap: Option<usize>,
+    /// Folders go right of the line, programs left of it.
+    stack: bool,
+    /// We hold the pointer for it, and let go at the end.
+    grabbed: bool,
 }
 
 pub struct Wm {
@@ -558,6 +641,10 @@ pub struct Wm {
     sh: i32,
     depth: u8,
     atoms: Atoms,
+    dnd: DndAtoms,
+    /// The puff of smoke where something left the Dock: its window, when
+    /// it began, its size.
+    poof: Option<(Window, Instant, i32)>,
     gc: Gcontext,
     own_depth: u8,
     own_visual: Visualid,
@@ -638,6 +725,7 @@ impl Wm {
         }
 
         let atoms = Atoms::new(&conn)?.reply()?;
+        let dnd = DndAtoms::new(&conn)?.reply()?;
         let cfg = config::load();
         let gc = conn.generate_id()?;
         conn.create_gc(gc, root, &CreateGCAux::new().graphics_exposures(0))?;
@@ -716,6 +804,8 @@ impl Wm {
             sizers: HashMap::new(),
             clients: Vec::new(),
             order: Vec::new(),
+            dnd,
+            poof: None,
             focused: None,
             focus_seq: 0,
             desk: Vec::new(),
@@ -1550,6 +1640,8 @@ impl Wm {
         if let Some(m) = &self.menu {
             order.extend(m.levels.iter().map(|l| l.win));
         }
+        order.extend(self.dock.as_ref().and_then(|d| d.carry.as_ref()).map(|c| c.win).filter(|&w| w != NONE));
+        order.extend(self.poof.map(|p| p.0));
         let now = self.conn.query_tree(self.root)?.reply()?.children;
         let current: Vec<Window> = now.iter().copied().filter(|w| order.contains(w)).collect();
         if current == order {
@@ -2527,7 +2619,7 @@ impl Wm {
         }
         self.conn.map_window(win)?;
         self.grab_menu(win, time)?;
-        self.menu = Some(Menu { items, levels: vec![Level { win, x, y, w, h, path: Vec::new(), hl: None }], target, armed: false, from_bar });
+        self.menu = Some(Menu { items, levels: vec![Level { win, x, y, w, h, path: Vec::new(), hl: None }], target, armed: false, from_bar, press: None });
         self.drag = Drag::None;
         if let Some(d) = self.dock.as_mut() {
             d.pressed = None;
@@ -2814,7 +2906,7 @@ impl Wm {
     /// while the pointer is on it or it is in use.
     fn dock_wanted(&self) -> f32 {
         let Some(d) = &self.dock else { return 1.0 };
-        let busy = d.pointer.is_some() || d.pressed.is_some() || matches!(self.drag, Drag::DockSize { .. }) || (self.menu.is_some() && d.shown > 0.0);
+        let busy = d.pointer.is_some() || d.pressed.is_some() || d.carry.is_some() || matches!(self.drag, Drag::DockSize { .. }) || (self.menu.is_some() && d.shown > 0.0);
         if !self.cfg.dock_autohide || busy { 1.0 } else { 0.0 }
     }
 
@@ -2838,7 +2930,10 @@ impl Wm {
             trash_full: trash_dir().read_dir().is_ok_and(|mut r| r.next().is_some()),
             shown,
             on_line: false,
+            carry: None,
         });
+        let aware = self.dnd.XdndAware;
+        self.conn.change_property32(PropMode::REPLACE, win, aware, AtomEnum::ATOM, &[5])?;
         self.set_workarea()?;
         self.rebuild_dock()
     }
@@ -2887,8 +2982,20 @@ impl Wm {
         out
     }
 
+    /// The Dock's places without what is being carried.
+    fn dock_base(&self) -> Vec<DockItem> {
+        let mut items = self.dock_items();
+        if let Some(Carried::Item(kind)) = self.dock.as_ref().and_then(|d| d.carry.as_ref()).map(|c| &c.what) {
+            items.retain(|it| it.kind != *kind);
+        }
+        items
+    }
+
     fn rebuild_dock(&mut self) -> Res<()> {
-        let items = self.dock_items();
+        let mut items = self.dock_base();
+        if let Some(g) = self.dock.as_ref().and_then(|d| d.carry.as_ref()).and_then(|c| c.gap) {
+            items.insert(g.min(items.len()), DockItem { kind: DockKind::Gap, wins: Vec::new(), label: String::new() });
+        }
         let Some(d) = self.dock.as_mut() else { return Ok(()) };
         if d.items.len() != items.len() {
             d.hot = None;
@@ -2973,7 +3080,7 @@ impl Wm {
             DockKind::App(k) => format!("app{k}"),
             DockKind::Mini(w) => format!("mini{w}"),
             DockKind::Trash => format!("trash{}", self.dock.as_ref().is_some_and(|d| d.trash_full)),
-            DockKind::Sep => return None,
+            DockKind::Sep | DockKind::Gap => return None,
         };
         if let Some(img) = self.dock_cache.get(&(key.clone(), size)) {
             return Some(img.clone());
@@ -3008,7 +3115,7 @@ impl Wm {
                     None => self.assets.get(if full { "fulltrashicon" } else { "trashicon" }, 128).unwrap_or_else(|| Self::plain_icon(128)),
                 }
             }
-            DockKind::Sep => return None,
+            DockKind::Sep | DockKind::Gap => return None,
         };
         let img = if src.w == size && src.h == size { src } else { fit(&src, size).scaled(size, size) };
         if self.dock_cache.len() > 400 {
@@ -3218,7 +3325,7 @@ impl Wm {
     fn dock_animating(&self) -> bool {
         let Some(d) = &self.dock else { return false };
         let target = if d.pointer.is_some() && self.cfg.magnification && self.glass() { 1.0 } else { 0.0 };
-        (d.mag - target).abs() > 0.001 || (d.shown - self.dock_wanted()).abs() > 0.001 || self.launching.iter().any(|(r, _)| matches!(r, ObjRef::Dock(_)))
+        (d.mag - target).abs() > 0.001 || (d.shown - self.dock_wanted()).abs() > 0.001 || self.poof.is_some() || self.launching.iter().any(|(r, _)| matches!(r, ObjRef::Dock(_)))
     }
 
     /// One frame of the Dock's animations.
@@ -3238,6 +3345,9 @@ impl Wm {
             let y = self.dock_y();
             self.conn.configure_window(win, &ConfigureWindowAux::new().y(y))?;
         }
+        if self.poof.is_some() {
+            self.draw_poof()?;
+        }
         self.draw_dock()
     }
 
@@ -3246,6 +3356,9 @@ impl Wm {
         let mag_on = self.cfg.magnification && self.glass();
         let (sizer, arrow) = (self.dock_sizer, self.arrow);
         let Some(d) = self.dock.as_mut() else { return Ok(()) };
+        if d.carry.is_some() {
+            return Ok(());
+        }
         let on_line = hit.is_some_and(|h| d.items[h].kind == DockKind::Sep);
         if on_line != d.on_line {
             d.on_line = on_line;
@@ -3255,7 +3368,7 @@ impl Wm {
         let was = (d.pointer, d.hot);
         d.pointer = Some(ex);
         d.last_x = ex;
-        d.hot = hit.filter(|&h| d.items[h].kind != DockKind::Sep);
+        d.hot = hit.filter(|&h| !matches!(d.items[h].kind, DockKind::Sep | DockKind::Gap));
         if d.last_frame.elapsed() > FRAME * 4 {
             d.last_frame = Instant::now();
         }
@@ -3305,7 +3418,7 @@ impl Wm {
                 open_path(&trash_dir().to_string_lossy());
                 Ok(())
             }
-            DockKind::Sep => Ok(()),
+            DockKind::Sep | DockKind::Gap => Ok(()),
         }
     }
 
@@ -3345,12 +3458,21 @@ impl Wm {
                     });
                     items.push(item("Quit", "", Action::CloseAll(it.wins.clone())));
                 }
+                items.push(separator());
+                match &it.kind {
+                    DockKind::Pin(p) => items.push(item("Remove from Dock", "", Action::RemoveFromDock(*p))),
+                    DockKind::App(key) => items.push(item("Keep in Dock", "", Action::KeepInDock(key.clone()))),
+                    _ => {}
+                }
             }
             DockKind::Stack(p) => {
                 let command = &self.cfg.dock[*p].command;
                 let path = stack_dir(command).unwrap_or_else(|| PathBuf::from("/usr/share/applications"));
                 items.push(item(&format!("Open \u{201C}{}\u{201D}", it.label), "", Action::OpenPath(path.to_string_lossy().into_owned())));
+                items.push(separator());
+                items.push(item("Remove from Dock", "", Action::RemoveFromDock(*p)));
             }
+            DockKind::Gap => {}
             DockKind::Mini(w) => {
                 items.push(item("Open", "", Action::Activate(*w)));
                 items.push(item("Close", "", Action::CloseAll(vec![*w])));
@@ -3370,6 +3492,400 @@ impl Wm {
             }
         }
         items
+    }
+
+    // ---- dragging into the Dock -----------------------------------------
+
+    /// What the Dock keeps changed: write it down and show it.
+    fn dock_changed(&mut self) -> Res<()> {
+        config::save_dock(&self.cfg.dock);
+        self.dock_cache.clear();
+        self.launching.retain(|(r, _)| !matches!(r, ObjRef::Dock(_)));
+        self.rebuild_dock()?;
+        self.draw_bar()
+    }
+
+    /// A program as the Dock keeps it, from its desktop entry.
+    fn object_for_app(&self, a: &App) -> Object {
+        let mut command = apps::command_line(&a.exec);
+        if a.terminal {
+            if let Some(c) = config::in_default_terminal(&command) {
+                command = c;
+            }
+        }
+        let prog = apps::program(&a.exec).to_lowercase();
+        let wc = a.wm_class.to_lowercase();
+        let mapped = self.cfg.icons.iter().find(|(c, _)| *c == prog || (!wc.is_empty() && *c == wc)).map(|(_, i)| i.clone());
+        let icon = mapped.unwrap_or_else(|| if a.icon.is_empty() { prog.clone() } else { a.icon.clone() });
+        let classes = if wc.is_empty() { vec![prog] } else { vec![wc] };
+        Object { icon, title: a.name.clone(), classes, command }
+    }
+
+    /// A running program as the Dock would keep it: from its desktop
+    /// entry, or else from how it was started.
+    fn object_for_running(&self, key: &str) -> Option<Object> {
+        let c = self.clients.iter().find(|c| self.app_key(c) == key)?;
+        let (inst, class) = (c.instance.to_lowercase(), c.class.to_lowercase());
+        let app = self.app_list.iter().find(|a| {
+            let wc = a.wm_class.to_lowercase();
+            (!wc.is_empty() && (wc == class || wc == inst)) || apps::program(&a.exec).to_lowercase() == inst
+        });
+        if let Some(a) = app {
+            let mut o = self.object_for_app(a);
+            o.classes = vec![inst.clone()];
+            if class != inst && !class.is_empty() {
+                o.classes.push(class);
+            }
+            return Some(o);
+        }
+        let pid = *self.prop32(c.win, self.dnd._NET_WM_PID).first()?;
+        let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let args: Vec<String> = raw.split(|&b| b == 0).filter(|a| !a.is_empty()).map(|a| shell_word(&String::from_utf8_lossy(a))).collect();
+        if args.is_empty() {
+            return None;
+        }
+        let icon = self.cfg.icons.iter().find(|(k, _)| *k == inst || *k == class).map(|(_, i)| i.clone()).unwrap_or_else(|| inst.clone());
+        let mut classes = vec![inst.clone()];
+        if class != inst && !class.is_empty() {
+            classes.push(class);
+        }
+        Some(Object { icon, title: self.app_name(c), classes, command: args.join(" ") })
+    }
+
+    /// What a dropped file is to the Dock: a program from its desktop
+    /// entry, a folder as a stack, or a program itself.
+    fn object_for_path(&self, p: &std::path::Path) -> Option<Object> {
+        use std::os::unix::fs::PermissionsExt;
+        let name = p.file_name()?.to_string_lossy().into_owned();
+        let text = p.to_str()?;
+        if text.contains('\n') {
+            return None;
+        }
+        if p.is_dir() {
+            return Some(Object { icon: "genericfoldericon".into(), title: name, classes: Vec::new(), command: format!("@folder {text}") });
+        }
+        if p.extension().is_some_and(|e| e == "desktop") {
+            let app = apps::parse_desktop(&std::fs::read_to_string(p).ok()?)?;
+            return (!app.exec.is_empty()).then(|| self.object_for_app(&app));
+        }
+        let meta = std::fs::metadata(p).ok()?;
+        if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+            let lower = name.to_lowercase();
+            return Some(Object { icon: lower.clone(), title: name, classes: vec![lower], command: shell_word(text) });
+        }
+        None
+    }
+
+    /// Put objects into the Dock at a gap among its places (`base`, the
+    /// Dock without what is carried): programs left of the line, folders
+    /// right of it.
+    fn place_in_dock(&mut self, base: &[DockItem], gap: usize, objs: Vec<Object>) -> Res<()> {
+        let (mut pins, mut stacks) = (Vec::new(), Vec::new());
+        let mut seq: Vec<Option<&DockKind>> = base.iter().map(|it| Some(&it.kind)).collect();
+        seq.insert(gap.min(seq.len()), None);
+        for e in seq {
+            match e {
+                None => {
+                    for o in &objs {
+                        // Something kept already stays where it is.
+                        let kept = self.cfg.dock.iter().any(|d| d.command == o.command);
+                        if kept && !matches!(self.dock.as_ref().and_then(|d| d.carry.as_ref()).map(|c| &c.what), Some(Carried::Item(_))) {
+                            continue;
+                        }
+                        if is_stack(&o.command) { stacks.push(o.clone()) } else { pins.push(o.clone()) }
+                    }
+                }
+                Some(DockKind::Pin(p)) => pins.push(self.cfg.dock[*p].clone()),
+                Some(DockKind::Stack(p)) => stacks.push(self.cfg.dock[*p].clone()),
+                _ => {}
+            }
+        }
+        pins.extend(stacks);
+        self.cfg.dock = pins;
+        Ok(())
+    }
+
+    /// Begin carrying something over the Dock, with its icon under the
+    /// pointer.
+    #[allow(clippy::too_many_arguments)]
+    fn start_carry(&mut self, what: Carried, icon: Option<Image>, stack: bool, grab: bool, rx: i32, ry: i32, gap: Option<usize>) -> Res<()> {
+        let size = self.dock_metrics().t as i32;
+        let mut win = NONE;
+        if let Some(icon) = icon {
+            let (x, y) = (rx - size / 2, ry - size / 2);
+            win = self.create_own(self.root, x, y, size, size, EventMask::NO_EVENT, true)?;
+            self.input_to(win, &[])?;
+            let mut img = Image::new(size, size, 0);
+            paint::blit(&mut img, &fit(&icon, size), 0, 0, 200);
+            if !self.glass() && self.rootless.is_none() {
+                self.shape_to(win, &img)?;
+            }
+            self.flatten(&mut img, Some((x, y)), self.cfg.background);
+            self.conn.map_window(win)?;
+            self.put(win, &img, 0, 0)?;
+        }
+        if grab {
+            let mask = EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION;
+            self.conn.grab_pointer(false, self.root, mask, GrabMode::ASYNC, GrabMode::ASYNC, NONE, self.arrow, CURRENT_TIME)?;
+            self.drag = Drag::Dock { sx: rx, sy: ry };
+        }
+        let Some(d) = self.dock.as_mut() else { return Ok(()) };
+        d.carry = Some(Carry { what, win, size, gap, stack, grabbed: grab });
+        d.pressed = None;
+        d.hot = None;
+        d.last_frame = Instant::now();
+        self.restack()?;
+        self.rebuild_dock()
+    }
+
+    /// The carried thing moved: the icon follows, and the Dock makes room
+    /// where it would go, or none when it is off the Dock.
+    fn carry_track(&mut self, rx: i32, ry: i32) -> Res<()> {
+        let Some(c) = self.dock.as_ref().and_then(|d| d.carry.as_ref()) else { return Ok(()) };
+        let (win, size, outside, old_gap, stack) = (c.win, c.size, matches!(c.what, Carried::Drop { .. }), c.gap, c.stack);
+        if win != NONE {
+            self.conn.configure_window(win, &ConfigureWindowAux::new().x(rx - size / 2).y(ry - size / 2))?;
+        }
+        let m = self.dock_metrics();
+        let slots = self.dock_layout();
+        let items = self.dock.as_ref().unwrap().items.clone();
+        let (Some(first), Some(last)) = (slots.first(), slots.last()) else { return Ok(()) };
+        let (x, top) = (rx as f32, self.dock_y() + m.y_ib - (1.5 * m.t) as i32);
+        let over = ry >= top && x >= first.x - m.t && x < last.x + last.w + m.t;
+        // From outside, the side of the line it is on says which kind.
+        let stack = if outside {
+            items.iter().zip(&slots).find(|(it, _)| it.kind == DockKind::Sep).is_some_and(|(_, s)| x > s.x + s.w / 2.0)
+        } else {
+            stack
+        };
+        let gap = over.then(|| {
+            let kinds: Vec<&DockKind> = items.iter().map(|it| &it.kind).filter(|k| **k != DockKind::Gap).collect();
+            let sep = kinds.iter().position(|k| **k == DockKind::Sep).unwrap_or(kinds.len());
+            let (lo, hi) = if stack {
+                let end = kinds.iter().position(|k| matches!(k, DockKind::Mini(_) | DockKind::Trash)).unwrap_or(kinds.len());
+                (sep + 1, end.max(sep + 1))
+            } else {
+                (0, sep)
+            };
+            let mut j = 0;
+            let mut count = 0;
+            for (it, s) in items.iter().zip(&slots) {
+                if it.kind == DockKind::Gap {
+                    continue;
+                }
+                if j >= lo && j < hi && s.x + s.w / 2.0 < x {
+                    count += 1;
+                }
+                j += 1;
+            }
+            lo + count
+        });
+        let d = self.dock.as_mut().unwrap();
+        d.pointer = over.then_some(rx);
+        if over {
+            d.last_x = rx;
+        }
+        let c = d.carry.as_mut().unwrap();
+        c.stack = stack;
+        if gap != old_gap {
+            c.gap = gap;
+            return self.rebuild_dock();
+        }
+        if over {
+            self.draw_dock()?;
+        }
+        Ok(())
+    }
+
+    /// Let go of what is carried: it goes where the room was made, or,
+    /// one of the Dock's own let go off it, away in a puff of smoke.
+    fn drop_carry(&mut self, rx: i32, ry: i32) -> Res<()> {
+        let base: Vec<DockItem> = self.dock.as_ref().map(|d| d.items.iter().filter(|it| it.kind != DockKind::Gap).cloned().collect()).unwrap_or_default();
+        let Some(c) = self.dock.as_ref().and_then(|d| d.carry.as_ref()) else { return Ok(()) };
+        let (gap, what) = (c.gap, c.what.clone());
+        let obj = match &what {
+            Carried::Item(DockKind::Pin(p) | DockKind::Stack(p)) => self.cfg.dock.get(*p).cloned(),
+            Carried::Item(DockKind::App(key)) => self.object_for_running(key),
+            Carried::New(o) => Some(o.clone()),
+            _ => None,
+        };
+        let changed = match (gap, obj) {
+            (Some(g), Some(o)) => {
+                self.place_in_dock(&base, g, vec![o])?;
+                true
+            }
+            (None, Some(_)) => match what {
+                Carried::Item(DockKind::Pin(p) | DockKind::Stack(p)) => {
+                    self.cfg.dock.remove(p);
+                    self.start_poof(rx, ry)?;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        self.end_carry()?;
+        if changed {
+            self.dock_changed()?;
+        }
+        Ok(())
+    }
+
+    fn end_carry(&mut self) -> Res<()> {
+        let Some(c) = self.dock.as_mut().and_then(|d| d.carry.take()) else { return Ok(()) };
+        if c.win != NONE {
+            self.conn.destroy_window(c.win)?;
+        }
+        if c.grabbed {
+            self.conn.ungrab_pointer(CURRENT_TIME)?;
+        }
+        if let Some(d) = self.dock.as_mut() {
+            d.pointer = None;
+            d.last_frame = Instant::now();
+        }
+        self.rebuild_dock()
+    }
+
+    /// The left button, held on a program in the Applications stack, has
+    /// pulled it out of the menu: carry it to the Dock.
+    fn drag_from_menu(&mut self, px: i32, py: i32, rx: i32, ry: i32) -> Res<()> {
+        let hit = self.menu_hit(px, py);
+        let action = self.menu.as_ref().and_then(|m| {
+            let (l, k) = hit?;
+            items_at(&m.items, &m.levels[l].path).get(k).and_then(|it| it.action.clone())
+        });
+        if let Some(m) = self.menu.as_mut() {
+            m.press = None;
+        }
+        let Some(Action::Launch(k)) = action else { return self.menu_track(rx, ry) };
+        let Some(app) = self.app_list.get(k).cloned() else { return Ok(()) };
+        let size = self.dock_metrics().t as i32;
+        let obj = self.object_for_app(&app);
+        let icon = self.app_icon(&app, size);
+        self.close_menu()?;
+        self.start_carry(Carried::New(obj), Some(icon), false, true, rx, ry, None)?;
+        self.carry_track(rx, ry)
+    }
+
+    /// A drag from another program over the Dock (XDND): room is made for
+    /// it, and what is dropped is kept.
+    fn xdnd(&mut self, e: &ClientMessageEvent) -> Res<bool> {
+        let n = self.dnd;
+        let d32 = e.data.as_data32();
+        let Some(dock) = self.dock.as_ref().map(|d| d.win) else { return Ok(false) };
+        let ours = self.dock.as_ref().and_then(|d| d.carry.as_ref()).and_then(|c| match c.what {
+            Carried::Drop { source } => Some(source),
+            _ => None,
+        });
+        let send = |wm: &Self, to: Window, kind: Atom, data: [u32; 5]| -> Res<()> {
+            let ev = ClientMessageEvent::new(32, to, kind, data);
+            wm.conn.send_event(false, to, EventMask::NO_EVENT, ev)?;
+            Ok(())
+        };
+        if e.type_ == n.XdndEnter {
+            if self.dock.as_ref().is_some_and(|d| d.carry.is_none()) {
+                self.start_carry(Carried::Drop { source: d32[0] }, None, false, false, 0, 0, None)?;
+            }
+        } else if e.type_ == n.XdndPosition {
+            if ours != Some(d32[0]) {
+                if ours.is_some() || self.dock.as_ref().is_some_and(|d| d.carry.is_some()) {
+                    return Ok(true);
+                }
+                self.start_carry(Carried::Drop { source: d32[0] }, None, false, false, 0, 0, None)?;
+            }
+            let (rx, ry) = ((d32[2] >> 16) as i16 as i32, (d32[2] & 0xFFFF) as i16 as i32);
+            self.carry_track(rx, ry)?;
+            let accept = self.dock.as_ref().and_then(|d| d.carry.as_ref()).is_some_and(|c| c.gap.is_some());
+            let action = if accept { n.XdndActionCopy } else { NONE };
+            send(self, d32[0], n.XdndStatus, [dock, u32::from(accept) | 2, 0, 0, action])?;
+        } else if e.type_ == n.XdndLeave {
+            if ours == Some(d32[0]) {
+                self.end_carry()?;
+            }
+        } else if e.type_ == n.XdndDrop {
+            let gap = self.dock.as_ref().and_then(|d| d.carry.as_ref()).and_then(|c| c.gap);
+            if ours != Some(d32[0]) || gap.is_none() {
+                send(self, d32[0], n.XdndFinished, [dock, 0, NONE, 0, 0])?;
+                if ours == Some(d32[0]) {
+                    self.end_carry()?;
+                }
+            } else {
+                self.conn.convert_selection(dock, n.XdndSelection, n.TEXT_URI_LIST, n._STARWM_DROP, d32[2])?;
+            }
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// The dropped files came: keep them in the Dock, and tell the program
+    /// that dragged them.
+    fn xdnd_data(&mut self, e: SelectionNotifyEvent) -> Res<()> {
+        let n = self.dnd;
+        let Some(c) = self.dock.as_ref().and_then(|d| d.carry.as_ref()) else { return Ok(()) };
+        let (Carried::Drop { source }, Some(gap)) = (c.what.clone(), c.gap) else { return Ok(()) };
+        let mut objs = Vec::new();
+        if e.property != NONE {
+            let r = self.conn.get_property(true, e.requestor, e.property, AtomEnum::ANY, 0, 1 << 16)?.reply()?;
+            for line in String::from_utf8_lossy(&r.value).lines() {
+                if line.starts_with('#') {
+                    continue;
+                }
+                if let Some(o) = file_uri_path(line).and_then(|p| self.object_for_path(&p)) {
+                    objs.push(o);
+                }
+            }
+        }
+        let ok = !objs.is_empty();
+        if ok {
+            let base: Vec<DockItem> = self.dock.as_ref().map(|d| d.items.iter().filter(|it| it.kind != DockKind::Gap).cloned().collect()).unwrap_or_default();
+            self.place_in_dock(&base, gap, objs)?;
+        }
+        let dock = self.dock.as_ref().map(|d| d.win).unwrap_or(NONE);
+        let ev = ClientMessageEvent::new(32, source, n.XdndFinished, [dock, u32::from(ok), if ok { n.XdndActionCopy } else { NONE }, 0, 0]);
+        self.conn.send_event(false, source, EventMask::NO_EVENT, ev)?;
+        self.end_carry()?;
+        if ok {
+            self.dock_changed()?;
+        }
+        Ok(())
+    }
+
+    /// Leopard's puff of smoke, where something left the Dock.
+    fn start_poof(&mut self, rx: i32, ry: i32) -> Res<()> {
+        if let Some((w, _, _)) = self.poof.take() {
+            self.conn.destroy_window(w)?;
+        }
+        if self.assets.art("dock/poof").is_none() {
+            return Ok(());
+        }
+        let size = (self.dock_metrics().t as i32).clamp(64, 128);
+        let win = self.create_own(self.root, rx - size / 2, ry - size / 2, size, size, EventMask::NO_EVENT, true)?;
+        self.input_to(win, &[])?;
+        self.conn.map_window(win)?;
+        self.poof = Some((win, Instant::now(), size));
+        if let Some(d) = self.dock.as_mut() {
+            d.last_frame = Instant::now();
+        }
+        self.draw_poof()
+    }
+
+    fn draw_poof(&mut self) -> Res<()> {
+        let Some((win, start, size)) = self.poof else { return Ok(()) };
+        let frame = (start.elapsed().as_millis() / 60) as i32;
+        let Some(art) = self.assets.art("dock/poof").filter(|_| frame < 5) else {
+            self.poof = None;
+            return Ok(self.conn.destroy_window(win).map(|_| ())?);
+        };
+        let fh = art.h / 5;
+        let mut img = Image::new(size, size, 0);
+        paint::draw(&mut img, &art, (0, frame * fh, art.w, fh), (0, 0, size, size), 255);
+        if !self.glass() && self.rootless.is_none() {
+            self.shape_to(win, &img)?;
+        }
+        let g = self.conn.get_geometry(win)?.reply()?;
+        self.flatten(&mut img, Some((g.x as i32, g.y as i32)), self.cfg.background);
+        self.put(win, &img, 0, 0)
     }
 
     // ---- window operations ----------------------------------------------
@@ -3609,6 +4125,19 @@ impl Wm {
                 config::save_setting("magnification", if self.cfg.magnification { "true" } else { "false" });
                 self.resize_dock()?;
             }
+            Action::KeepInDock(key) => {
+                if let Some(o) = self.object_for_running(&key) {
+                    let at = self.cfg.dock.iter().position(|o| is_stack(&o.command)).unwrap_or(self.cfg.dock.len());
+                    self.cfg.dock.insert(at, o);
+                    self.dock_changed()?;
+                }
+            }
+            Action::RemoveFromDock(p) => {
+                if p < self.cfg.dock.len() {
+                    self.cfg.dock.remove(p);
+                    self.dock_changed()?;
+                }
+            }
             Action::ToggleDockHiding => {
                 self.cfg.dock_autohide = !self.cfg.dock_autohide;
                 config::save_setting("dock_autohide", if self.cfg.dock_autohide { "true" } else { "false" });
@@ -3728,6 +4257,9 @@ impl Wm {
                 return Ok(());
             }
             if self.menu_covers(rx, ry) {
+                if let Some(m) = self.menu.as_mut() {
+                    m.press = (e.detail == 1).then_some((rx, ry));
+                }
                 return self.menu_track(rx, ry);
             }
             let from_bar = m.from_bar;
@@ -3790,7 +4322,7 @@ impl Wm {
                         if let Some(d) = self.dock.as_mut() {
                             d.pressed = Some(k);
                         }
-                        self.drag = Drag::Dock;
+                        self.drag = Drag::Dock { sx: rx, sy: ry };
                         self.draw_dock()?;
                     }
                 }
@@ -3904,6 +4436,12 @@ impl Wm {
     fn motion(&mut self, e: MotionNotifyEvent) -> Res<()> {
         let (rx, ry) = (e.root_x as i32, e.root_y as i32);
         if self.menu.is_some() {
+            let held = u16::from(e.state) & u16::from(KeyButMask::BUTTON1) != 0;
+            if let Some((px, py)) = self.menu.as_ref().and_then(|m| m.press).filter(|_| held) {
+                if (rx - px).abs().max((ry - py).abs()) >= 8 {
+                    return self.drag_from_menu(px, py, rx, ry);
+                }
+            }
             return self.menu_track(rx, ry);
         }
         match self.drag {
@@ -3983,7 +4521,21 @@ impl Wm {
                     self.draw_dock()?;
                 }
             }
-            Drag::Dock => {
+            Drag::Dock { sx, sy } => {
+                if self.dock.as_ref().is_some_and(|d| d.carry.is_some()) {
+                    return self.carry_track(rx, ry);
+                }
+                let pressed = self.dock.as_ref().and_then(|d| d.pressed);
+                if let Some(k) = pressed.filter(|_| (rx - sx).abs().max((ry - sy).abs()) >= 6) {
+                    let it = self.dock.as_ref().unwrap().items[k].clone();
+                    if matches!(it.kind, DockKind::Pin(_) | DockKind::Stack(_) | DockKind::App(_)) {
+                        let size = self.dock_metrics().t as i32;
+                        let icon = self.dock_icon(&it, size);
+                        let stack = matches!(it.kind, DockKind::Stack(_));
+                        self.start_carry(Carried::Item(it.kind), icon, stack, false, rx, ry, Some(k))?;
+                        return self.carry_track(rx, ry);
+                    }
+                }
                 let on_dock = self.dock.as_ref().is_some_and(|d| d.win == e.event);
                 let hit = if on_dock { self.dock_hit(e.event_x as i32, e.event_y as i32) } else { None };
                 let Some(d) = self.dock.as_mut() else { return Ok(()) };
@@ -4067,7 +4619,8 @@ impl Wm {
                     }
                 }
             }
-            Drag::Dock => {
+            Drag::Dock { .. } if self.dock.as_ref().is_some_and(|d| d.carry.is_some()) => self.drop_carry(rx, ry)?,
+            Drag::Dock { .. } => {
                 let on_dock = self.dock.as_ref().is_some_and(|d| d.win == e.event);
                 let hit = if on_dock { self.dock_hit(e.event_x as i32, e.event_y as i32) } else { None };
                 let Some(d) = self.dock.as_mut() else { return Ok(()) };
@@ -4178,6 +4731,9 @@ impl Wm {
             if r.relay(&self.conn, self.root, &e)? {
                 return Ok(());
             }
+        }
+        if self.dock.as_ref().is_some_and(|d| d.win == e.window) && self.xdnd(&e)? {
+            return Ok(());
         }
         let a = self.atoms;
         let d = e.data.as_data32();
@@ -4321,6 +4877,7 @@ impl Wm {
             Event::Expose(e) if e.count == 0 => self.expose(e.window)?,
             Event::KeyPress(e) => self.key_press(e)?,
             Event::FocusIn(e) => self.focus_in(e)?,
+            Event::SelectionNotify(e) if self.dock.as_ref().is_some_and(|d| d.win == e.requestor) => self.xdnd_data(e)?,
             Event::ConfigureNotify(e) if e.window == self.root => self.screen_resized(e.width as i32, e.height as i32)?,
             Event::MappingNotify(_) => self.load_keymap()?,
             Event::Error(err) => {
