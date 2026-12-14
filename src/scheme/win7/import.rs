@@ -24,7 +24,7 @@ pub mod dib;
 #[path = "import/lzx.rs"]
 mod lzx;
 #[path = "import/pe.rs"]
-mod pe;
+pub(crate) mod pe;
 #[path = "import/udf.rs"]
 mod udf;
 #[path = "import/wim.rs"]

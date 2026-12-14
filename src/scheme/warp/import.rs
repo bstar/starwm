@@ -23,7 +23,7 @@ mod ftcomp;
 #[path = "import/ftcomp_tables.rs"]
 mod ftcomp_tables;
 #[path = "import/iso.rs"]
-mod iso;
+pub(crate) mod iso;
 #[path = "import/lx.rs"]
 mod lx;
 #[path = "import/os2font.rs"]

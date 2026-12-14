@@ -1,0 +1,370 @@
+//! The configuration file of the classic Windows schemes, one for each.
+
+use super::Era;
+pub use crate::config::{in_default_terminal, CommandKey};
+use crate::config::{first, flag, on_path, parse_color, BROWSERS, FILE_MANAGERS, GUI_EDITORS, TERMINALS};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A program: an icon on the desktop, in the Quick Launch bar or in a
+/// Program Manager group.
+#[derive(Clone, Debug)]
+pub struct Object {
+    /// An imported icon (`shell32-4`), a program's themed icon, or a path
+    /// to a PNG.
+    pub icon: String,
+    pub title: String,
+    /// WM_CLASS names (instance or class, case-insensitive) of its windows.
+    pub classes: Vec<String>,
+    /// A command line, or `@start`, `@desktop`, `@shutdown`, `@run`.
+    pub command: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fit {
+    Tile,
+    Center,
+    Stretch,
+}
+
+pub struct Config {
+    pub background: u32,
+    pub command_key: CommandKey,
+    /// Alt+F4, Alt+Tab, Ctrl+Esc and the Windows key.
+    pub win_keys: bool,
+    /// The Windows key alone opens the Start menu. Off under Wayland, where
+    /// the outer desktop has that key.
+    pub super_start: bool,
+    /// Font announced to toolkit applications (GTK, Chromium) over XSETTINGS.
+    pub app_font: Option<String>,
+    pub hide_portal: bool,
+    /// An imported wallpaper's name, or a path to a PNG or JPEG.
+    pub wallpaper: Option<String>,
+    pub fit: Fit,
+    pub objects: Vec<Object>,
+    /// Windows 98's Quick Launch bar.
+    pub quick: Vec<Object>,
+    /// Windows 3.x: the Program Manager's groups and their items.
+    pub groups: Vec<(String, Vec<Object>)>,
+    /// WM_CLASS -> icon name, for programs that have no object.
+    pub icons: Vec<(String, String)>,
+}
+
+pub fn config_path(era: Era) -> PathBuf {
+    match era {
+        Era::Win31 => crate::config::config_path("starwm/win311", "STARWM_WIN311_CONFIG"),
+        Era::Win98 => crate::config::config_path("starwm/win98", "STARWM_WIN98_CONFIG"),
+        Era::Nt4 => crate::config::config_path("starwm/winnt4", "STARWM_WINNT4_CONFIG"),
+    }
+}
+
+/// The program a command line runs, for its themed icon.
+fn prog(cmd: &str) -> String {
+    let p = cmd.split_whitespace().next().unwrap_or("");
+    p.rsplit('/').next().unwrap_or(p).trim_end_matches("-stable").to_string()
+}
+
+fn trash() -> String {
+    crate::config::home().join(".local/share/Trash/files").display().to_string()
+}
+
+/// The desktop of a fresh install, each icon pointed at the closest
+/// program installed here.
+fn default_lines(era: Era) -> Vec<String> {
+    let files = FILE_MANAGERS.iter().find(|f| on_path(f)).copied();
+    let home = crate::config::home();
+    let docs = ["Documents", "documents"].iter().map(|d| home.join(d)).find(|p| p.is_dir()).unwrap_or(home.clone());
+    let mut out = Vec::new();
+    let line = |kind: &str, icon: &str, title: &str, classes: &str, cmd: Option<String>| match cmd {
+        Some(cmd) => format!("{kind} {icon} | {title} | {classes} | {cmd}"),
+        None => format!("# {kind} {icon} | {title} | WM_CLASS | command"),
+    };
+    let fm = |p: &str| files.map(|f| format!("{f} {p}"));
+    let term = first(TERMINALS);
+    let browser = first(BROWSERS);
+    let editor = first(GUI_EDITORS);
+    match era {
+        Era::Win98 | Era::Nt4 => {
+            out.push(line("object", "explorer-100", "My Computer", "", fm("/")));
+            if era == Era::Win98 {
+                out.push(line("object", "mydocs-100", "My Documents", "", fm(&docs.display().to_string())));
+            }
+            if let Some((cmd, classes)) = browser {
+                out.push(line("object", "iexplore-32528", "Internet Explorer", classes, Some(cmd.to_string())));
+            }
+            out.push(line("object", "shell32-18", "Network Neighborhood", "", fm("network:///")));
+            out.push(line("object", "shell32-32", "Recycle Bin", "", fm(&trash())));
+            if era == Era::Win98 {
+                if let Some((cmd, classes)) = browser {
+                    out.push(line("quick", "iexplore-32528", "Launch Internet Explorer Browser", classes, Some(cmd.to_string())));
+                }
+                out.push(line("quick", "explorer-103", "Show Desktop", "", Some("@desktop".into())));
+                if let Some((cmd, classes)) = term {
+                    out.push(line("quick", "pifmgr-1", "MS-DOS Prompt", classes, Some(cmd.to_string())));
+                }
+            }
+        }
+        Era::Win31 => {
+            out.push("group Main".into());
+            out.push(line("item", "winfile-1", "File Manager", "", files.map(str::to_string)));
+            out.push(line("item", "control-1", "Control Panel", "", None));
+            if let Some((cmd, classes)) = term {
+                out.push(line("item", "progman-7", "MS-DOS Prompt", classes, Some(cmd.to_string())));
+            }
+            out.push(line("item", "taskman-1", "Task List", "", Some("@tasks".into())));
+            out.push(line("item", "setup-1", "Windows Setup", "", None));
+            out.push("group Accessories".into());
+            if let Some((cmd, classes)) = editor {
+                out.push(line("item", "notepad-1", "Notepad", classes, Some(cmd.to_string())));
+            }
+            if let Some((cmd, classes)) = browser {
+                out.push(line("item", "terminal-1", "Terminal", classes, Some(cmd.to_string())));
+            }
+            for (icon, title, prog) in [
+                ("calc-1", "Calculator", "gnome-calculator"),
+                ("clock-1", "Clock", "gnome-clocks"),
+                ("pbrush-1", "Paintbrush", "pinta"),
+                ("charmap-1", "Character Map", "gucharmap"),
+            ] {
+                out.push(line("item", icon, title, "", on_path(prog).then(|| prog.to_string())));
+            }
+            out.push("group Games".into());
+            for (icon, title, prog) in [("sol-1", "Solitaire", "sol"), ("winmine-1", "Minesweeper", "gnome-mines")] {
+                out.push(line("item", icon, title, "", on_path(prog).then(|| prog.to_string())));
+            }
+            out.push("group StartUp".into());
+            out.push("group Applications".into());
+            out.push("# (Applications lists every program installed here)".into());
+        }
+    }
+    out
+}
+
+fn header(era: Era) -> &'static str {
+    match era {
+        Era::Win31 => "# starwm configuration for the Windows 3.11 scheme\n",
+        Era::Win98 => "# starwm configuration for the Windows 98 scheme\n",
+        Era::Nt4 => "# starwm configuration for the Windows NT 4.0 scheme\n",
+    }
+}
+
+fn default_text(era: Era) -> String {
+    let mut s = String::from(header(era));
+    s.push_str(
+        "#\n\
+         # background   = #RRGGBB    the desktop colour\n\
+         # wallpaper    = NAME|PATH|none  an imported wallpaper (see `starwm icons ID`), or a PNG\n\
+         #                          or JPEG\n\
+         # wallpaper_style = tile|center|stretch\n\
+         # command_key  = alt|super|none   modifier for moving (left button) and sizing (right\n\
+         #                          button) a window from anywhere\n\
+         # win_keys     = true|false Alt+F4 close, Alt+Tab next window, Ctrl+Esc and the Windows key\n\
+         # super_opens_start = true|false the Windows key alone opens the Start menu (default: on,\n\
+         #                          but off when nested in Wayland, whose desktop has the key)\n\
+         # app_font     = FAMILY SIZE menu and dialog font given to GTK and Chromium programs\n\
+         # hide_portal  = true|false hide the outer desktop's portal, so file dialogs open in here\n\
+         #\n",
+    );
+    match era {
+        Era::Win31 => s.push_str(
+            "# group NAME\n\
+             #     A Program Manager group; the items after it are in it. The group\n\
+             #     called Applications also lists the programs installed here.\n\
+             # item ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+             #     ICON names an imported icon (progman-N, see `starwm icons win311`),\n\
+             #     a program's themed icon, or a PNG. COMMAND is a command line, or\n\
+             #     @tasks (the Task List), @run, @shutdown.\n",
+        ),
+        _ => s.push_str(
+            "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+             #     An icon on the desktop, placed down the left edge in this order.\n\
+             # quick ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+             #     A button of the Quick Launch bar beside the Start button.\n\
+             #     ICON names an imported icon (shell32-N, see `starwm icons win98`),\n\
+             #     a program's themed icon, or a PNG. COMMAND is a command line, or\n\
+             #     @start, @desktop (show the desktop), @run, @shutdown.\n",
+        ),
+    }
+    s.push_str(
+        "# icon WM_CLASS = ICON\n\
+         #     The icon for a program that has no object.\n\
+         \n\
+         wallpaper = none\n\
+         command_key = super\n\
+         win_keys = true\n\n",
+    );
+    for l in default_lines(era) {
+        s.push_str(&l);
+        s.push('\n');
+    }
+    s
+}
+
+fn parse_object(rest: &str) -> Option<Object> {
+    let f: Vec<&str> = rest.splitn(4, '|').map(str::trim).collect();
+    if f.len() != 4 || f[0].is_empty() || f[3].is_empty() {
+        return None;
+    }
+    let mut classes: Vec<String> = f[2].split(',').map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
+    if classes.is_empty() && !f[3].starts_with('@') {
+        classes.push(prog(f[3]).to_lowercase());
+    }
+    let title = if f[1].is_empty() { f[0] } else { f[1] };
+    Some(Object { icon: f[0].to_string(), title: title.to_string(), classes, command: f[3].to_string() })
+}
+
+pub fn default_background(era: Era) -> u32 {
+    match era {
+        Era::Win31 => 0xFFC0_C0C0,
+        Era::Win98 | Era::Nt4 => 0xFF00_8080,
+    }
+}
+
+pub fn parse(era: Era, text: &str) -> Config {
+    let mut cfg = Config {
+        background: default_background(era),
+        command_key: CommandKey::Super,
+        win_keys: true,
+        super_start: std::env::var_os("WAYLAND_DISPLAY").is_none(),
+        app_font: None,
+        hide_portal: true,
+        wallpaper: None,
+        fit: Fit::Tile,
+        objects: Vec::new(),
+        quick: Vec::new(),
+        groups: Vec::new(),
+        icons: Vec::new(),
+    };
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let ok = if let Some(rest) = line.strip_prefix("object ") {
+            parse_object(rest).map(|o| cfg.objects.push(o)).is_some()
+        } else if let Some(rest) = line.strip_prefix("quick ") {
+            parse_object(rest).map(|o| cfg.quick.push(o)).is_some()
+        } else if let Some(rest) = line.strip_prefix("item ") {
+            match (parse_object(rest), cfg.groups.last_mut()) {
+                (Some(o), Some(g)) => {
+                    g.1.push(o);
+                    true
+                }
+                _ => false,
+            }
+        } else if let Some(rest) = line.strip_prefix("group ") {
+            cfg.groups.push((rest.trim().to_string(), Vec::new()));
+            true
+        } else if let Some(rest) = line.strip_prefix("icon ") {
+            rest.split_once('=').map(|(k, v)| cfg.icons.push((k.trim().to_lowercase(), v.trim().to_string()))).is_some()
+        } else if let Some((k, v)) = line.split_once('=') {
+            let v = v.trim();
+            match k.trim() {
+                "background" => parse_color(v).map(|c| cfg.background = c).is_some(),
+                "command_key" => CommandKey::parse(v).map(|k| cfg.command_key = k).is_some(),
+                "win_keys" => flag(v, &mut cfg.win_keys),
+                "super_opens_start" => flag(v, &mut cfg.super_start),
+                "wallpaper" => {
+                    cfg.wallpaper = (!v.is_empty() && v != "none" && v != "(None)").then(|| v.to_string());
+                    true
+                }
+                "wallpaper_style" => {
+                    let f = match v {
+                        "tile" => Some(Fit::Tile),
+                        "center" | "centre" => Some(Fit::Center),
+                        "stretch" => Some(Fit::Stretch),
+                        _ => None,
+                    };
+                    f.map(|f| cfg.fit = f).is_some()
+                }
+                "hide_portal" => flag(v, &mut cfg.hide_portal),
+                "app_font" => {
+                    cfg.app_font = (!v.is_empty()).then(|| v.to_string());
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if !ok {
+            eprintln!("starwm: config line {} ignored: {}", n + 1, raw);
+        }
+    }
+    cfg
+}
+
+/// Load the config, writing a commented default on first run.
+pub fn load(era: Era) -> Config {
+    let path = config_path(era);
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => {
+            let t = default_text(era);
+            if let Some(dir) = path.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            if fs::write(&path, &t).is_ok() {
+                eprintln!("starwm: wrote default config to {}", path.display());
+            }
+            t
+        }
+    };
+    parse(era, &text)
+}
+
+/// An imported icon, at `size` pixels if the original has that size.
+pub fn icon_path(data: &Path, name: &str, size: i32) -> Option<PathBuf> {
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        return p.is_file().then_some(p);
+    }
+    let name = name.trim_end_matches(".png");
+    let dir = data.join("icons");
+    [dir.join(format!("{name}-{size}.png")), dir.join(format!("{name}.png"))].into_iter().find(|p| p.is_file())
+}
+
+/// An imported wallpaper, or a PNG or JPEG.
+pub fn wallpaper_path(data: &Path, name: &str) -> Option<PathBuf> {
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        return p.is_file().then_some(p);
+    }
+    let stem = name.trim_end_matches(".png").to_lowercase().replace(' ', "-");
+    let p = data.join("backgrounds").join(format!("{stem}.png"));
+    p.is_file().then_some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_groups_objects_and_settings() {
+        let c = parse(
+            Era::Win31,
+            "background = #102030\nwallpaper = Black Thatch\nwallpaper_style = center\n\
+             group Main\nitem winfile-1 | File Manager | | thunar /\ngroup Games\n\
+             object shell32-32 | Recycle Bin | | thunar trash:///\n",
+        );
+        assert_eq!(c.background, 0xFF10_2030);
+        assert_eq!((c.wallpaper.as_deref(), c.fit), (Some("Black Thatch"), Fit::Center));
+        assert_eq!(c.groups.len(), 2);
+        assert_eq!(c.groups[0].1[0].classes, vec!["thunar"]);
+        assert_eq!(c.objects[0].title, "Recycle Bin");
+    }
+
+    #[test]
+    fn items_need_a_group() {
+        assert!(parse(Era::Win31, "item a | b | | c\n").groups.is_empty());
+    }
+
+    #[test]
+    fn defaults_parse() {
+        for era in [Era::Win31, Era::Win98, Era::Nt4] {
+            let c = parse(era, &default_text(era));
+            assert_eq!(c.background, default_background(era));
+            assert_eq!(c.groups.is_empty(), era != Era::Win31);
+        }
+    }
+}
