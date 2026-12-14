@@ -173,10 +173,24 @@ impl Image {
         if self.s != font.scale {
             return self.text_enlarged(font, x, y, s, c);
         }
+        if let Some(q) = &font.quartz {
+            if self.s == 1 {
+                return self.text_quartz(font, q, x, y, s, c);
+            }
+        }
         let (x, y) = (x * self.s, y * self.s);
         let mut pen = x;
         for ch in s.chars() {
             let g = font.glyph(ch);
+            self.draw_glyph(g, pen, y, c);
+            pen += g.advance;
+        }
+        (pen - x + self.s - 1) / self.s
+    }
+
+    /// One glyph, its origin at device pixel (`pen`, `y`).
+    fn draw_glyph(&mut self, g: &crate::bdf::Glyph, pen: i32, y: i32, c: u32) {
+        {
             if let Some(colour) = &g.colour {
                 for (i, &p) in colour.iter().enumerate() {
                     let (xx, yy) = (pen + g.xoff + i as i32 % g.w, y - g.yoff - g.h + i as i32 / g.w);
@@ -209,9 +223,63 @@ impl Image {
                     }
                 }
             }
-            pen += g.advance;
         }
-        (pen - x + self.s - 1) / self.s
+    }
+
+    /// Text as Quartz draws it: each stretch the font has as one run, at
+    /// its fractional places; what it lacks from the system's fonts.
+    fn text_quartz(&mut self, font: &Font, q: &crate::quartz::Quartz, x: i32, y: i32, s: &str, c: u32) -> i32 {
+        let mut pen = x as f32;
+        let chars: Vec<char> = s.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let has = q.has(chars[i]);
+            let mut j = i;
+            while j < chars.len() && q.has(chars[j]) == has {
+                j += 1;
+            }
+            if has {
+                let part: String = chars[i..j].iter().collect();
+                self.cover_run(q.run(&part), pen.round() as i32, y, c);
+                pen += q.width(&part);
+            } else {
+                for &ch in &chars[i..j] {
+                    let g = font.glyph(ch);
+                    self.draw_glyph(g, pen.round() as i32, y, c);
+                    pen += g.advance as f32;
+                }
+            }
+            i = j;
+        }
+        (pen - x as f32).ceil() as i32
+    }
+
+    /// A run's coverage in colour `c`, its pen at (`x`, `y`).
+    fn cover_run(&mut self, r: &crate::quartz::Run, x: i32, y: i32, c: u32) {
+        let n = if r.lcd { 3 } else { 1 };
+        for ry in 0..r.h {
+            let yy = y + r.y + ry;
+            if yy < 0 || yy >= self.h {
+                continue;
+            }
+            for rx in 0..r.w {
+                let xx = x + r.x + rx;
+                if xx < 0 || xx >= self.w {
+                    continue;
+                }
+                let k = ((ry * r.w + rx) * n) as usize;
+                let a = if r.lcd { [r.cover[k], r.cover[k + 1], r.cover[k + 2]] } else { [r.cover[k]; 3] };
+                if a == [0, 0, 0] {
+                    continue;
+                }
+                let under = &mut self.px[(yy * self.w + xx) as usize];
+                let mix = |s: u32, a: u8| {
+                    let a = u32::from(a);
+                    (((c >> s) & 255) * a + ((*under >> s) & 255) * (255 - a)) / 255
+                };
+                *under = 0xFF00_0000 | mix(16, a[0]) << 16 | mix(8, a[1]) << 8 | mix(0, a[2]);
+            }
+        }
     }
 
     /// Text in a font coarser than the image (a screen font on a 2x

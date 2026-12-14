@@ -43,6 +43,8 @@ pub struct Font {
     /// screen fonts, the display's scale for an outline.
     pub scale: i32,
     outline: Option<Outline>,
+    /// Drawn as Quartz draws it, string by string.
+    pub quartz: Option<crate::quartz::Quartz>,
 }
 
 /// PostScript glyph names of the printable ASCII characters, from space.
@@ -152,7 +154,18 @@ impl Font {
             descent: (-face.descender() as f32 * units).round() as i32,
             scale: scale.max(1),
             outline: Some(Outline { face, em: em * scale.max(1) as f32, drawn: Default::default() }),
+            quartz: None,
         })
+    }
+
+    /// The outline font in `file` drawn as Mac OS X draws it: unhinted,
+    /// at fractional places, a little emboldened; its red, green and blue
+    /// covered apart when `lcd`.
+    pub fn quartz(file: &std::path::Path, em: f32, lcd: bool) -> Option<Font> {
+        let mut f = Font::outline(file, em)?;
+        let face = f.outline.as_ref()?.face;
+        f.quartz = Some(crate::quartz::Quartz::new(face, em, lcd));
+        Some(f)
     }
 
     pub fn parse(src: &str) -> Font {
@@ -212,7 +225,7 @@ impl Font {
             ascent = glyphs.values().map(|g| g.yoff + g.h).max().unwrap_or(10);
             descent = glyphs.values().map(|g| -g.yoff).max().unwrap_or(3).max(0);
         }
-        Font { glyphs, ascent, descent, scale: 1, outline: None }
+        Font { glyphs, ascent, descent, scale: 1, outline: None, quartz: None }
     }
 
     /// Height of a line of text.
@@ -245,6 +258,9 @@ impl Font {
 
     /// The width of `s` in logical pixels.
     pub fn width(&self, s: &str) -> i32 {
+        if let Some(q) = &self.quartz {
+            return q.width(s).ceil() as i32;
+        }
         let device: i32 = s.chars().map(|c| self.glyph(c).advance).sum();
         (device + self.scale - 1) / self.scale
     }
@@ -253,6 +269,17 @@ impl Font {
     pub fn fit(&self, s: &str, max: i32) -> String {
         if self.width(s) <= max {
             return s.to_string();
+        }
+        if self.quartz.is_some() {
+            let mut out = String::new();
+            for c in s.chars() {
+                out.push(c);
+                if self.width(&out) + self.width("...") > max {
+                    out.pop();
+                    break;
+                }
+            }
+            return out + "...";
         }
         // In device pixels.
         let max = max * self.scale;
