@@ -1,7 +1,8 @@
 //! The Leopard scheme's line-based configuration file.
 
 pub use crate::config::{in_default_terminal, CommandKey};
-use crate::config::{first, flag, on_path, parse_color, BROWSERS, FILE_MANAGERS, TERMINALS};
+use crate::config::{first, flag, on_path, parse_color, BROWSERS, FILE_MANAGERS};
+use crate::apps;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -67,46 +68,84 @@ fn prog(cmd: &str) -> String {
     p.rsplit('/').next().unwrap_or(p).trim_end_matches("-stable").to_string()
 }
 
-/// A text editor and a calculator, if there are any.
-const EDITORS: &[(&str, &str)] = &[
-    ("gnome-text-editor", "gnome-text-editor"),
-    ("gedit", "gedit"),
-    ("mousepad", "mousepad"),
-    ("kate", "kate"),
-    ("kwrite", "kwrite"),
-    ("xed", "xed"),
-    ("pluma", "pluma"),
+/// Leopard's own Dock, in its order, by the kinds of file or link each of
+/// its programs opened: the program this system opens them with takes the
+/// icon. Those with no such kind here (Dashboard, Photo Booth, Time
+/// Machine, Spaces), or none set, are left out.
+const LEOPARD_DOCK: &[(&str, &str, &[&str])] = &[
+    ("mail", "Mail", &["x-scheme-handler/mailto"]),
+    ("safari", "Safari", &["x-scheme-handler/https", "x-scheme-handler/http", "text/html"]),
+    ("ichat", "iChat", &["x-scheme-handler/xmpp", "x-scheme-handler/im", "x-scheme-handler/sgnl", "x-scheme-handler/sms", "x-scheme-handler/whatsapp", "x-scheme-handler/discord"]),
+    ("address book", "Address Book", &["text/vcard", "text/x-vcard"]),
+    ("ical", "iCal", &["text/calendar"]),
+    ("preview", "Preview", &["application/pdf", "image/png", "image/jpeg"]),
+    ("itunes", "iTunes", &["audio/mpeg", "audio/flac", "audio/x-vorbis+ogg"]),
 ];
-const CALCULATORS: &[(&str, &str)] =
-    &[("gnome-calculator", "gnome-calculator"), ("galculator", "galculator"), ("kcalc", "kcalc"), ("qalculate-gtk", "qalculate-gtk")];
 
-/// A fresh Leopard desktop: the hard disk on the desktop, and a Dock of
-/// the programs Apple kept there, each pointed at the closest Linux
-/// program installed here.
-fn default_lines() -> Vec<String> {
-    let files = FILE_MANAGERS.iter().find(|f| on_path(f)).copied();
-    let mut out = Vec::new();
-    let mut push = |kind: &str, icon: &str, title: &str, classes: &str, cmd: Option<String>| match cmd {
-        Some(cmd) => out.push(format!("{kind} {icon} | {title} | {classes} | {cmd}")),
-        None => out.push(format!("# {kind} {icon} | {title} | WM_CLASS | command")),
+fn object_for(icon: &str, title: &str, a: &apps::App) -> Object {
+    let mut command = apps::command_line(&a.exec);
+    if a.terminal {
+        if let Some(c) = in_default_terminal(&command) {
+            command = c;
+        }
+    }
+    let command = command.strip_suffix(" --").map(String::from).unwrap_or(command);
+    let mut classes = vec![if a.wm_class.is_empty() { apps::program(&a.exec) } else { a.wm_class.clone() }.to_lowercase()];
+    // `zen-bin` names its windows `zen`.
+    let bare = classes[0].trim_end_matches("-bin").trim_end_matches("-stable").to_string();
+    if bare != classes[0] {
+        classes.push(bare);
+    }
+    Object { icon: icon.into(), title: title.into(), classes, command }
+}
+
+/// Leopard's Dock as it came, each icon on this system's default program
+/// for its work: Finder, Mail, Safari, iChat, Address Book, iCal, Preview,
+/// iTunes and System Preferences, then the Applications, Documents and
+/// Downloads stacks.
+pub fn leopard_dock() -> Vec<Object> {
+    let files = FILE_MANAGERS.iter().find(|f| on_path(f)).copied().unwrap_or("");
+    let place = |icon: &str, title: &str, classes: &str, command: &str| Object {
+        icon: icon.into(),
+        title: title.into(),
+        classes: classes.split(',').filter(|c| !c.is_empty()).map(String::from).collect(),
+        command: command.into(),
     };
-    push("object", "internal", "Macintosh HD", "", Some("@computer".into()));
-    push("dock", "finder", "Finder", files.unwrap_or(""), Some("@finder".into()));
-    if let Some((cmd, classes)) = first(BROWSERS) {
-        push("dock", "safari", "Safari", classes, Some(cmd.to_string()));
+    let mut out = vec![place("finder", "Finder", files, "@finder")];
+    let browser = LEOPARD_DOCK[1].2.iter().find_map(|m| apps::default_for(m));
+    for &(icon, title, kinds) in LEOPARD_DOCK {
+        let found = if icon == "safari" { browser.clone() } else { kinds.iter().find_map(|m| apps::default_for(m)) };
+        let Some(a) = found else {
+            if icon == "safari" {
+                if let Some((cmd, classes)) = first(BROWSERS) {
+                    out.push(place(icon, title, classes, cmd));
+                }
+            }
+            continue;
+        };
+        // A browser that takes mail or calls is not a mail or chat program.
+        let is_browser = a.extra.contains("webbrowser") || browser.as_ref().is_some_and(|b| b.id == a.id);
+        if icon != "safari" && is_browser {
+            continue;
+        }
+        let o = object_for(icon, title, &a);
+        if out.iter().any(|d| d.command == o.command) {
+            continue;
+        }
+        out.push(o);
     }
-    if let Some((cmd, classes)) = first(TERMINALS) {
-        push("dock", "terminal", "Terminal", classes, Some(cmd.to_string()));
-    }
-    if let Some((cmd, classes)) = first(EDITORS) {
-        push("dock", "textedit", "TextEdit", classes, Some(cmd.to_string()));
-    }
-    if let Some((cmd, classes)) = first(CALCULATORS) {
-        push("dock", "calculator", "Calculator", classes, Some(cmd.to_string()));
-    }
-    push("dock", "system preferences", "System Preferences", "", Some("@preferences".into()));
-    push("dock", "applicationsfoldericon", "Applications", "", Some("@applications".into()));
-    push("dock", "downloadsfolder", "Downloads", "", Some("@downloads".into()));
+    out.push(place("system preferences", "System Preferences", "", "@preferences"));
+    out.push(place("applicationsfoldericon", "Applications", "", "@applications"));
+    out.push(place("documentsfoldericon", "Documents", "", "@documents"));
+    out.push(place("downloadsfolder", "Downloads", "", "@downloads"));
+    out
+}
+
+/// A fresh Leopard desktop: the hard disk on the desktop, and Leopard's
+/// Dock.
+fn default_lines() -> Vec<String> {
+    let mut out = vec![object_line("object", &Object { icon: "internal".into(), title: "Macintosh HD".into(), classes: Vec::new(), command: "@computer".into() })];
+    out.extend(leopard_dock().iter().map(|o| object_line("dock", o)));
     out
 }
 

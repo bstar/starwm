@@ -367,6 +367,8 @@ enum Action {
     Scheme(&'static str),
     /// Change one setting in the config, and show it.
     Set(&'static str, String),
+    /// Put back Leopard's own Dock.
+    ResetDock,
 }
 
 #[derive(Clone)]
@@ -2683,7 +2685,8 @@ impl Wm {
         }
         let mag = MenuItem { enabled: glass, ..submenu("Magnification", mag) };
         let hide = choice("Hide Automatically", self.cfg.dock_autohide, Action::ToggleDockHiding);
-        submenu("Dock", vec![submenu("Icon Size", sizes), mag, hide])
+        let reset = item("Restore Leopard\u{2019}s Dock", "", Action::ResetDock);
+        submenu("Dock", vec![submenu("Icon Size", sizes), mag, hide, separator(), reset])
     }
 
     fn appearance_menu(&self) -> MenuItem {
@@ -4336,6 +4339,10 @@ impl Wm {
             Action::OpenPath(p) | Action::OpenFile(p) => open_path(&p),
             Action::Launch(k) => self.launch_app(k)?,
             Action::Set(key, value) => self.change_setting(key, &value)?,
+            Action::ResetDock => {
+                self.cfg.dock = config::leopard_dock();
+                self.dock_changed()?;
+            }
             Action::Scheme(id) => {
                 if crate::scheme::switch(id) {
                     self.restart = true;

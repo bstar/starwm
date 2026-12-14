@@ -60,6 +60,35 @@ pub fn parse_desktop(text: &str) -> Option<App> {
     (!app.name.is_empty() && !app.exec.is_empty()).then_some(app)
 }
 
+/// A desktop entry by its file name (`firefox.desktop`), even one kept out
+/// of menus, as the program a kind of file opens with often is. With no
+/// `StartupWMClass` of its own, it takes that of another entry for the
+/// same program, so its windows can be told by it.
+pub fn desktop_entry(file: &str) -> Option<App> {
+    let file = file.trim();
+    if !file.ends_with(".desktop") || file.contains('/') {
+        return None;
+    }
+    let text = data_dirs().into_iter().find_map(|d| std::fs::read_to_string(d.join("applications").join(file)).ok())?;
+    let shown: String = text.lines().filter(|l| !l.starts_with("NoDisplay=") && !l.starts_with("Hidden=")).map(|l| format!("{l}\n")).collect();
+    let mut app = parse_desktop(&shown)?;
+    app.id = file.trim_end_matches(".desktop").to_lowercase();
+    if app.wm_class.is_empty() {
+        let prog = program(&app.exec);
+        if let Some(other) = load_apps().into_iter().find(|a| !a.wm_class.is_empty() && program(&a.exec) == prog) {
+            app.wm_class = other.wm_class;
+        }
+    }
+    Some(app)
+}
+
+/// The program this system opens a kind of file or link with, as
+/// `xdg-mime query default` has it.
+pub fn default_for(mime: &str) -> Option<App> {
+    let out = std::process::Command::new("xdg-mime").args(["query", "default", mime]).stderr(std::process::Stdio::null()).output().ok()?;
+    desktop_entry(String::from_utf8(out.stdout).ok()?.lines().next()?)
+}
+
 pub fn load_apps() -> Vec<App> {
     let mut seen = HashSet::new();
     let mut apps = Vec::new();

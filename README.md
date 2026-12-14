@@ -200,7 +200,12 @@ running program, an item from a stack, or a program, `.desktop` file or
 folder from a file manager onto it to keep it there (folders become
 stacks, `@folder PATH`). Keep in Dock and Remove from Dock are on the
 right-press menu too, and the config's `dock` lines are rewritten to
-match. A right press on the desktop has
+match. A fresh config, and Dock > Restore Leopard's Dock on
+the desktop menu, give the Dock Leopard came with, each icon opening this
+system's default program for its work (`xdg-mime`): Safari the browser,
+Mail what opens `mailto:` links, iChat a messenger's links, Address Book
+and iCal contact and calendar files, Preview PDFs, iTunes music. One with
+no default here, or a browser for its default, is left out. A right press on the desktop has
 the settings: the desktop picture, the Dock's size, magnification and
 hiding, the translucent menu bar, shadows, text size and the command key;
 they are saved to the config, and the ones that cannot change while
