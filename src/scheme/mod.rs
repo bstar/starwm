@@ -11,6 +11,7 @@
 //! GNOME) is one more module here and one more line in [`SCHEMES`].
 
 pub mod classic;
+pub mod gnome;
 pub mod leopard;
 pub mod nextstep;
 pub mod rootless;
