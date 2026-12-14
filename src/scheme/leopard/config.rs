@@ -50,6 +50,8 @@ pub struct Config {
     /// Frames a second, or None to follow the monitor.
     pub refresh_rate: Option<f32>,
     /// An imported desktop picture's name, or a path to a JPEG or PNG.
+    /// How the picture meets the screen, as the Desktop pane offered.
+    pub fit: crate::wallpaper::Fit,
     pub wallpaper: Option<String>,
     pub objects: Vec<Object>,
     pub dock: Vec<Object>,
@@ -219,6 +221,7 @@ fn default_text() -> String {
          #\n\
          # background   = #RRGGBB    desktop colour, behind a picture that does not fill the screen\n\
          # wallpaper    = NAME|PATH|none  an imported desktop picture (see `starwm icons leopard`)\n\
+         # wallpaper_style = fill|fit|stretch|center|tile   Fill Screen, Fit to Screen, Stretch, ...\n\
          #                          or a JPEG or PNG, filling the screen\n\
          # compositing  = true|false window shadows and the see-through menu bar\n\
          # translucent_menu_bar = true|false\n\
@@ -294,6 +297,7 @@ pub fn parse(text: &str) -> Config {
         hide_portal: true,
         refresh_rate: None,
         wallpaper: Some("aurora".to_string()),
+        fit: crate::wallpaper::Fit::Fill,
         objects: Vec::new(),
         dock: Vec::new(),
         icons: Vec::new(),
@@ -333,6 +337,7 @@ pub fn parse(text: &str) -> Config {
                 "dock_autohide" => flag(v, &mut cfg.dock_autohide),
                 "font_size" => v.parse::<f32>().ok().filter(|s| (8.0..=40.0).contains(s)).map(|s| cfg.font_size = s).is_some(),
                 "font_smoothing" => match v { "gray" | "grey" | "standard" => { cfg.lcd_smoothing = false; true } "lcd" | "subpixel" | "medium" => { cfg.lcd_smoothing = true; true } _ => false },
+                "wallpaper_style" => crate::wallpaper::Fit::parse(v).map(|f| cfg.fit = f).is_some(),
                 "wallpaper" => {
                     cfg.wallpaper = (!v.is_empty() && v != "none").then(|| v.to_string());
                     true

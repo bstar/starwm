@@ -1961,15 +1961,8 @@ impl Wm {
             .wallpaper
             .as_deref()
             .and_then(|name| config::wallpaper_path(&self.assets.dir, name))
-            .and_then(|p| {
-                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
-                    apps::load_png(&p)
-                } else {
-                    paint::load_jpeg(&p)
-                }
-            })
-            .filter(|img| img.w > 0 && img.h > 0)
-            .map(|img| if (img.w, img.h) == (sw, sh) { img } else { paint::cover(&img, sw, sh) });
+            .and_then(|p| crate::wallpaper::load(&p))
+            .map(|img| crate::wallpaper::compose(&img, self.cfg.fit, sw, sh, self.cfg.background));
         if self.wall_pix != NONE {
             self.conn.free_pixmap(self.wall_pix)?;
             self.wall_pix = NONE;
@@ -2667,6 +2660,12 @@ impl Wm {
         }
         out.push(separator());
         out.push(choice("No Picture", current.is_none(), Action::Set("wallpaper", "none".into())));
+        out.push(separator());
+        use crate::wallpaper::Fit;
+        let fits = [("Fill Screen", Fit::Fill), ("Fit to Screen", Fit::Fit), ("Stretch to Fill Screen", Fit::Stretch), ("Center", Fit::Center), ("Tile", Fit::Tile)];
+        for (label, f) in fits {
+            out.push(choice(label, self.cfg.fit == f, Action::Set("wallpaper_style", f.key().to_string())));
+        }
         submenu("Change Desktop Background", out)
     }
 
@@ -2745,6 +2744,10 @@ impl Wm {
             "magnification" => {
                 self.cfg.magnification = on;
                 self.resize_dock()?;
+            }
+            "wallpaper_style" => {
+                self.cfg.fit = crate::wallpaper::Fit::parse(value).unwrap_or(self.cfg.fit);
+                self.set_wallpaper()?;
             }
             "wallpaper" => {
                 self.cfg.wallpaper = (value != "none").then(|| value.to_string());
