@@ -40,7 +40,89 @@ pub(super) struct Luna {
     user: Font,
     /// The account's picture.
     tile: Option<Image>,
+    /// The colours its INI names.
+    c: Colors,
 }
+
+/// The colours of one colour of Luna, as its INI names them.
+#[derive(Clone, Copy)]
+struct Colors {
+    cap_text: u32,
+    cap_text_i: u32,
+    cap_shadow: u32,
+    task_text: u32,
+    task_on: u32,
+    clock: u32,
+    start_text: u32,
+    start_shadow: u32,
+    user_text: u32,
+    user_shadow: u32,
+    prog: u32,
+    place: u32,
+    logoff: u32,
+    hot: u32,
+    hot_text: u32,
+    face: u32,
+    light: u32,
+    shadow: u32,
+    dark: u32,
+    gray: u32,
+}
+
+/// The colours of a Luna INI: each "R G B" value by section and key,
+/// both in lower case, the first of each.
+fn ini_colors(ini: &str) -> HashMap<(String, String), u32> {
+    let mut m = HashMap::new();
+    let mut sec = String::new();
+    for line in ini.lines() {
+        let line = line.split(';').next().unwrap_or("").trim();
+        if let Some(s) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            sec = s.trim().to_lowercase();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let n: Vec<u32> = v.split_whitespace().map_while(|x| x.parse().ok()).collect();
+        if n.len() == 3 && n.iter().all(|&c| c < 256) {
+            m.entry((sec.clone(), k.trim().to_lowercase())).or_insert(0xFF00_0000 | n[0] << 16 | n[1] << 8 | n[2]);
+        }
+    }
+    m
+}
+
+impl Colors {
+    fn of(ini: &str) -> Colors {
+        let m = ini_colors(ini);
+        let get = |s: &str, k: &str, d: u32| m.get(&(s.to_string(), k.to_string())).copied().unwrap_or(d);
+        let sys = |k: &str, d: u32| get("sysmetrics", k, d);
+        let task_text = get("taskband::toolbar", "textcolor", 0xFFFF_FFFF);
+        Colors {
+            cap_text: sys("captiontext", 0xFFFF_FFFF),
+            cap_text_i: sys("inactivecaptiontext", 0xFFD8_E4F8),
+            cap_shadow: get("window", "textshadowcolor", 0xFF0A_1883),
+            task_text,
+            task_on: get("taskband::toolbar(checked)", "textcolor", task_text),
+            clock: get("traynotify::clock", "textcolor", 0xFFFF_FFFF),
+            start_text: get("start::button", "textcolor", 0xFFFF_FFFF),
+            start_shadow: get("start::button", "textshadowcolor", 0xFF45_4C10),
+            user_text: get("startpanel.userpane", "textcolor", 0xFFFF_FFFF),
+            user_shadow: get("startpanel.userpane", "textshadowcolor", 0xFF09_428B),
+            prog: get("startpanel.proglist", "textcolor", 0xFF37_3738),
+            place: get("startpanel.placeslist", "textcolor", 0xFF0A_246A),
+            logoff: get("startpanel.logoff", "textcolor", 0xFFFF_FFFF),
+            hot: sys("highlight", 0xFF31_6AC5),
+            hot_text: sys("highlighttext", 0xFFFF_FFFF),
+            face: sys("btnface", 0xFFEC_E9D8),
+            light: sys("light3d", 0xFFF1_EFE2),
+            shadow: sys("btnshadow", 0xFFAC_A899),
+            dark: sys("dkshadow3d", 0xFF71_6F64),
+            gray: sys("graytext", 0xFFAC_A899),
+        }
+    }
+}
+
+/// The colours of Luna there are, with the names Display Properties gave
+/// them.
+pub(super) const COLORS: [(&str, &str); 3] = [("blue", "Default (&blue)"), ("homestead", "&Olive Green"), ("metallic", "&Silver")];
 
 /// The parts drawn, by the base name the importer gave each bitmap.
 const PARTS: &[&str] = &[
@@ -110,7 +192,16 @@ impl Luna {
         };
         let tiles = dir.join("usertiles");
         let tile = ["chess", "duck", "airplane"].iter().find_map(|n| apps::load_png(&tiles.join(format!("{n}.png"))));
-        Some(Luna { img, caption: face("trebucbd.ttf", 10.0)?, start: face("framdit.ttf", 14.0)?, user: face("framd.ttf", 14.0)?, tile })
+        let ini = std::fs::read_to_string(dir.join("theme").join(format!("{color}.ini"))).unwrap_or_default();
+        let c = Colors::of(&ini);
+        Some(Luna { img, caption: face("trebucbd.ttf", 10.0)?, start: face("framdit.ttf", 14.0)?, user: face("framd.ttf", 14.0)?, tile, c })
+    }
+
+    /// The system colours this colour of Luna sets, over the era's.
+    pub(super) fn apply(&self, p: &mut Pal) {
+        let c = &self.c;
+        (p.face, p.light, p.shadow, p.dark, p.gray_text) = (c.face, c.light, c.shadow, c.dark, c.gray);
+        (p.hl, p.hl_text, p.cap_text_a, p.cap_text_i) = (c.hot, c.hot_text, c.cap_text, c.cap_text_i);
     }
 }
 
@@ -228,7 +319,7 @@ impl Wm {
             let fg = if active { self.pal.cap_text_a } else { self.pal.cap_text_i };
             let y = oy + paint::baseline(font, 2, TOP - 2);
             // [Window] TextShadowOffset 1,1 in 10 24 131: the active caption's.
-            let shadow = active.then_some((1, 0xFF0A_1883));
+            let shadow = active.then_some((1, l.c.cap_shadow));
             shadowed(img, font, ox + x, y, &t, fg, shadow);
         }
 
@@ -279,7 +370,7 @@ impl Wm {
         let tray = &l.img["taskbartray"];
         nine(&mut img, tray, (0, 0, tray.w, tray.h), (34, 10, 12, 12), (tx, 0, tw, TASK_H), 255);
         let cw = self.font.width(&clock);
-        img.text(&self.font, tx + 19 + (tw - 19 - 12 - cw) / 2, paint::baseline(&self.font, 1, TASK_H), &clock, 0xFFFF_FFFF);
+        img.text(&self.font, tx + 19 + (tw - 19 - 12 - cw) / 2, paint::baseline(&self.font, 1, TASK_H), &clock, l.c.clock);
 
         // A button for each window: normal, hot, pressed, disabled,
         // checked (the window in front) and hot and checked.
@@ -302,7 +393,8 @@ impl Wm {
             let room = bw - 8 - 16 - 4 - 6;
             if room > 6 {
                 let title = paint::ellipsis(&self.font, &c.title, room);
-                img.text(&self.font, bx + 8 + 16 + 4 + o, paint::baseline(&self.font, TASK_Y, TASK_BTN_H) + o, &title, 0xFFFF_FFFF);
+                let fg = if front || pressed == h { l.c.task_on } else { l.c.task_text };
+                img.text(&self.font, bx + 8 + 16 + 4 + o, paint::baseline(&self.font, TASK_Y, TASK_BTN_H) + o, &title, fg);
             }
         }
 
@@ -326,9 +418,9 @@ impl Wm {
         let Some(l) = &self.luna else { return Ok(()) };
         let y = paint::baseline(&l.start, 0, TASK_H - 2);
         for d in 1..=2 {
-            img.text(&l.start, x + d, y + d, "start", 0xFF45_4C10);
+            img.text(&l.start, x + d, y + d, "start", l.c.start_shadow);
         }
-        img.text(&l.start, x, y, "start", 0xFFFF_FFFF);
+        img.text(&l.start, x, y, "start", l.c.start_text);
         self.put(win, &img, 0, 0)
     }
 }
@@ -358,10 +450,6 @@ const ROW_PROG: i32 = 36;
 const ROW_PLACE_B: i32 = 30;
 const ROW_PLACE: i32 = 26;
 const ROW_SEP: i32 = 9;
-/// ProgList's text, and PlacesList's.
-const PROG_TEXT: u32 = 0xFF37_3738;
-const PLACE_TEXT: u32 = 0xFF0A_246A;
-const HOT: u32 = 0xFF31_6AC5;
 
 /// Whether a menu's items are the Start panel's.
 pub(super) fn is_panel(items: &[MenuItem]) -> bool {
@@ -426,9 +514,9 @@ impl Wm {
         }
         let y = paint::baseline(&l.user, 0, USER_H);
         for d in 1..=2 {
-            img.text(&l.user, 68 + d, y + d, &user, 0xFF09_428B);
+            img.text(&l.user, 68 + d, y + d, &user, l.c.user_shadow);
         }
-        img.text(&l.user, 68, y, &user, 0xFFFF_FFFF);
+        img.text(&l.user, 68, y, &user, l.c.user_text);
 
         // The two lists, and the bar along the bottom.
         let mfu = part("startpanelmfubackground");
@@ -440,6 +528,7 @@ impl Wm {
         let off = part("startpanellogoffbackground");
         nine(&mut img, off, whole(off), (49, 47, 0, 38), (0, USER_H + mid, w, LOGOFF_H), 255);
 
+        let Some(cc) = self.luna.as_ref().map(|l| l.c) else { return img };
         for (k, it) in items.iter().enumerate() {
             let (x, y, rw, rh) = rects[k];
             let Some(l) = &self.luna else { break };
@@ -455,14 +544,14 @@ impl Wm {
                     let b = &l.img[if on { "startpanellogoffbuttonshot" } else { "startpanellogoffbuttons" }];
                     let n = if it.action == Some(Action::LogOff) { 1 } else { 2 };
                     crate::scheme::win7::paint::draw(&mut img, b, (24 * n, 0, 24, 24), (x, y + 1, 24, 24), 255);
-                    img.text(&self.font, x + 29, paint::baseline(&self.font, y, rh), &label, 0xFFFF_FFFF);
+                    img.text(&self.font, x + 29, paint::baseline(&self.font, y, rh), &label, cc.logoff);
                 }
                 MORE => {
                     if on {
-                        img.fill(x, y, rw, rh, HOT);
+                        img.fill(x, y, rw, rh, cc.hot);
                     }
                     let a = &l.img[if on { "startpanelmoreprogarrowhot" } else { "startpanelmoreprogarrow" }];
-                    let fg = if on { 0xFFFF_FFFF } else { PROG_TEXT };
+                    let fg = if on { cc.hot_text } else { cc.prog };
                     let tx = x + 8;
                     let tw = img.text(&self.bold, tx, paint::baseline(&self.bold, y, rh), &label, fg);
                     img.blit(a, tx + tw + 8, y + (rh - a.h) / 2);
@@ -470,15 +559,15 @@ impl Wm {
                 _ => {
                     let left = it.key == PIN || it.key == MFU;
                     if on {
-                        img.fill(x, y, rw, rh, HOT);
+                        img.fill(x, y, rw, rh, cc.hot);
                     }
                     let size = if left { 32 } else { 24 };
                     let icon = self.item_icon(&it.icon, size);
                     img.blit(&icon, x + 3 + (size - icon.w) / 2, y + (rh - icon.h) / 2);
                     let fg = match (on, left) {
-                        (true, _) => 0xFFFF_FFFF,
-                        (false, true) => PROG_TEXT,
-                        (false, false) => PLACE_TEXT,
+                        (true, _) => cc.hot_text,
+                        (false, true) => cc.prog,
+                        (false, false) => cc.place,
                     };
                     let font = if it.bold { &self.bold } else { &self.font };
                     let tx = x + 3 + size + 6;
@@ -554,5 +643,23 @@ impl Wm {
         use x11rb::protocol::shape::{self, ConnectionExt as _};
         self.conn.shape_mask(shape::SO::SET, shape::SK::BOUNDING, win, 0, 0, NONE)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_an_ini_colour_by_section_and_key() {
+        let ini = "[SysMetrics]\nHighlight = 178 180 191\nCaptionText = 14 16 16 \n[Other]\nCaptionText = 128 128 128\n\
+                   [StartPanel.Logoff]\nTextColor   = 0 0 0\nFillColorHint = 177 183 187; Background color (grey)\nTextShadowOffset = 1,1\n";
+        let c = Colors::of(ini);
+        assert_eq!(c.hot, 0xFFB2_B4BF);
+        assert_eq!(c.cap_text, 0xFF0E_1010);
+        assert_eq!(c.logoff, 0xFF00_0000);
+        // Unnamed: the default blue's.
+        assert_eq!(c.place, 0xFF0A_246A);
+        assert_eq!(ini_colors(ini).get(&("startpanel.logoff".into(), "fillcolorhint".into())), Some(&0xFFB1_B7BB));
     }
 }

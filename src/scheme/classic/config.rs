@@ -36,6 +36,8 @@ pub struct Config {
     /// An imported wallpaper's name, or a path to a PNG or JPEG.
     pub wallpaper: Option<String>,
     pub fit: Fit,
+    /// Windows XP: the colour of Luna, by its INI's name.
+    pub color: String,
     pub objects: Vec<Object>,
     /// Windows 98's Quick Launch bar.
     pub quick: Vec<Object>,
@@ -219,6 +221,17 @@ fn default_text(era: Era) -> String {
              #     @desktop (show the desktop), @run, @shutdown, @help.\n",
         ),
         _ => s.push_str(
+            if era == Era::Xp {
+                "# color        = blue|homestead|metallic  Luna's colour: Default (blue), Olive Green,\n\
+                 #                          Silver\n"
+            } else {
+                ""
+            },
+        ),
+    }
+    match era {
+        Era::Win31 | Era::Hoary => {}
+        _ => s.push_str(
             "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
              #     An icon on the desktop, placed down the left edge in this order.\n\
              # quick ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
@@ -279,6 +292,7 @@ pub fn parse(era: Era, text: &str) -> Config {
         hide_portal: true,
         wallpaper: None,
         fit: Fit::Tile,
+        color: "blue".to_string(),
         objects: Vec::new(),
         quick: Vec::new(),
         groups: Vec::new(),
@@ -318,6 +332,13 @@ pub fn parse(era: Era, text: &str) -> Config {
                     true
                 }
                 "wallpaper_style" => Fit::parse(v).map(|f| cfg.fit = f).is_some(),
+                "color" if era == Era::Xp => {
+                    let ok = ["blue", "homestead", "metallic"].contains(&v);
+                    if ok {
+                        cfg.color = v.to_string();
+                    }
+                    ok
+                }
                 "hide_portal" => flag(v, &mut cfg.hide_portal),
                 "app_font" => {
                     cfg.app_font = (!v.is_empty()).then(|| v.to_string());

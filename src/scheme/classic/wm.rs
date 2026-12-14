@@ -1087,7 +1087,10 @@ impl Wm {
             wm.load_theme();
         }
         if era == Era::Xp {
-            wm.luna = luna::Luna::load(&wm.assets.dir, "blue");
+            wm.luna = luna::Luna::load(&wm.assets.dir, &wm.cfg.color);
+            if let Some(l) = &wm.luna {
+                l.apply(&mut wm.pal);
+            }
         }
         wm.setup_cursors()?;
         wm.conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().cursor(wm.arrow))?;
@@ -3664,6 +3667,7 @@ impl Wm {
                 match key {
                     "wallpaper" => self.cfg.wallpaper = (value != "none").then_some(value),
                     "wallpaper_style" => self.cfg.fit = Fit::parse(&value).unwrap_or(self.cfg.fit),
+                    "color" => return self.set_luna(value),
                     _ => {}
                 }
                 self.set_wallpaper()?;
@@ -3830,6 +3834,10 @@ impl Wm {
             item("R&efresh", "", Action::Refresh),
             separator(),
             self.wallpaper_menu(),
+        ]
+        .into_iter()
+        .chain(self.luna_menu())
+        .chain([
             separator(),
             none("&Paste"),
             none("Paste &Shortcut"),
@@ -3837,7 +3845,33 @@ impl Wm {
             MenuItem { icon: String::new(), ..self.scheme_menu() },
             separator(),
             item("P&roperties", "", Action::Properties),
-        ]
+        ])
+        .collect()
+    }
+
+    /// Windows XP's Appearance page, as a menu: Luna's colours.
+    fn luna_menu(&self) -> Option<MenuItem> {
+        self.luna.as_ref()?;
+        let sub = luna::COLORS
+            .iter()
+            .map(|&(key, label)| MenuItem { checked: self.cfg.color == key, ..item(label, "", Action::Set("color", key.to_string())) })
+            .collect();
+        Some(MenuItem { sub, ..item("&Color scheme", "", Action::Refresh) })
+    }
+
+    /// Change Luna's colour: its bitmaps and colours, and all it draws.
+    fn set_luna(&mut self, color: String) -> Res<()> {
+        let Some(l) = luna::Luna::load(&self.assets.dir, &color) else { return Ok(()) };
+        self.cfg.color = color;
+        let mut pal = Pal::of(self.era);
+        pal.desktop = self.pal.desktop;
+        l.apply(&mut pal);
+        self.pal = pal;
+        self.luna = Some(l);
+        for i in 0..self.clients.len() {
+            self.draw_frame(i)?;
+        }
+        self.draw_taskbar()
     }
 
     /// The Background page of Display Properties, as a menu: the
