@@ -38,6 +38,8 @@ pub struct Config {
     pub app_font: Option<String>,
     /// Keep the outer desktop's portal away from programs in this session.
     pub hide_portal: bool,
+    /// Frames a second for the glass, or None to follow the monitor.
+    pub refresh_rate: Option<f32>,
     /// An imported background's name, or a path to a JPEG or PNG.
     pub wallpaper: Option<String>,
     /// The name in the Start menu, and which of the user pictures is shown.
@@ -111,6 +113,7 @@ fn default_text() -> String {
          # user_tile    = N         which user picture the Start menu shows (usertileN)\n\
          # app_font     = FAMILY SIZE menu and dialog font given to GTK and Chromium programs\n\
          # hide_portal  = true|false hide the outer desktop's portal, so file dialogs open in here\n\
+         # refresh_rate = auto|HZ   frames a second for the glass; auto follows the monitor (niri)\n\
          #\n\
          # object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
          #     An icon on the desktop, placed down the left edge in this order.\n\
@@ -160,6 +163,7 @@ pub fn parse(text: &str) -> Config {
         font_size: 12.0,
         app_font: None,
         hide_portal: true,
+        refresh_rate: None,
         wallpaper: Some("windows-img0".to_string()),
         user: user_name(),
         user_tile: 1,
@@ -211,6 +215,13 @@ pub fn parse(text: &str) -> Config {
                 }
                 "user_tile" => v.parse().ok().map(|t| cfg.user_tile = t).is_some(),
                 "hide_portal" => flag(v, &mut cfg.hide_portal),
+                "refresh_rate" => match v {
+                    "auto" => {
+                        cfg.refresh_rate = None;
+                        true
+                    }
+                    _ => v.parse::<f32>().ok().filter(|r| (10.0..=1000.0).contains(r)).map(|r| cfg.refresh_rate = Some(r)).is_some(),
+                },
                 "app_font" => {
                     cfg.app_font = (!v.is_empty()).then(|| v.to_string());
                     true

@@ -710,7 +710,11 @@ impl Wm {
         // The compositor, when there is glass to show.
         let mut comp = None;
         if cfg.glass && rootless.is_none() && argb_visual.is_some() {
-            match Comp::new(&conn, root, sw, sh, cfg.background) {
+            let rate = match cfg.refresh_rate {
+                Some(hz) => crate::refresh::Rate::fixed(hz),
+                None => crate::refresh::Rate::follow(60.0),
+            };
+            match Comp::new(&conn, root, sw, sh, cfg.background, rate) {
                 Ok(c) => comp = Some(c),
                 Err(e) => eprintln!("starwm: no Aero glass: {e}"),
             }
@@ -4292,7 +4296,7 @@ impl Wm {
             let Some(mut ev) = self.conn.poll_for_event()? else {
                 // Nothing to do: wait for the server, the next frame or the
                 // clock.
-                let wait = self.comp.as_ref().and_then(|c| c.due_in()).map(|d| d.as_millis() as i32).unwrap_or(1000).clamp(0, 1000);
+                let wait = self.comp.as_ref().and_then(|c| c.due_in()).map(|d| d.as_micros().div_ceil(1000) as i32).unwrap_or(1000).clamp(0, 1000);
                 let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
                 // SAFETY: one valid pollfd, for the length of the call.
                 unsafe { libc::poll(&mut p, 1, wait) };

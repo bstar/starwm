@@ -7,6 +7,7 @@ mod config;
 mod desktop;
 mod glyphs;
 mod hostenv;
+mod refresh;
 mod scheme;
 mod wl;
 

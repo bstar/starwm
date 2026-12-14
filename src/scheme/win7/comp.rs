@@ -114,6 +114,8 @@ pub struct Comp {
     /// server is still drawing that frame, and the next one waits, so frames
     /// never queue up behind the pointer.
     pending: Option<u64>,
+    /// The monitor's refresh rate: frames come no closer than that.
+    rate: crate::refresh::Rate,
     suspended: bool,
 }
 
@@ -143,7 +145,7 @@ fn color(argb: u32) -> render::Color {
 impl Comp {
     /// Take over the screen's compositing, if the server has what it takes
     /// and no other compositor holds it.
-    pub fn new(conn: &RustConnection, root: Window, sw: i32, sh: i32, background: u32) -> Res<Comp> {
+    pub fn new(conn: &RustConnection, root: Window, sw: i32, sh: i32, background: u32, rate: crate::refresh::Rate) -> Res<Comp> {
         let has = |name: &'static str| conn.extension_information(name).ok().flatten().is_some();
         for ext in ["Composite", "RENDER", "DAMAGE", "XFIXES"] {
             if !has(ext) {
@@ -213,6 +215,7 @@ impl Comp {
             dirty: true,
             last: Instant::now() - Duration::from_secs(1),
             pending: None,
+            rate,
             suspended: false,
         };
         c.buffers(conn)?;
@@ -498,7 +501,7 @@ impl Comp {
 
     /// How long until a frame is due, if one is.
     pub fn due_in(&self) -> Option<Duration> {
-        (self.dirty && !self.suspended).then(|| Duration::from_millis(16).saturating_sub(self.last.elapsed()))
+        (self.dirty && !self.suspended).then(|| self.rate.interval().saturating_sub(self.last.elapsed()))
     }
 
     fn blur(&self, conn: &RustConnection, x: i32, y: i32, w: i32, h: i32, clip: &[Rectangle]) -> Res<()> {
