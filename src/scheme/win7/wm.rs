@@ -1109,7 +1109,7 @@ impl Wm {
         self.load_keymap()?;
         let (alt, ctrl, sup) = (u16::from(ModMask::M1), u16::from(ModMask::CONTROL), u16::from(ModMask::M4));
         let mut wanted: Vec<(u32, u16, Action)> = Vec::new();
-        self.cmd_mask = match self.cfg.command_key {
+        self.cmd_mask = match self.cfg.command_key.effective() {
             CommandKey::Alt => alt,
             CommandKey::Super => sup,
             CommandKey::None => 0,
@@ -1135,7 +1135,12 @@ impl Wm {
                 (0xff53, sup, Action::SnapRight),
             ]);
         }
+        // Nested, the Windows key belongs to the desktop outside.
+        let nested = crate::config::nested();
         for (sym, mods, action) in wanted {
+            if nested && mods & sup != 0 {
+                continue;
+            }
             let Some(code) = self.keycode(sym) else { continue };
             if self.keys.iter().any(|(k, m, _)| *k == code && *m == mods) {
                 continue;

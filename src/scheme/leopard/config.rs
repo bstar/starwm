@@ -256,7 +256,7 @@ fn default_text() -> String {
          magnification = true\n\
          magnified_size = 80\n\
          dock_autohide = false\n\
-         command_key = super\n\
+         command_key = alt\n\
          mac_keys = true\n\
          font_size = 13\n\n",
     );
@@ -283,7 +283,7 @@ fn parse_object(rest: &str) -> Option<Object> {
 pub fn parse(text: &str) -> Config {
     let mut cfg = Config {
         background: 0xFF3A_6EA5,
-        command_key: CommandKey::Super,
+        command_key: CommandKey::Alt,
         mac_keys: true,
         compositing: true,
         translucent_menu_bar: true,

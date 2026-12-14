@@ -24,6 +24,17 @@ impl CommandKey {
             _ => None,
         }
     }
+
+    /// The key to use: never Super while nested in a Wayland desktop,
+    /// whose own window manager has every Super combination.
+    pub fn effective(self) -> CommandKey {
+        if self == CommandKey::Super && nested() { CommandKey::Alt } else { self }
+    }
+}
+
+/// Running inside a Wayland desktop (`starwm nested`), not as the desktop.
+pub fn nested() -> bool {
+    env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
 }
 
 pub fn home() -> PathBuf {

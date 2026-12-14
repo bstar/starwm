@@ -902,7 +902,7 @@ impl Wm {
         self.load_keymap()?;
         let (alt, ctrl) = (u16::from(ModMask::M1), u16::from(ModMask::CONTROL));
         let mut wanted: Vec<(u32, u16, Action)> = Vec::new();
-        self.cmd_mask = match self.cfg.command_key {
+        self.cmd_mask = match self.cfg.command_key.effective() {
             CommandKey::Alt => alt,
             CommandKey::Super => u16::from(ModMask::M4),
             CommandKey::None => 0,

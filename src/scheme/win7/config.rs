@@ -131,7 +131,7 @@ fn default_text() -> String {
          wallpaper = windows-img0\n\
          glass = true\n\
          colorization = #6B74B8FC\n\
-         command_key = super\n\
+         command_key = alt\n\
          win_keys = true\n\
          font_size = 12\n\n",
     );
@@ -158,7 +158,7 @@ fn parse_object(rest: &str) -> Option<Object> {
 pub fn parse(text: &str) -> Config {
     let mut cfg = Config {
         background: 0xFF1E_5B8F,
-        command_key: CommandKey::Super,
+        command_key: CommandKey::Alt,
         win_keys: true,
         super_start: std::env::var_os("WAYLAND_DISPLAY").is_none(),
         glass: true,

@@ -1148,7 +1148,7 @@ impl Wm {
     fn setup_keys(&mut self) -> Res<()> {
         self.load_keymap()?;
         let (alt, sup) = (u16::from(ModMask::M1), u16::from(ModMask::M4));
-        self.cmd_mask = match self.cfg.command_key {
+        self.cmd_mask = match self.cfg.command_key.effective() {
             CommandKey::Alt => alt,
             CommandKey::Super => sup,
             CommandKey::None => 0,

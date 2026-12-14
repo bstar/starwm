@@ -802,7 +802,7 @@ impl Wm {
 
     fn setup_keys(&mut self) -> Res<()> {
         self.load_keymap()?;
-        let modmask = match self.cfg.command_key {
+        let modmask = match self.cfg.command_key.effective() {
             CommandKey::Alt => ModMask::M1,
             CommandKey::Super => ModMask::M4,
             CommandKey::None => return Ok(()),

@@ -220,7 +220,7 @@ fn default_text(era: Era) -> String {
         "# icon WM_CLASS = ICON\n\
          #     The icon for a program that has no object.\n\
          \n\
-         command_key = super\n\
+         command_key = alt\n\
          win_keys = true\n",
     );
     s.push_str(if era == Era::Hoary { "wallpaper = warty-final-ubuntu\nwallpaper_style = stretch\n\n" } else { "wallpaper = none\n\n" });
@@ -255,7 +255,7 @@ pub fn default_background(era: Era) -> u32 {
 pub fn parse(era: Era, text: &str) -> Config {
     let mut cfg = Config {
         background: default_background(era),
-        command_key: CommandKey::Super,
+        command_key: CommandKey::Alt,
         win_keys: true,
         super_start: std::env::var_os("WAYLAND_DISPLAY").is_none(),
         app_font: None,
