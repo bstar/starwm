@@ -743,6 +743,7 @@ impl Wm {
             none("_Paste"),
             separator(),
             MenuItem { sub, ..item("Change Desktop _Background", "", Action::Refresh) },
+            self.desk_dir_menu(),
             MenuItem { icon: String::new(), label: "Desktop _Themes".into(), ..self.scheme_menu() },
         ]
     }

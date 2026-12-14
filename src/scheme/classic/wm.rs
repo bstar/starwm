@@ -6,6 +6,7 @@
 //! (3.1); the icons on the desktop and the pop-up menus.
 
 use super::config::{self, CommandKey, Config, Fit, Object};
+use super::desk::{self, DeskDir};
 use super::paint::{self, Pal};
 use super::Era;
 use crate::apps::{self, App};
@@ -893,6 +894,11 @@ pub struct Wm {
     /// before it are stale.
     focus_seq: u64,
     desk: Vec<DeskIcon>,
+    /// The desktop folder's files, shown after the configuration's
+    /// objects; the folder, and when it last changed.
+    files: Vec<desk::File>,
+    desk_dir: Option<PathBuf>,
+    desk_stamp: Option<std::time::SystemTime>,
     /// Windows 3.1: the icons of minimized windows.
     minis: Vec<MiniIcon>,
     /// Windows 3.1: Program Manager.
@@ -1059,6 +1065,9 @@ impl Wm {
             focused: None,
             focus_seq: 0,
             desk: Vec::new(),
+            files: Vec::new(),
+            desk_dir: None,
+            desk_stamp: None,
             minis: Vec::new(),
             progman: None,
             wall: None,
@@ -2270,7 +2279,10 @@ impl Wm {
 
     fn object(&self, r: ObjRef) -> &Object {
         match r {
-            ObjRef::Desk(i) => &self.cfg.objects[i],
+            ObjRef::Desk(i) => match i.checked_sub(self.cfg.objects.len()) {
+                Some(f) => &self.files[f].object,
+                None => &self.cfg.objects[i],
+            },
             ObjRef::Quick(i) => &self.cfg.quick[i],
             ObjRef::Item(g, i) => &self.cfg.groups[g].1[i],
         }
@@ -2359,6 +2371,15 @@ impl Wm {
     /// An object's icon at a size.
     fn object_icon(&mut self, r: ObjRef, size: i32) -> Image {
         let name = self.object(r).icon.clone();
+        if let ObjRef::Desk(i) = r {
+            if let Some(f) = i.checked_sub(self.cfg.objects.len()).and_then(|f| self.files.get(f)) {
+                // A file: its program's icon, else its kind's, best first.
+                let names: Vec<&str> = std::iter::once(name.as_str()).chain(f.fallback.iter().copied()).collect();
+                if let Some(img) = names.iter().find_map(|n| self.assets.get(n, size)) {
+                    return img;
+                }
+            }
+        }
         self.named_icon(&name, size)
     }
 
@@ -2442,7 +2463,44 @@ impl Wm {
             self.desk.push(DeskIcon { win, obj, x: 0, y: 0, placed: false, selected: false, hot: false });
             self.conn.map_window(win)?;
         }
-        self.layout_desktop()
+        self.load_files()
+    }
+
+    /// Show the desktop folder's files, as they are now: those still there
+    /// keep a place they were put in.
+    fn load_files(&mut self) -> Res<()> {
+        let n = self.cfg.objects.len();
+        let mut kept: HashMap<PathBuf, (i32, i32)> = HashMap::new();
+        let mut gone = Vec::new();
+        for t in self.desk.iter().filter(|t| t.obj >= n) {
+            if t.placed {
+                kept.insert(self.files[t.obj - n].path.clone(), (t.x, t.y));
+            }
+            gone.push(t.win);
+        }
+        self.desk.retain(|t| t.obj < n);
+        for w in gone {
+            self.conn.destroy_window(w)?;
+        }
+        self.desk_dir = self.cfg.desktop_dir.path();
+        self.desk_stamp = self.desk_dir.as_deref().and_then(desk::stamp);
+        self.files = self.desk_dir.as_deref().map(|d| desk::scan(d, self.era)).unwrap_or_default();
+        for k in 0..self.files.len() {
+            let win = self.make_window(0, self.sh, CELL_W, CELL_H, EventMask::NO_EVENT)?;
+            let (x, y, placed) = match kept.get(&self.files[k].path) {
+                Some(&(x, y)) => (x, y, true),
+                None => (0, 0, false),
+            };
+            self.desk.push(DeskIcon { win, obj: n + k, x, y, placed, selected: false, hot: false });
+            self.conn.map_window(win)?;
+            if placed {
+                // Laid out only if it moves; it is drawn here otherwise.
+                self.conn.configure_window(win, &ConfigureWindowAux::new().x(x).y(y))?;
+                self.draw_desk_icon(self.desk.len() - 1)?;
+            }
+        }
+        self.layout_desktop()?;
+        self.restack()
     }
 
     /// Icons down the left edge, column after column.
@@ -2450,15 +2508,17 @@ impl Wm {
         let top = 2;
         let per_col = ((self.work_bottom() - top) / CELL_H).max(1);
         let (sw, bottom) = (self.sw, self.work_bottom());
+        // The icons put somewhere by hand leave no gap in the columns.
+        let mut k = 0;
         for n in 0..self.desk.len() {
             let t = &mut self.desk[n];
             let was = (t.x, t.y);
-            let k = n as i32;
             if t.placed {
                 t.x = t.x.clamp(0, (sw - CELL_W).max(0));
                 t.y = t.y.clamp(0, (bottom - CELL_H).max(0));
             } else {
                 (t.x, t.y) = (k / per_col * CELL_W, top + k % per_col * CELL_H);
+                k += 1;
             }
             let (win, at) = (t.win, (t.x, t.y));
             self.conn.configure_window(win, &ConfigureWindowAux::new().x(at.0).y(at.1))?;
@@ -2498,7 +2558,7 @@ impl Wm {
     fn draw_desk_icon(&mut self, i: usize) -> Res<()> {
         let t = &self.desk[i];
         let (win, obj, selected, at) = (t.win, t.obj, t.selected, (t.x, t.y));
-        let title = self.cfg.objects[obj].title.clone();
+        let title = self.object(ObjRef::Desk(obj)).title.clone();
         let mut icon = self.object_icon(ObjRef::Desk(obj), ICON);
         if selected {
             icon = paint::selected_icon(&icon, self.pal.hl);
@@ -2563,6 +2623,10 @@ impl Wm {
             "@computer" => return self.do_action(Action::Computer, None),
             "@help" => return self.do_action(Action::Help, None),
             "@properties" => return self.do_action(Action::Properties, None),
+            c if c.starts_with("@open ") => {
+                open_path(&c["@open ".len()..]);
+                return Ok(());
+            }
             c if c.starts_with('@') => return Ok(()),
             _ => {}
         }
@@ -3668,6 +3732,10 @@ impl Wm {
                     "wallpaper" => self.cfg.wallpaper = (value != "none").then_some(value),
                     "wallpaper_style" => self.cfg.fit = Fit::parse(&value).unwrap_or(self.cfg.fit),
                     "color" => return self.set_luna(value),
+                    "desktop_dir" => {
+                        self.cfg.desktop_dir = DeskDir::parse(&value).unwrap_or(DeskDir::Starwm);
+                        return self.load_files();
+                    }
                     _ => {}
                 }
                 self.set_wallpaper()?;
@@ -3837,6 +3905,7 @@ impl Wm {
         ]
         .into_iter()
         .chain(self.luna_menu())
+        .chain([self.desk_dir_menu()])
         .chain([
             separator(),
             none("&Paste"),
@@ -3847,6 +3916,26 @@ impl Wm {
             item("P&roperties", "", Action::Properties),
         ])
         .collect()
+    }
+
+    /// Which folder's files the desktop shows, and that folder.
+    pub(super) fn desk_dir_menu(&self) -> MenuItem {
+        let cur = &self.cfg.desktop_dir;
+        // GTK marks a mnemonic with "_", Windows with "&".
+        let gtk = self.era == Era::Hoary;
+        let m = |label: &str| if gtk { label.replace('&', "_") } else { label.to_string() };
+        let pick = |label: &str, d: DeskDir| MenuItem { checked: *cur == d, ..item(&m(label), "", Action::Set("desktop_dir", d.key())) };
+        let mut sub = vec![pick("&STAR/WM Desktop (all themes)", DeskDir::Starwm), pick("&Home Desktop (~/Desktop)", DeskDir::Xdg), pick("&None", DeskDir::None)];
+        if let DeskDir::Path(p) = cur {
+            let esc = if gtk { "__" } else { "&&" };
+            let mark = if gtk { '_' } else { '&' };
+            sub.push(MenuItem { checked: true, ..item(&p.display().to_string().replace(mark, esc), "", Action::Refresh) });
+        }
+        if let Some(d) = &self.desk_dir {
+            sub.push(separator());
+            sub.push(item(&m("&Open Desktop Folder"), "", Action::Folder(d.display().to_string())));
+        }
+        MenuItem { sub, ..item(&m("Desktop &Folder"), "", Action::Refresh) }
     }
 
     /// Windows XP's Appearance page, as a menu: Luna's colours.
@@ -5094,6 +5183,11 @@ impl Wm {
         if self.taskbar.as_ref().is_some_and(|t| t.clock != now) {
             self.taskbar.as_mut().unwrap().clock = now;
             self.draw_taskbar()?;
+        }
+        if let Some(dir) = &self.desk_dir {
+            if desk::stamp(dir) != self.desk_stamp {
+                self.load_files()?;
+            }
         }
         let before = self.launching.len();
         self.launching.retain(|(_, since)| since.elapsed() <= LAUNCH_TIMEOUT);

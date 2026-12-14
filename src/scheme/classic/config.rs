@@ -38,6 +38,8 @@ pub struct Config {
     pub fit: Fit,
     /// Windows XP: the colour of Luna, by its INI's name.
     pub color: String,
+    /// The folder whose files the desktop shows.
+    pub desktop_dir: super::desk::DeskDir,
     pub objects: Vec<Object>,
     /// Windows 98's Quick Launch bar.
     pub quick: Vec<Object>,
@@ -229,6 +231,13 @@ fn default_text(era: Era) -> String {
             },
         ),
     }
+    if era != Era::Win31 {
+        s.push_str(
+            "# desktop_dir  = starwm|xdg|none|PATH  the folder whose files the desktop shows:\n\
+             #                          STAR/WM's own (~/.local/share/starwm/Desktop, shared by\n\
+             #                          every scheme), the session's (~/Desktop), none, or any\n",
+        );
+    }
     match era {
         Era::Win31 | Era::Hoary => {}
         _ => s.push_str(
@@ -293,6 +302,7 @@ pub fn parse(era: Era, text: &str) -> Config {
         wallpaper: None,
         fit: Fit::Tile,
         color: "blue".to_string(),
+        desktop_dir: super::desk::DeskDir::Starwm,
         objects: Vec::new(),
         quick: Vec::new(),
         groups: Vec::new(),
@@ -332,6 +342,7 @@ pub fn parse(era: Era, text: &str) -> Config {
                     true
                 }
                 "wallpaper_style" => Fit::parse(v).map(|f| cfg.fit = f).is_some(),
+                "desktop_dir" if era != Era::Win31 => super::desk::DeskDir::parse(v).map(|d| cfg.desktop_dir = d).is_some(),
                 "color" if era == Era::Xp => {
                     let ok = ["blue", "homestead", "metallic"].contains(&v);
                     if ok {

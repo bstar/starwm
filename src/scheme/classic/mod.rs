@@ -3,6 +3,7 @@
 //! the Program Manager of 3.x, the taskbar and Start menu of 98 and NT.
 
 pub mod config;
+pub mod desk;
 pub mod import;
 pub mod paint;
 pub mod wm;
