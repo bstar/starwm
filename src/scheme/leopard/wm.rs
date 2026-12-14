@@ -2307,7 +2307,8 @@ impl Wm {
             let on = open == Some(k);
             if on {
                 match self.assets.art("art/menu-blue-selection") {
-                    Some(sel) => paint::draw(&mut img, &sel, (0, 0, sel.w, sel.h), (t.x, 0, t.w, BAR_H - 1), 255),
+                    // One pixel of darker edge each side, the middle stretched.
+                    Some(sel) => paint::nine(&mut img, &sel, (0, 0, sel.w, sel.h), (1, 1, 0, 0), (t.x, 0, t.w, BAR_H - 1), 255),
                     None => paint::vgrad(&mut img, t.x, 0, t.w, BAR_H - 1, 0xFF_6A92EE, 0xFF_2B5FD9),
                 }
             }
@@ -2866,6 +2867,9 @@ impl Wm {
             let on = hl == Some(i) && it.enabled;
             if on {
                 match &sel {
+                    // Its end columns are darker edges: stretched, they made
+                    // bands at both ends of the row. Only its middle is used.
+                    Some(s) if s.w > 2 => paint::draw(&mut img, s, (1, 0, s.w - 2, s.h), (0, y, w, row), 255),
                     Some(s) => paint::draw(&mut img, s, (0, 0, s.w, s.h), (0, y, w, row), 255),
                     None => paint::vgrad(&mut img, 0, y, w, row, 0xFF_6A92EE, 0xFF_2B5FD9),
                 }
