@@ -267,8 +267,9 @@ fn icons(exe: &[u8], dir: &Path, prefix: &str) -> Res<usize> {
 
 /// The system cursors of USER.EXE (Windows 3.x and 9x) or of NT's
 /// USER32.DLL, by the shapes they show.
-fn cursors(exe: &[u8], dir: &Path, era: Era) -> Res<usize> {
-    let res = resources(exe);
+/// The cursors of the first of `modules` that has each.
+fn cursors(modules: &[&[u8]], dir: &Path, era: Era) -> Res<usize> {
+    let all: Vec<_> = modules.iter().map(|m| resources(m)).collect();
     // Group cursor ids and the name each is written under.
     let named: &[(u32, &str)] = match era {
         // USER.EXE of Windows 9x, and NT 4.0's USER32.DLL, number their
@@ -334,9 +335,9 @@ fn cursors(exe: &[u8], dir: &Path, era: Era) -> Res<usize> {
         if done.contains(name) {
             continue;
         }
-        let Some(g) = find_res(&res, 12, gid) else { continue };
+        let Some((res, g)) = all.iter().find_map(|res| Some((res, find_res(res, 12, gid)?))) else { continue };
         let Some(&(_, _, _, img_id)) = group(g).iter().max_by_key(|e| (e.0 == 32) as usize * 100 + e.2 as usize) else { continue };
-        let Some(d) = find_res(&res, 1, img_id) else { continue };
+        let Some(d) = find_res(res, 1, img_id) else { continue };
         if d.len() < 8 {
             continue;
         }
@@ -432,27 +433,28 @@ const DRIVERS: [&str; 6] = ["VGA.DRV", "SUPERVGA.DRV", "SVGA256.DRV", "V7VGA.DRV
 /// The OBM bitmaps of a Windows 3.x display driver: the caption buttons,
 /// the scroll arrows, the check marks.
 const OBM: [(u32, &str); 21] = [
-    (32767, "obm-close"),
-    (32766, "obm-uparrow"),
-    (32765, "obm-dnarrow"),
-    (32764, "obm-rgarrow"),
-    (32763, "obm-lfarrow"),
-    (32762, "obm-reduce"),
-    (32761, "obm-zoom"),
-    (32760, "obm-restore"),
-    (32759, "obm-reduced"),
-    (32758, "obm-zoomd"),
-    (32757, "obm-restored"),
-    (32756, "obm-uparrowd"),
-    (32755, "obm-dnarrowd"),
-    (32754, "obm-rgarrowd"),
-    (32753, "obm-lfarrowd"),
-    (32752, "obm-mnarrow"),
-    (32751, "obm-combo"),
-    (32750, "obm-uparrowi"),
-    (32749, "obm-dnarrowi"),
-    (32748, "obm-rgarrowi"),
-    (32747, "obm-lfarrowi"),
+    // winuser.h's OBM_ numbers; 32755 to 32767 are Windows 2's.
+    (32754, "obm-close"),
+    (32753, "obm-uparrow"),
+    (32752, "obm-dnarrow"),
+    (32751, "obm-rgarrow"),
+    (32750, "obm-lfarrow"),
+    (32749, "obm-reduce"),
+    (32748, "obm-zoom"),
+    (32747, "obm-restore"),
+    (32746, "obm-reduced"),
+    (32745, "obm-zoomd"),
+    (32744, "obm-restored"),
+    (32743, "obm-uparrowd"),
+    (32742, "obm-dnarrowd"),
+    (32741, "obm-rgarrowd"),
+    (32740, "obm-lfarrowd"),
+    (32739, "obm-mnarrow"),
+    (32738, "obm-combo"),
+    (32737, "obm-uparrowi"),
+    (32736, "obm-dnarrowi"),
+    (32735, "obm-rgarrowi"),
+    (32734, "obm-lfarrowi"),
 ];
 
 pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
@@ -476,11 +478,14 @@ pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
         Era::Win31 => (
             "USER.EXE",
             &["VGASYS.FON", "SSERIFE.FON", "SSERIFB.FON", "VGAFIX.FON", "COURE.FON", "SMALLE.FON"],
-            &[("PROGMAN.EXE", "progman"), ("MORICONS.DLL", "moricons"), ("USER.EXE", "user"), ("WINFILE.EXE", "winfile"), ("CONTROL.EXE", "control"), ("SETUP.EXE", "setup"), ("TASKMAN.EXE", "taskman"), ("WRITE.EXE", "write"), ("NOTEPAD.EXE", "notepad"), ("CALC.EXE", "calc"), ("CLOCK.EXE", "clock"), ("PBRUSH.EXE", "pbrush"), ("CARDFILE.EXE", "cardfile"), ("CALENDAR.EXE", "calendar"), ("TERMINAL.EXE", "terminal"), ("SOL.EXE", "sol"), ("WINMINE.EXE", "winmine"), ("CLIPBRD.EXE", "clipbrd"), ("PRINTMAN.EXE", "printman"), ("WINHELP.EXE", "winhelp"), ("MPLAYER.EXE", "mplayer"), ("SOUNDREC.EXE", "soundrec"), ("PIFEDIT.EXE", "pifedit"), ("CHARMAP.EXE", "charmap"), ("PACKAGER.EXE", "packager"), ("WINCHAT.EXE", "winchat"), ("WINPOPUP.EXE", "winpopup"), ("HEARTS.EXE", "hearts"), ("NETWATCH.EXE", "netwatch"), ("WINMETER.EXE", "winmeter"), ("SCHDPLUS.EXE", "schdplus"), ("MSMAIL.EXE", "msmail")],
+            &[("PROGMAN.EXE", "progman"), ("MORICONS.DLL", "moricons"), ("USER.EXE", "user"), ("WINFILE.EXE", "winfile"), ("CONTROL.EXE", "control"), ("SETUP.EXE", "setup"), ("TASKMAN.EXE", "taskman"), ("WRITE.EXE", "write"), ("NOTEPAD.EXE", "notepad"), ("CALC.EXE", "calc"), ("CLOCK.EXE", "clock"), ("PBRUSH.EXE", "pbrush"), ("CARDFILE.EXE", "cardfile"), ("CALENDAR.EXE", "calendar"), ("TERMINAL.EXE", "terminal"), ("SOL.EXE", "sol"), ("WINMINE.EXE", "winmine"), ("CLIPBRD.EXE", "clipbrd"), ("PRINTMAN.EXE", "printman"), ("WINHELP.EXE", "winhelp"), ("MPLAYER.EXE", "mplayer"), ("SOUNDREC.EXE", "soundrec"), ("PIFEDIT.EXE", "pifedit"), ("CHARMAP.EXE", "charmap"), ("PACKAGER.EXE", "packager"), ("WINCHAT.EXE", "winchat"), ("WINPOPUP.EXE", "winpopup"), ("MSHEARTS.EXE", "hearts"), ("NETWATCH.EXE", "netwatch"), ("WINMETER.EXE", "winmeter"), ("SCHDPLUS.EXE", "schdplus"), ("MSMAIL.EXE", "msmail")],
         ),
     };
+    // Windows 3.x keeps its cursors in the display driver, all but the
+    // two of USER.EXE.
+    let driver = if era == Era::Win31 { DRIVERS.iter().find_map(|d| t.find(d).ok().map(|x| (*d, x))) } else { None };
     match t.find(user) {
-        Ok(d) => match cursors(&d, &dest.join("cursors"), era) {
+        Ok(d) => match cursors(&[driver.as_ref().map_or(&[][..], |d| &d.1[..]), &d], &dest.join("cursors"), era) {
             Ok(n) => s.cursors = n,
             Err(e) => s.skipped.push(format!("{user}: {e}")),
         },
@@ -512,9 +517,14 @@ pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
             Err(e) => s.skipped.push(e.to_string()),
         },
         _ => {
-            let driver = DRIVERS.iter().find_map(|d| t.find(d).ok().map(|x| (d, x)));
-            match driver {
-                Some((name, d)) => bitmaps(&d, &shell, &OBM, &mut s, name)?,
+            match &driver {
+                Some((name, d)) => {
+                    bitmaps(d, &shell, &OBM, &mut s, name)?;
+                    // Its icons: the application's, and the message boxes'.
+                    if let Ok(n) = icons(d, &dest.join("icons"), "display") {
+                        s.icons += n;
+                    }
+                }
                 None => s.skipped.push("no display driver".into()),
             }
         }
