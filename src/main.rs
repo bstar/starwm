@@ -9,6 +9,7 @@ mod clipboard;
 mod config;
 mod desktop;
 mod glyphs;
+mod metacity;
 mod hostenv;
 mod refresh;
 mod scheme;
