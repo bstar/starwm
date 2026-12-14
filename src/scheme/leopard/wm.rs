@@ -566,6 +566,9 @@ pub struct Wm {
     clients: Vec<Client>,
     order: Vec<Window>,
     focused: Option<Window>,
+    /// The request that last moved the keyboard focus: focus events from
+    /// before it are stale.
+    focus_seq: u64,
     desk: Vec<DeskIcon>,
     wall: Option<Image>,
     wall_pix: Pixmap,
@@ -701,6 +704,7 @@ impl Wm {
             clients: Vec::new(),
             order: Vec::new(),
             focused: None,
+            focus_seq: 0,
             desk: Vec::new(),
             wall: None,
             wall_pix: NONE,
@@ -1228,7 +1232,7 @@ impl Wm {
         c.frame = frame;
         self.conn.change_save_set(SetMode::INSERT, win)?;
         self.conn.configure_window(win, &ConfigureWindowAux::new().border_width(0).width(c.w as u32).height(c.h as u32))?;
-        self.conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE))?;
+        self.conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE | EventMask::FOCUS_CHANGE))?;
         self.conn.reparent_window(win, frame, c.left() as i16, c.top() as i16)?;
         // Click to focus: the first press on a client is taken, used to
         // focus and raise, then handed on.
@@ -1442,7 +1446,7 @@ impl Wm {
                 }
                 let c = &self.clients[self.idx(w).unwrap()];
                 if c.accepts_input {
-                    self.conn.set_input_focus(InputFocus::POINTER_ROOT, w, CURRENT_TIME)?;
+                    self.focus_seq = self.conn.set_input_focus(InputFocus::POINTER_ROOT, w, CURRENT_TIME)?.sequence_number();
                 }
                 if c.wm_take_focus {
                     let ev = ClientMessageEvent::new(32, w, self.atoms.WM_PROTOCOLS, [self.atoms.WM_TAKE_FOCUS, CURRENT_TIME, 0, 0, 0]);
@@ -1452,7 +1456,7 @@ impl Wm {
             }
             None => {
                 self.focused = None;
-                self.conn.set_input_focus(InputFocus::POINTER_ROOT, self.root, CURRENT_TIME)?;
+                self.focus_seq = self.conn.set_input_focus(InputFocus::POINTER_ROOT, self.root, CURRENT_TIME)?.sequence_number();
                 self.conn.change_property32(PropMode::REPLACE, self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW, &[NONE])?;
             }
         }
@@ -1466,6 +1470,28 @@ impl Wm {
         }
         Ok(())
     }
+    /// A program gave one of its windows the keyboard by itself, as Wine
+    /// and Steam do: that window is the one in front now.
+    fn focus_in(&mut self, e: FocusInEvent) -> Res<()> {
+        if e.mode != NotifyMode::NORMAL && e.mode != NotifyMode::WHILE_GRABBED {
+            return Ok(());
+        }
+        if matches!(e.detail, NotifyDetail::POINTER | NotifyDetail::POINTER_ROOT | NotifyDetail::NONE) {
+            return Ok(());
+        }
+        // Older than our last focus change: the answer to an earlier one.
+        if (e.sequence.wrapping_sub(self.focus_seq as u16) as i16) < 0 {
+            return Ok(());
+        }
+        if self.menu.is_some() || !matches!(self.drag, Drag::None) || self.focused == Some(e.event) {
+            return Ok(());
+        }
+        match self.idx(e.event) {
+            Some(i) if self.clients[i].visible() => self.focus(Some(e.event)),
+            _ => Ok(()),
+        }
+    }
+
     fn focus_top(&mut self) -> Res<()> {
         let next = self.clients.iter().rev().find(|c| c.visible() && c.decorated).map(|c| c.win);
         self.focus(next)
@@ -3610,9 +3636,9 @@ impl Wm {
         // Click inside a client: focus, raise, and hand the click on.
         if let Some(i) = self.idx(e.event) {
             let win = self.clients[i].win;
-            if self.focused != Some(win) || self.clients.last().map(|c| c.win) != Some(win) {
-                self.focus(Some(win))?;
-            }
+            // Always: focus() puts it in front even when it already has
+            // the keyboard, and checks the server's order besides.
+            self.focus(Some(win))?;
             self.select_icon(None)?;
             let held = self.cmd_mask != 0 && u16::from(e.state) & self.cmd_mask != 0;
             let i = self.idx(win).unwrap();
@@ -4157,6 +4183,7 @@ impl Wm {
             Event::LeaveNotify(e) => self.leave(e)?,
             Event::Expose(e) if e.count == 0 => self.expose(e.window)?,
             Event::KeyPress(e) => self.key_press(e)?,
+            Event::FocusIn(e) => self.focus_in(e)?,
             Event::ConfigureNotify(e) if e.window == self.root => self.screen_resized(e.width as i32, e.height as i32)?,
             Event::MappingNotify(_) => self.load_keymap()?,
             Event::Error(err) => {

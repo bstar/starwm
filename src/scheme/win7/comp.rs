@@ -142,6 +142,9 @@ pub struct Comp {
     shadow: Option<Shadow>,
     deep: Option<Shadow>,
     pub dirty: bool,
+    /// The stacking changed: before the next frame the order is read back
+    /// from the server, so what is drawn on top is what is on top.
+    restacked: bool,
     last: Instant,
     /// A request sent after the last frame: until its reply comes the
     /// server is still drawing that frame, and the next one waits, so frames
@@ -247,6 +250,7 @@ impl Comp {
             shadow: None,
             deep: None,
             dirty: true,
+            restacked: false,
             last: Instant::now() - Duration::from_secs(1),
             pending: None,
             rate,
@@ -471,9 +475,23 @@ impl Comp {
 
     fn restack(&mut self, w: Window, above: Window) {
         let Some(i) = self.find(w) else { return };
+        let below = if i == 0 { NONE } else { self.wins[i - 1].id };
+        if below == above {
+            return;
+        }
         let win = self.wins.remove(i);
         let at = if above == NONE { 0 } else { self.find(above).map(|k| k + 1).unwrap_or(self.wins.len()) };
         self.wins.insert(at, win);
+        self.restacked = true;
+    }
+
+    /// Put the windows in the server's order, bottom to top.
+    fn sync_order(&mut self, conn: &RustConnection) -> Res<()> {
+        self.restacked = false;
+        let tree = conn.query_tree(self.root)?.reply()?.children;
+        let rank: HashMap<Window, usize> = tree.iter().enumerate().map(|(k, &w)| (w, k)).collect();
+        self.wins.sort_by_key(|w| rank.get(&w.id).copied().unwrap_or(usize::MAX));
+        Ok(())
     }
 
     /// Follow the top-level windows: what there is, where, in which order.
@@ -525,6 +543,7 @@ impl Comp {
                     } else {
                         self.wins.insert(0, win);
                     }
+                    self.restacked = true;
                     self.dirty = true;
                 }
             }
@@ -633,6 +652,9 @@ impl Comp {
         }
         if let Some(seq) = self.pending.take() {
             conn.wait_for_reply_or_raw_error(seq)?;
+        }
+        if self.restacked {
+            self.sync_order(conn)?;
         }
         self.dirty = false;
         self.last = Instant::now();
