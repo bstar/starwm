@@ -3710,6 +3710,9 @@ impl Wm {
         if self.era == Era::Hoary {
             return self.gnome_desktop_menu();
         }
+        if self.era == Era::Win31 {
+            return vec![self.wallpaper_menu(), MenuItem { icon: String::new(), ..self.scheme_menu() }];
+        }
         let none = |label: &str| MenuItem { enabled: false, ..item(label, "", Action::Refresh) };
         vec![
             MenuItem {
@@ -4341,9 +4344,10 @@ impl Wm {
         }
 
         if e.event == self.root {
-            // The desktop itself; Windows 3.1's has no menu.
+            // The desktop itself. Windows 3.1's had no menu; ours has the
+            // wallpaper and the schemes, which it otherwise has no place for.
             self.select_icon(None)?;
-            if e.detail == 3 && self.era != Era::Win31 {
+            if e.detail == 3 {
                 let items = self.desktop_menu();
                 return self.open_menu(items, rx, ry, None, e.time);
             }

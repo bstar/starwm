@@ -410,6 +410,9 @@ impl Wm {
                 check(pmi("&Auto Arrange", "", PmOp::AutoArrange), pm.auto_arrange),
                 check(pmi("&Minimize on Use", "", PmOp::MinimizeOnUse), pm.min_on_use),
                 check(pmi("&Save Settings on Exit", "", PmOp::SaveOnExit), pm.save_on_exit),
+                separator(),
+                self.wallpaper_menu(),
+                MenuItem { icon: String::new(), ..self.scheme_menu() },
             ],
             2 => {
                 let mut items = vec![
