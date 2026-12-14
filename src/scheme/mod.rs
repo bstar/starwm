@@ -13,6 +13,7 @@
 pub mod nextstep;
 pub mod rootless;
 pub mod warp;
+pub mod win7;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -63,7 +64,7 @@ pub struct Look {
     pub font: &'static str,
 }
 
-pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME];
+pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME, win7::SCHEME];
 
 pub const DEFAULT: &str = "nextstep";
 
@@ -73,6 +74,7 @@ pub fn find(id: &str) -> Option<&'static Scheme> {
     let id = match id.as_str() {
         "next" | "nextwm" => "nextstep",
         "os2" | "os2-warp" | "warpwm" => "warp",
+        "windows7" | "windows-7" | "aero" => "win7",
         other => other,
     };
     SCHEMES.iter().find(|s| s.id == id)
