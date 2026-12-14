@@ -2,12 +2,13 @@
 
 An X11 window manager that can be any of several period desktops, written
 in Rust. It is meant to run nested: one window (or one workspace) of your
-normal Wayland compositor holds a complete NeXTSTEP or OS/2 Warp desktop,
+normal Wayland compositor holds a complete NeXTSTEP, OS/2 Warp or Windows 7
+desktop,
 with ordinary Linux programs running inside it.
 
 ## Schemes
 
-Each desktop is a *scheme*. Two exist:
+Each desktop is a *scheme*. Three exist:
 
 * `nextstep`: NeXTSTEP 3.3: title and resize bars, the dock, miniwindows,
   the floating main menu. Its config is
@@ -17,6 +18,11 @@ Each desktop is a *scheme*. Two exist:
   WarpCenter, pop-up menus. Its config is
   `$XDG_CONFIG_HOME/starwm/warp/config` and its data
   `$XDG_DATA_HOME/starwm/warp`. (This was warpwm, a program of its own.)
+* `win7`: Windows 7 with Aero: blurred, translucent glass frames with
+  shadows, the taskbar with pinned programs and grouped windows, the Start
+  menu with search, All Programs and places, Aero snap. Its config is
+  `$XDG_CONFIG_HOME/starwm/win7/config` and its data
+  `$XDG_DATA_HOME/starwm/win7`.
 
 STAR/WM was called nextwm. On its first run it moves the old `nextwm` and
 `warpwm` config, data and state directories to the places above, and leaves
@@ -30,7 +36,7 @@ Switch the running desktop at any time; windows stay open:
 
 Or from the desktop itself: **Appearance** in NeXTSTEP's main menu, which a
 right press on the desktop brings up under the pointer, or **Desktop scheme**
-in Warp's desktop menu.
+in Warp's and Windows 7's desktop menus.
 
 The choice is kept in `$XDG_STATE_HOME/starwm/scheme`. A switch hands the
 windows back to the X server and starts the other scheme in place, as
@@ -117,6 +123,39 @@ writes to `$XDG_DATA_HOME/starwm/warp`:
 [Workplace Sans](https://www.altsan.org/creative/fonts/workplace/) (SIL Open
 Font License): put `WorkplaceSans.ttf` and `WorkplaceSans-Bold.ttf` in
 `$XDG_DATA_HOME/starwm/warp/fonts/`.
+
+### Windows 7
+
+    starwm import win7 /path/to/windows7.iso
+    starwm icons win7
+
+`SOURCE` is the DVD image (its UDF file system is read directly),
+`sources/install.wim` itself, or a directory holding the DVD's files. The
+importer reads the WIM archive and its LZX-compressed files, and the
+resources of the few files it needs, and writes to
+`$XDG_DATA_HOME/starwm/win7`:
+
+* `theme/`: the images and properties of the Aero visual style
+  (`aero.msstyles`), and the atlas the Desktop Window Manager draws glass
+  frames from;
+* `shell/`: the Start button and the Start menu's picture frame
+  (`explorer.exe`);
+* `icons/`: the shell's icons (`imageres.dll`) at 16, 32 and 48 pixels and
+  their largest size;
+* `cursors/`, `fonts/` (Segoe UI), `backgrounds/` and `usertiles/`.
+
+Nothing of Windows is in this repository. Without an import the desktop
+still runs and warns, but bare: flat frames without caption buttons, and
+no Start button.
+
+Glass is drawn by the window manager's own compositor (X Composite, Damage
+and Render): what is behind a frame, the taskbar or the Start menu is
+blurred, tinted with the colorization colour and lit like Aero's. It pauses
+while a window is full screen, so games are not composited. `glass = false`
+draws opaque frames, as Windows 7 Basic does. The Windows key opens the
+Start menu, except under Wayland, where the outer desktop has that key
+(`super_opens_start` changes it); the default config pins the browser,
+file manager and terminal found on this system.
 
 ## Run
 
@@ -298,6 +337,13 @@ application with no mapping shows the icon it supplies itself
       wm.rs         window manager, desktop objects, WarpCenter, menus
       import.rs     importer for an OS/2 Warp 4 CD image: ISO 9660, PACK2
                     archives (FTCOMP), LX resources, OS/2 bitmaps and fonts
+    src/scheme/win7/
+      wm.rs         window manager, Aero frames, taskbar, Start menu, menus
+      comp.rs       compositor: blurred glass behind our windows, shadows
+      paint.rs      drawing: nine-grids from the visual style, blur, text
+      config.rs     the scheme's config file
+      import.rs     importer for a Windows 7 DVD image: UDF, WIM, LZX, PE
+                    resources, DIBs
 
 ## Not done yet
 
