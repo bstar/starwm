@@ -2470,7 +2470,7 @@ impl Wm {
     /// keep a place they were put in.
     fn load_files(&mut self) -> Res<()> {
         let n = self.cfg.objects.len();
-        let mut kept: HashMap<PathBuf, (i32, i32)> = HashMap::new();
+        let mut kept = desk::load_places(self.era.id());
         let mut gone = Vec::new();
         for t in self.desk.iter().filter(|t| t.obj >= n) {
             if t.placed {
@@ -4851,6 +4851,13 @@ impl Wm {
                 }
             }
             Drag::Mini { i, moved, .. } => self.mini_release(i, moved)?,
+            Drag::Icon { i, moved: true, .. } => {
+                // A file keeps the place it was put in, across restarts.
+                let t = &self.desk[i.min(self.desk.len().saturating_sub(1))];
+                if let Some(f) = t.obj.checked_sub(self.cfg.objects.len()).and_then(|f| self.files.get(f)) {
+                    desk::save_place(self.era.id(), &f.path, (t.x, t.y));
+                }
+            }
             Drag::Icon { .. } | Drag::None => {}
         }
         Ok(())

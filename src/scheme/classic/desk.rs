@@ -6,6 +6,7 @@
 use super::config::Object;
 use super::Era;
 use crate::apps;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -81,6 +82,42 @@ fn user_dirs_desktop(text: &str) -> Option<PathBuf> {
     let line = text.lines().map(str::trim).find(|l| l.starts_with("XDG_DESKTOP_DIR="))?;
     let v = line["XDG_DESKTOP_DIR=".len()..].trim_matches('"');
     (!v.is_empty()).then(|| expand(v))
+}
+
+/// Where the files dragged on a scheme's desktop were put, by path: kept
+/// in `$XDG_STATE_HOME/starwm/desktop-ID`, a line "X Y PATH" each.
+fn places_file(scheme: &str) -> PathBuf {
+    crate::config::state_home().join("starwm").join(format!("desktop-{scheme}"))
+}
+
+pub fn load_places(scheme: &str) -> HashMap<PathBuf, (i32, i32)> {
+    parse_places(&std::fs::read_to_string(places_file(scheme)).unwrap_or_default())
+}
+
+fn parse_places(text: &str) -> HashMap<PathBuf, (i32, i32)> {
+    let mut m = HashMap::new();
+    for line in text.lines() {
+        let mut f = line.splitn(3, ' ');
+        let (Some(x), Some(y), Some(p)) = (f.next(), f.next(), f.next()) else { continue };
+        if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+            m.insert(PathBuf::from(p), (x, y));
+        }
+    }
+    m
+}
+
+/// Remember where a file was put; forget the files no longer there.
+pub fn save_place(scheme: &str, path: &Path, at: (i32, i32)) {
+    let mut m = load_places(scheme);
+    m.retain(|p, _| p.exists());
+    m.insert(path.to_path_buf(), at);
+    let mut lines: Vec<String> = m.iter().map(|(p, (x, y))| format!("{x} {y} {}", p.display())).collect();
+    lines.sort();
+    let file = places_file(scheme);
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(file, lines.join("\n") + "\n");
 }
 
 /// When the folder last changed: a file came, went or was renamed.
@@ -228,6 +265,14 @@ mod tests {
         assert_eq!(DeskDir::parse("/srv/x"), Some(DeskDir::Path("/srv/x".into())));
         assert_eq!(DeskDir::parse(""), None);
         assert_eq!(DeskDir::parse("/srv/x").unwrap().key(), "/srv/x");
+    }
+
+    #[test]
+    fn reads_places_with_spaces_in_paths() {
+        let m = parse_places("10 20 /home/u/My File.txt\nbad line\n-4 7 /x\n");
+        assert_eq!(m.get(Path::new("/home/u/My File.txt")), Some(&(10, 20)));
+        assert_eq!(m.get(Path::new("/x")), Some(&(-4, 7)));
+        assert_eq!(m.len(), 2);
     }
 
     #[test]
