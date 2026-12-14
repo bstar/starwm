@@ -20,6 +20,8 @@ hayro-jpeg2000 = "0.4"
 serde_json = "1"
 # Outlines and emoji pictures from system fonts, for text the NeXT fonts lack.
 ttf-parser = "0.25"
+# Windows XP's text: TrueType fonts hinted by their own instructions, as GDI did.
+skrifa = "0.46"
 # `starwm wayland`: the compositor half, and a client of the host session.
 smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"] }
 wayland-client = "0.31"

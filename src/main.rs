@@ -8,6 +8,7 @@ mod wallpaper;
 mod clipboard;
 mod config;
 mod desktop;
+mod gdi;
 mod glyphs;
 mod metacity;
 mod hostenv;

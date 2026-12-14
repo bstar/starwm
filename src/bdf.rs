@@ -228,6 +228,11 @@ impl Font {
         Font::with_metrics(glyphs, ascent, descent)
     }
 
+    /// Glyphs drawn elsewhere, with the line's ascent and descent.
+    pub fn from_glyphs(glyphs: HashMap<u32, Glyph>, ascent: i32, descent: i32) -> Font {
+        Font::with_metrics(glyphs, ascent.max(1), descent)
+    }
+
     fn with_metrics(glyphs: HashMap<u32, Glyph>, mut ascent: i32, mut descent: i32) -> Font {
         if ascent == 0 {
             // No metrics given: take them from the glyphs.
