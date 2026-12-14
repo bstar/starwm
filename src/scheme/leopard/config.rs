@@ -1,0 +1,317 @@
+//! The Leopard scheme's line-based configuration file.
+
+pub use crate::config::{in_default_terminal, CommandKey};
+use crate::config::{first, flag, on_path, parse_color, BROWSERS, FILE_MANAGERS, TERMINALS};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A program: an icon on the desktop, or one kept in the Dock.
+#[derive(Clone, Debug)]
+pub struct Object {
+    /// An imported icon (`safari`, `system preferences`), a program's
+    /// themed icon, or a path to a PNG.
+    pub icon: String,
+    pub title: String,
+    /// WM_CLASS names (instance or class, case-insensitive) of its windows:
+    /// they belong to its Dock icon.
+    pub classes: Vec<String>,
+    /// A command line, or `@finder`, `@applications`, `@downloads`,
+    /// `@documents`, `@trash`, `@computer`.
+    pub command: String,
+}
+
+pub struct Config {
+    pub background: u32,
+    pub command_key: CommandKey,
+    /// Cmd+Q, Cmd+W, Cmd+M, Cmd+H and Cmd+Tab, with the command key.
+    pub mac_keys: bool,
+    /// Shadows and a see-through menu bar, drawn by our own compositor.
+    pub compositing: bool,
+    /// The menu bar lets the desktop picture through.
+    pub translucent_menu_bar: bool,
+    /// Dock icons, in pixels, and how big they grow under the pointer.
+    pub dock_size: i32,
+    pub magnification: bool,
+    pub magnified_size: i32,
+    /// The em of interface text, in pixels: 13 is Lucida Grande in windows'
+    /// titles; menus are a pixel larger.
+    pub font_size: f32,
+    /// Font announced to toolkit applications (GTK, Chromium) over XSETTINGS.
+    pub app_font: Option<String>,
+    /// Keep the outer desktop's portal away from programs in this session.
+    pub hide_portal: bool,
+    /// Frames a second, or None to follow the monitor.
+    pub refresh_rate: Option<f32>,
+    /// An imported desktop picture's name, or a path to a JPEG or PNG.
+    pub wallpaper: Option<String>,
+    pub objects: Vec<Object>,
+    pub dock: Vec<Object>,
+    /// WM_CLASS -> icon name, for programs that have no object.
+    pub icons: Vec<(String, String)>,
+}
+
+pub fn data_dir() -> PathBuf {
+    super::data_dir()
+}
+
+pub fn config_path() -> PathBuf {
+    crate::config::config_path("starwm/leopard", "STARWM_LEOPARD_CONFIG")
+}
+
+/// The program a command line runs, for its themed icon.
+fn prog(cmd: &str) -> String {
+    let p = cmd.split_whitespace().next().unwrap_or("");
+    p.rsplit('/').next().unwrap_or(p).trim_end_matches("-stable").to_string()
+}
+
+/// A text editor and a calculator, if there are any.
+const EDITORS: &[(&str, &str)] = &[
+    ("gnome-text-editor", "gnome-text-editor"),
+    ("gedit", "gedit"),
+    ("mousepad", "mousepad"),
+    ("kate", "kate"),
+    ("kwrite", "kwrite"),
+    ("xed", "xed"),
+    ("pluma", "pluma"),
+];
+const CALCULATORS: &[(&str, &str)] =
+    &[("gnome-calculator", "gnome-calculator"), ("galculator", "galculator"), ("kcalc", "kcalc"), ("qalculate-gtk", "qalculate-gtk")];
+
+/// A fresh Leopard desktop: the hard disk on the desktop, and a Dock of
+/// the programs Apple kept there, each pointed at the closest Linux
+/// program installed here.
+fn default_lines() -> Vec<String> {
+    let files = FILE_MANAGERS.iter().find(|f| on_path(f)).copied();
+    let mut out = Vec::new();
+    let mut push = |kind: &str, icon: &str, title: &str, classes: &str, cmd: Option<String>| match cmd {
+        Some(cmd) => out.push(format!("{kind} {icon} | {title} | {classes} | {cmd}")),
+        None => out.push(format!("# {kind} {icon} | {title} | WM_CLASS | command")),
+    };
+    push("object", "internal", "Macintosh HD", "", Some("@computer".into()));
+    push("dock", "finder", "Finder", files.unwrap_or(""), Some("@finder".into()));
+    if let Some((cmd, classes)) = first(BROWSERS) {
+        push("dock", "safari", "Safari", classes, Some(cmd.to_string()));
+    }
+    if let Some((cmd, classes)) = first(TERMINALS) {
+        push("dock", "terminal", "Terminal", classes, Some(cmd.to_string()));
+    }
+    if let Some((cmd, classes)) = first(EDITORS) {
+        push("dock", "textedit", "TextEdit", classes, Some(cmd.to_string()));
+    }
+    if let Some((cmd, classes)) = first(CALCULATORS) {
+        push("dock", "calculator", "Calculator", classes, Some(cmd.to_string()));
+    }
+    push("dock", "system preferences", "System Preferences", "", Some("@preferences".into()));
+    push("dock", "applicationsfoldericon", "Applications", "", Some("@applications".into()));
+    push("dock", "downloadsfolder", "Downloads", "", Some("@downloads".into()));
+    out
+}
+
+fn default_text() -> String {
+    let mut s = String::from(
+        "# starwm configuration for the Mac OS X Leopard scheme\n\
+         #\n\
+         # background   = #RRGGBB    desktop colour, behind a picture that does not fill the screen\n\
+         # wallpaper    = NAME|PATH|none  an imported desktop picture (see `starwm icons leopard`)\n\
+         #                          or a JPEG or PNG, filling the screen\n\
+         # compositing  = true|false window shadows and the see-through menu bar\n\
+         # translucent_menu_bar = true|false\n\
+         # dock_size    = PIXELS    the Dock's icons (32 to 96)\n\
+         # magnification = true|false the Dock's icons grow under the pointer\n\
+         # magnified_size = PIXELS  how big they grow (up to 128)\n\
+         # command_key  = alt|super|none   the Command key: with F (full screen), with the left\n\
+         #                          button to move a window from anywhere, with the right to size it\n\
+         # mac_keys     = true|false Command+Q quit, +W close, +M minimize, +H hide, +Tab next program\n\
+         # font_size    = PIXELS    the em of window titles; 13 is Lucida Grande as Leopard has it\n\
+         # app_font     = FAMILY SIZE menu and dialog font given to GTK and Chromium programs\n\
+         # hide_portal  = true|false hide the outer desktop's portal, so file dialogs open in here\n\
+         # refresh_rate = auto|HZ   frames a second; auto follows the monitor (niri)\n\
+         #\n\
+         # object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+         #     An icon on the desktop, placed down the right edge in this order.\n\
+         # dock ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+         #     A program kept in the Dock; its windows belong to its icon. ICON names an\n\
+         #     imported icon (see `starwm icons leopard`), a program's themed icon, or a PNG.\n\
+         #     COMMAND is a command line, or @finder, @preferences, @computer, and for a\n\
+         #     stack on the right of the Dock, @applications, @downloads, @documents.\n\
+         # icon WM_CLASS = ICON\n\
+         #     The icon for a program that has no object.\n\
+         \n\
+         wallpaper = aurora\n\
+         compositing = true\n\
+         dock_size = 48\n\
+         magnification = true\n\
+         magnified_size = 80\n\
+         command_key = super\n\
+         mac_keys = true\n\
+         font_size = 13\n\n",
+    );
+    for l in default_lines() {
+        s.push_str(&l);
+        s.push('\n');
+    }
+    s
+}
+
+fn parse_object(rest: &str) -> Option<Object> {
+    let f: Vec<&str> = rest.splitn(4, '|').map(str::trim).collect();
+    if f.len() != 4 || f[0].is_empty() || f[3].is_empty() {
+        return None;
+    }
+    let mut classes: Vec<String> = f[2].split(',').map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
+    if classes.is_empty() && !f[3].starts_with('@') {
+        classes.push(prog(f[3]).to_lowercase());
+    }
+    let title = if f[1].is_empty() { f[0] } else { f[1] };
+    Some(Object { icon: f[0].to_string(), title: title.to_string(), classes, command: f[3].to_string() })
+}
+
+pub fn parse(text: &str) -> Config {
+    let mut cfg = Config {
+        background: 0xFF3A_6EA5,
+        command_key: CommandKey::Super,
+        mac_keys: true,
+        compositing: true,
+        translucent_menu_bar: true,
+        dock_size: 48,
+        magnification: true,
+        magnified_size: 80,
+        font_size: 13.0,
+        app_font: None,
+        hide_portal: true,
+        refresh_rate: None,
+        wallpaper: Some("aurora".to_string()),
+        objects: Vec::new(),
+        dock: Vec::new(),
+        icons: Vec::new(),
+    };
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("object ") {
+            if let Some(o) = parse_object(rest) {
+                cfg.objects.push(o);
+                continue;
+            }
+        } else if let Some(rest) = line.strip_prefix("dock ") {
+            if let Some(o) = parse_object(rest) {
+                cfg.dock.push(o);
+                continue;
+            }
+        } else if let Some(rest) = line.strip_prefix("icon ") {
+            if let Some((k, v)) = rest.split_once('=') {
+                cfg.icons.push((k.trim().to_lowercase(), v.trim().to_string()));
+                continue;
+            }
+        } else if let Some((k, v)) = line.split_once('=') {
+            let v = v.trim();
+            let px = |v: &str, lo: i32, hi: i32| v.parse::<i32>().ok().filter(|s| (lo..=hi).contains(s));
+            let ok = match k.trim() {
+                "background" => parse_color(v).map(|c| cfg.background = c).is_some(),
+                "command_key" => CommandKey::parse(v).map(|k| cfg.command_key = k).is_some(),
+                "mac_keys" => flag(v, &mut cfg.mac_keys),
+                "compositing" => flag(v, &mut cfg.compositing),
+                "translucent_menu_bar" => flag(v, &mut cfg.translucent_menu_bar),
+                "dock_size" => px(v, 32, 96).map(|s| cfg.dock_size = s).is_some(),
+                "magnification" => flag(v, &mut cfg.magnification),
+                "magnified_size" => px(v, 32, 128).map(|s| cfg.magnified_size = s).is_some(),
+                "font_size" => v.parse::<f32>().ok().filter(|s| (8.0..=40.0).contains(s)).map(|s| cfg.font_size = s).is_some(),
+                "wallpaper" => {
+                    cfg.wallpaper = (!v.is_empty() && v != "none").then(|| v.to_string());
+                    true
+                }
+                "hide_portal" => flag(v, &mut cfg.hide_portal),
+                "refresh_rate" => match v {
+                    "auto" => {
+                        cfg.refresh_rate = None;
+                        true
+                    }
+                    _ => v.parse::<f32>().ok().filter(|r| (10.0..=1000.0).contains(r)).map(|r| cfg.refresh_rate = Some(r)).is_some(),
+                },
+                "app_font" => {
+                    cfg.app_font = (!v.is_empty()).then(|| v.to_string());
+                    true
+                }
+                _ => false,
+            };
+            if ok {
+                continue;
+            }
+        }
+        eprintln!("starwm: config line {} ignored: {}", n + 1, raw);
+    }
+    cfg.magnified_size = cfg.magnified_size.max(cfg.dock_size);
+    cfg
+}
+
+/// Load the config, writing a commented default on first run.
+pub fn load() -> Config {
+    let path = config_path();
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => {
+            let t = default_text();
+            if let Some(dir) = path.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            if fs::write(&path, &t).is_ok() {
+                eprintln!("starwm: wrote default config to {}", path.display());
+            }
+            t
+        }
+    };
+    parse(&text)
+}
+
+/// An imported icon, at `size` pixels if the original has that size.
+pub fn icon_path(data: &Path, name: &str, size: i32) -> Option<PathBuf> {
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        return p.is_file().then_some(p);
+    }
+    let name = name.trim_end_matches(".png").to_lowercase();
+    let dir = data.join("icons");
+    [dir.join(format!("{name}-{size}.png")), dir.join(format!("{name}.png"))].into_iter().find(|p| p.is_file())
+}
+
+/// An imported desktop picture, or a JPEG or PNG.
+pub fn wallpaper_path(data: &Path, name: &str) -> Option<PathBuf> {
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        return p.is_file().then_some(p);
+    }
+    let p = data.join("backgrounds").join(format!("{}.jpg", name.trim_end_matches(".jpg").to_lowercase()));
+    p.is_file().then_some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_dock_and_settings() {
+        let c = parse(
+            "background = #102030\ncommand_key = alt\ncompositing = false\ndock_size = 40\n\
+             magnification = false\nmagnified_size = 36\nwallpaper = none\n\
+             object internal | Macintosh HD | | @computer\n\
+             dock safari | Safari | Navigator | /usr/bin/firefox --new-window\nicon Gimp = preview\n",
+        );
+        assert_eq!(c.background, 0xFF10_2030);
+        assert_eq!(c.command_key, CommandKey::Alt);
+        assert!(!c.compositing && c.mac_keys && !c.magnification && c.wallpaper.is_none());
+        assert_eq!((c.dock_size, c.magnified_size), (40, 40));
+        assert_eq!(c.objects[0].command, "@computer");
+        assert_eq!((c.dock[0].title.as_str(), c.dock[0].classes[0].as_str()), ("Safari", "navigator"));
+        assert_eq!(c.icons, vec![("gimp".to_string(), "preview".to_string())]);
+    }
+
+    #[test]
+    fn the_default_text_parses_cleanly() {
+        let c = parse(&default_text());
+        assert_eq!(c.wallpaper.as_deref(), Some("aurora"));
+        assert!(c.dock.iter().any(|o| o.command == "@applications"));
+        assert_eq!(c.objects[0].title, "Macintosh HD");
+    }
+}

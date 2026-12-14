@@ -1,7 +1,9 @@
 //! Mac OS X 10.5 Leopard: the translucent menu bar with the Apple menu,
 //! Aqua windows with their traffic lights and deep shadows, and the Dock.
 
+pub mod config;
 pub mod import;
+pub mod wm;
 
 use super::{Look, Scheme};
 use std::path::PathBuf;
@@ -14,7 +16,12 @@ pub const SCHEME: Scheme = Scheme {
     id: "leopard",
     name: "Mac OS X Leopard",
     nested_size: "1440x900",
-    run: || Err("the Leopard desktop is not written yet; `starwm import leopard` is".into()),
+    run: || {
+        let mut w = wm::Wm::new()?;
+        crate::desktop::publish(&SCHEME);
+        w.run()?;
+        Ok(w.restart)
+    },
     import: |source| {
         let dest = data_dir();
         let s = import::run(source, &dest).map_err(|e| e.to_string())?;
