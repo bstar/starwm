@@ -1,7 +1,9 @@
 //! Windows 7: Aero glass frames, the taskbar and its Start button, and the
 //! Start menu.
 
+pub mod comp;
 pub mod import;
+pub mod paint;
 
 use super::{Look, Scheme};
 use std::path::PathBuf;
