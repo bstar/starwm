@@ -5,7 +5,7 @@
 use crate::apps::{self, App};
 use crate::bdf::Font;
 use crate::canvas::{Image, BLACK, GREY, SHADOW, WHITE};
-use super::config::{self, CommandKey, Config, Object};
+use super::config::{self, CommandKey, Config, Fit, Object};
 use crate::scheme::rootless::{self, Rootless};
 use std::collections::HashMap;
 use std::error::Error;
@@ -316,6 +316,8 @@ enum Action {
     Open(ObjRef),
     /// Become another scheme.
     Scheme(&'static str),
+    /// Write a setting to the config file and apply it.
+    Set(&'static str, String),
 }
 
 #[derive(Clone, PartialEq)]
@@ -325,15 +327,17 @@ struct MenuItem {
     key: &'static str,
     action: Option<Action>,
     enabled: bool,
+    /// Drawn with a check mark: the current choice.
+    checked: bool,
     sub: Vec<MenuItem>,
 }
 
 fn item(label: &str, key: &'static str, action: Action) -> MenuItem {
-    MenuItem { label: label.to_string(), key, action: Some(action), enabled: true, sub: Vec::new() }
+    MenuItem { label: label.to_string(), key, action: Some(action), enabled: true, checked: false, sub: Vec::new() }
 }
 
 fn separator() -> MenuItem {
-    MenuItem { label: String::new(), key: "", action: None, enabled: false, sub: Vec::new() }
+    MenuItem { label: String::new(), key: "", action: None, enabled: false, checked: false, sub: Vec::new() }
 }
 
 /// One pop-up on screen: the menu, or a submenu hanging off the level
@@ -1672,9 +1676,8 @@ impl Wm {
             .wallpaper
             .as_deref()
             .and_then(|name| config::wallpaper_path(&self.assets.dir, name))
-            .and_then(|p| apps::load_png(&p))
-            .filter(|img| img.w > 0 && img.h > 0)
-            .map(|img| if (img.w, img.h) == (self.sw, self.sh) { img } else { img.scaled(self.sw, self.sh) });
+            .and_then(|p| crate::wallpaper::load(&p))
+            .map(|img| crate::wallpaper::compose(&img, self.cfg.fit, self.sw, self.sh, self.cfg.background));
         if self.wall_pix != NONE {
             self.conn.free_pixmap(self.wall_pix)?;
             self.wall_pix = NONE;
@@ -2438,6 +2441,18 @@ impl Wm {
                 }
             }
             Action::Open(r) => self.open_object(r)?,
+            Action::Set(key, value) => {
+                config::save_setting(key, &value);
+                match key {
+                    "wallpaper" => self.cfg.wallpaper = (value != "none").then_some(value),
+                    "wallpaper_style" => self.cfg.fit = Fit::parse(&value).unwrap_or(self.cfg.fit),
+                    _ => {}
+                }
+                self.set_wallpaper()?;
+                for i in 0..self.desk.len() {
+                    self.draw_desk_icon(i)?;
+                }
+            }
         }
         Ok(())
     }
@@ -2453,8 +2468,13 @@ impl Wm {
         items.iter().map(|it| if it.label.is_empty() { 6 } else { self.item_h() }).sum()
     }
 
+    /// Where a menu's labels start: further in when any choice is checked.
+    fn label_x(items: &[MenuItem]) -> i32 {
+        if items.iter().any(|i| i.checked) { 20 } else { 12 }
+    }
+
     fn menu_size(&self, items: &[MenuItem]) -> (i32, i32) {
-        let mut w = 60;
+        let mut w = 60 + Self::label_x(items) - 12;
         for it in items {
             let extra = if !it.sub.is_empty() {
                 20
@@ -2463,7 +2483,7 @@ impl Wm {
             } else {
                 0
             };
-            w = w.max(self.bold.width(&it.label) + 24 + extra);
+            w = w.max(self.bold.width(&it.label) + Self::label_x(items) + 12 + extra);
         }
         (w + 6, self.items_h(items) + 6)
     }
@@ -2501,17 +2521,19 @@ impl Wm {
         }
         let mut items = vec![item("Programs", "", Action::Programs)];
         if !open.is_empty() {
-            items.push(MenuItem { label: "Open".to_string(), key: "", action: None, enabled: true, sub: open });
+            items.push(MenuItem { sub: open, action: None, ..item("Open", "", Action::Programs) });
         }
         items.extend([
             item("Window list", if self.cfg.pm_keys { "Ctrl+Esc" } else { "" }, Action::WindowList),
             separator(),
             item("Cascade", "", Action::Cascade),
+            self.background_menu(),
             MenuItem {
                 label: "Desktop scheme".to_string(),
                 key: "",
                 action: None,
                 enabled: true,
+                checked: false,
                 sub: crate::scheme::menu(super::SCHEME.id)
                     .map(|(id, name, current)| MenuItem { enabled: !current, ..item(name, "", Action::Scheme(id)) })
                     .collect(),
@@ -2520,6 +2542,37 @@ impl Wm {
             item("Shut down...", "", Action::ShutDown),
         ]);
         items
+    }
+
+    /// The desktop's bitmap and how it is laid on the screen, as the
+    /// Background page of the desktop's settings offered them.
+    fn background_menu(&self) -> MenuItem {
+        let current = self.cfg.wallpaper.as_deref().map(|w| w.trim_end_matches(".png").to_lowercase());
+        let pick = |label: &str, key: &str, on: bool| MenuItem { checked: on, ..item(label, "", Action::Set("wallpaper", key.to_string())) };
+        let mut sub = vec![pick("None", "none", current.is_none())];
+        // A long list is cut into runs that fit the screen, each named
+        // by the letters it spans.
+        let pictures = crate::wallpaper::pictures(&self.assets.dir);
+        let per = ((self.sh - 12) / self.item_h()).clamp(8, 30) as usize;
+        let groups = pictures.len().div_ceil(per);
+        let per = pictures.len().div_ceil(groups.max(1)).max(1);
+        for run in pictures.chunks(per) {
+            let items: Vec<MenuItem> =
+                run.iter().map(|p| pick(&p.label, &p.key, current.as_deref() == Some(p.key.as_str()))).collect();
+            if groups == 1 {
+                sub.extend(items);
+                continue;
+            }
+            let initial = |p: &crate::wallpaper::Picture| p.label.chars().next().unwrap_or('?').to_ascii_uppercase();
+            let label = format!("{} - {}", initial(&run[0]), initial(&run[run.len() - 1]));
+            let checked = items.iter().any(|i| i.checked);
+            sub.push(MenuItem { sub: items, action: None, checked, ..item(&label, "", Action::Programs) });
+        }
+        sub.push(separator());
+        for (label, f) in [("Normal", Fit::Center), ("Tiled", Fit::Tile), ("Scaled", Fit::Stretch)] {
+            sub.push(MenuItem { checked: self.cfg.fit == f, ..item(label, "", Action::Set("wallpaper_style", f.key().to_string())) });
+        }
+        MenuItem { sub, action: None, ..item("Background", "", Action::Programs) }
     }
 
     fn open_menu(&mut self, items: Vec<MenuItem>, x: i32, y: i32, target: Option<Window>, time: u32) -> Res<()> {
@@ -2589,6 +2642,7 @@ impl Wm {
         img.bevel(0, 0, w, h, GREY, BLACK);
         img.bevel(1, 1, w - 2, h - 2, WHITE, SHADOW);
         let ih = self.item_h();
+        let lx = Self::label_x(items);
         let mut y = 3;
         for (i, it) in items.iter().enumerate() {
             if it.label.is_empty() {
@@ -2605,9 +2659,19 @@ impl Wm {
             let base = Self::baseline(&self.bold, y, ih);
             if !it.enabled {
                 // Unavailable choices are embossed.
-                img.text(&self.bold, 13, base + 1, &it.label, WHITE);
+                img.text(&self.bold, lx + 1, base + 1, &it.label, WHITE);
             }
-            img.text(&self.bold, 12, base, &it.label, ink);
+            img.text(&self.bold, lx, base, &it.label, ink);
+            if it.checked {
+                // A check mark in the margin before the choice.
+                let (cx, cy) = (6, y + ih / 2);
+                for k in 0..3 {
+                    img.fill(cx + k, cy - 1 + k, 1, 2, ink);
+                }
+                for k in 0..5 {
+                    img.fill(cx + 3 + k, cy + 1 - k, 1, 2, ink);
+                }
+            }
             if !it.sub.is_empty() {
                 // Submenu arrow.
                 let (ax, ay) = (w - 14, y + ih / 2 - 4);

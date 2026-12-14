@@ -4,6 +4,7 @@ pub use crate::config::{in_default_terminal, CommandKey};
 use crate::config::{first, flag, in_terminal, on_path, parse_color, BROWSERS, FILE_MANAGERS, GUI_EDITORS, TERMINALS, TERMINAL_EDITORS};
 use std::fs;
 use std::path::{Path, PathBuf};
+pub use crate::wallpaper::Fit;
 
 /// A program object: an icon on the desktop or in the WarpCenter tray.
 #[derive(Clone, Debug)]
@@ -35,6 +36,8 @@ pub struct Config {
     /// The desktop's bitmap: the name of an imported background or a path
     /// to a PNG.
     pub wallpaper: Option<String>,
+    /// How that bitmap meets the screen.
+    pub fit: Fit,
     pub objects: Vec<Object>,
     pub tray: Vec<Object>,
     /// WM_CLASS -> icon name, for programs that have no object.
@@ -83,7 +86,8 @@ fn default_text() -> String {
          #\n\
          # background  = #RRGGBB     desktop colour\n\
          # wallpaper   = NAME|PATH|none   the desktop's bitmap: an imported background\n\
-         #                           (see `starwm icons warp`) or a PNG, stretched to the screen\n\
+         #                           (see `starwm icons warp`) or a PNG\n\
+         # wallpaper_style = center|tile|stretch   Normal, Tiled or Scaled, as the Background page had them\n\
          # command_key = alt|super|none   modifier for Space (programs), F or Home (full screen),\n\
          #                           and for moving (left button) and sizing (right button) a window from anywhere\n\
          # pm_keys     = true|false  Alt+F4 close, Ctrl+Esc window list, Alt+Esc next window,\n\
@@ -108,6 +112,7 @@ fn default_text() -> String {
          \n\
          background = #1C3F6E\n\
          wallpaper = dtopbgnd\n\
+         wallpaper_style = stretch\n\
          command_key = alt\n\
          pm_keys = true\n\
          smooth_fonts = false\n\
@@ -147,6 +152,7 @@ pub fn parse(text: &str) -> Config {
         app_font: None,
         hide_portal: true,
         wallpaper: Some("dtopbgnd".to_string()),
+        fit: Fit::Stretch,
         objects: Vec::new(),
         tray: Vec::new(),
         icons: Vec::new(),
@@ -186,6 +192,7 @@ pub fn parse(text: &str) -> Config {
                     cfg.wallpaper = (!v.is_empty() && v != "none").then(|| v.to_string());
                     true
                 }
+                "wallpaper_style" => Fit::parse(v).map(|f| cfg.fit = f).is_some(),
                 "hide_portal" => flag(v, &mut cfg.hide_portal),
                 "app_font" => {
                     cfg.app_font = (!v.is_empty()).then(|| v.to_string());
@@ -200,6 +207,11 @@ pub fn parse(text: &str) -> Config {
         eprintln!("starwm: config line {} ignored: {}", n + 1, raw);
     }
     cfg
+}
+
+/// Write one setting to the config file, as the desktop's menus do.
+pub fn save_setting(key: &str, value: &str) {
+    crate::config::save_setting(&config_path(), default_text, key, value);
 }
 
 /// Load the config, writing a commented default on first run.
