@@ -4539,7 +4539,7 @@ impl Wm {
         if self.dialog.as_ref().is_some_and(|d| d.win == e.event) {
             return self.dialog_release(rx, ry);
         }
-        if self.is_progman(e.event) && e.detail == 1 {
+        if self.is_progman(e.event) && e.detail == 1 && matches!(self.drag, Drag::None) {
             return self.pm_release();
         }
         // The right button ends only the resize it can begin.

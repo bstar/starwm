@@ -601,6 +601,19 @@ impl Wm {
         if self.focused != Some(win) {
             self.focus(Some(win))?;
         }
+        // The command key: move it with the left button, size it with the
+        // right, as any other window.
+        if self.cmd_mask != 0 && u16::from(e.state) & self.cmd_mask != 0 {
+            if let Some(c) = self.idx(win).map(|i| &self.clients[i]) {
+                if e.detail == 1 && !c.fullscreen && !c.maximized {
+                    self.drag = Drag::Move { win, dx: rx - c.x, dy: ry - c.y, sx: rx, sy: ry, moved: false };
+                    return Ok(());
+                }
+                if e.detail == 3 && self.resize_by_key(win, u16::from(e.state), rx, ry)? {
+                    return Ok(());
+                }
+            }
+        }
         if e.detail != 1 {
             return self.draw_progman();
         }
