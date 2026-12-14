@@ -217,6 +217,16 @@ impl Wm {
         within(l.trash, SLOT).then_some(TbHit::Trash)
     }
 
+    /// A menu bar's titles on the screen, x and width, and its top and
+    /// height: GNOME's top panel, or Program Manager's.
+    fn bar_titles(&self) -> (Vec<(i32, i32)>, i32, i32) {
+        match self.era {
+            Era::Hoary => (self.top_layout().menus, 0, PANEL_H),
+            Era::Win31 => self.pm_titles(),
+            _ => (Vec::new(), 0, 0),
+        }
+    }
+
     /// The menu bar's menu that is open.
     fn bar_open(&self) -> Option<usize> {
         match self.menu.as_ref().map(|m| m.kind) {
@@ -452,16 +462,21 @@ impl Wm {
         if self.bar_open() == Some(k) {
             return self.close_menu();
         }
-        let items = match k {
-            0 => self.applications_menu(),
-            1 => self.places_menu(),
+        let items = match (self.era, k) {
+            (Era::Win31, _) => self.pm_menu(k),
+            (_, 0) => self.applications_menu(),
+            (_, 1) => self.places_menu(),
             _ => self.gnome_system_menu(),
         };
-        let x = self.top_layout().menus[k].0;
-        self.open_menu_kind(items, x, PANEL_H, None, time, MenuKind::Bar(k))?;
+        let (titles, top, h) = self.bar_titles();
+        let Some(&(x, _)) = titles.get(k) else { return Ok(()) };
+        self.open_menu_kind(items, x, top + h, None, time, MenuKind::Bar(k))?;
         // The pointer may already be on it: a press-drag-release picks.
         if let Some(m) = self.menu.as_mut() {
             m.armed = false;
+        }
+        if self.era == Era::Win31 {
+            return self.draw_progman();
         }
         self.draw_panels()
     }
@@ -470,11 +485,11 @@ impl Wm {
     /// that one instead.
     pub(super) fn bar_track(&mut self, rx: i32, ry: i32) -> Res<bool> {
         let Some(open) = self.bar_open() else { return Ok(false) };
-        if !(0..PANEL_H).contains(&ry) {
+        let (titles, top, h) = self.bar_titles();
+        if !(top..top + h).contains(&ry) {
             return Ok(false);
         }
-        let l = self.top_layout();
-        match l.menus.iter().position(|&(x, w)| (x..x + w).contains(&rx)) {
+        match titles.iter().position(|&(x, w)| (x..x + w).contains(&rx)) {
             Some(k) if k != open => {
                 self.open_bar(k, CURRENT_TIME)?;
                 Ok(true)
@@ -487,11 +502,11 @@ impl Wm {
     /// A press on the menu bar while one of its menus is open: the same
     /// title closes it, another opens its own.
     pub(super) fn bar_press(&mut self, rx: i32, ry: i32, time: u32) -> Res<bool> {
-        if self.bar_open().is_none() || !(0..PANEL_H).contains(&ry) {
+        let (titles, top, h) = self.bar_titles();
+        if self.bar_open().is_none() || !(top..top + h).contains(&ry) {
             return Ok(false);
         }
-        let l = self.top_layout();
-        match l.menus.iter().position(|&(x, w)| (x..x + w).contains(&rx)) {
+        match titles.iter().position(|&(x, w)| (x..x + w).contains(&rx)) {
             Some(k) => {
                 self.open_bar(k, time)?;
                 Ok(true)

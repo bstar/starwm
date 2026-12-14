@@ -74,6 +74,37 @@ fn import(era: Era, source: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+pub const WIN311: super::Scheme = super::Scheme {
+    id: "win311",
+    name: "Windows for Workgroups 3.11",
+    nested_size: "1024x768",
+    run: || {
+        let mut w = wm::Wm::new(Era::Win31)?;
+        crate::desktop::publish(&WIN311);
+        w.run()?;
+        Ok(w.restart)
+    },
+    import: |s| import(Era::Win31, s),
+    data_dir: || Era::Win31.data_dir(),
+    icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
+    look: super::Look {
+        chrome: "win311",
+        theme: "windows-311",
+        desktop: 0xC0C0C0,
+        face: 0xC0C0C0,
+        light: 0xFFFFFF,
+        shadow: 0x808080,
+        text: 0x000000,
+        title_bg: 0x000080,
+        title_fg: 0xFFFFFF,
+        title_inactive_bg: 0xFFFFFF,
+        title_inactive_fg: 0x000000,
+        select_bg: 0x000080,
+        select_fg: 0xFFFFFF,
+        font: "System",
+    },
+};
+
 pub const WIN98: super::Scheme = super::Scheme {
     id: "win98",
     name: "Windows 98",

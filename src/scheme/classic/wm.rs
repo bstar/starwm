@@ -11,6 +11,8 @@ use super::Era;
 use crate::apps::{self, App};
 
 mod gnome;
+mod progman;
+use progman::{PmOp, Progman};
 use crate::bdf::Font;
 use crate::canvas::Image;
 use crate::scheme::rootless::{self, Rootless};
@@ -58,6 +60,11 @@ const SM_SMALL_ROW: i32 = 22;
 /// Pop-up menus.
 const MENU_ROW: i32 = 17;
 const MENU_SEP: i32 = 9;
+/// Windows 3.1: a row of a menu in the System font, and a separator.
+const MENU_ROW31: i32 = 18;
+const MENU_SEP31: i32 = 8;
+/// Where its labels start: room for a check mark.
+const MENU_X31: i32 = 14;
 const DOUBLE_CLICK_MS: u32 = 400;
 /// The Start button, and a Quick Launch button.
 const START_W: i32 = 54;
@@ -384,6 +391,8 @@ struct MiniIcon {
     x: i32,
     y: i32,
     placed: bool,
+    /// Its title is highlighted: the icon last clicked.
+    selected: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -460,6 +469,8 @@ enum Action {
     MoveTo(u32),
     /// GNOME: the workspace before or after this one.
     StepWorkspace(i32),
+    /// Windows 3.1: one of Program Manager's.
+    Pm(PmOp),
 }
 
 #[derive(Clone, PartialEq)]
@@ -858,6 +869,8 @@ pub struct Wm {
     desk: Vec<DeskIcon>,
     /// Windows 3.1: the icons of minimized windows.
     minis: Vec<MiniIcon>,
+    /// Windows 3.1: Program Manager.
+    progman: Option<Progman>,
     /// The desktop's picture, at the size of the screen.
     wall: Option<Image>,
     wall_pix: Pixmap,
@@ -1007,6 +1020,7 @@ impl Wm {
             focus_seq: 0,
             desk: Vec::new(),
             minis: Vec::new(),
+            progman: None,
             wall: None,
             wall_pix: NONE,
             taskbar: None,
@@ -1059,6 +1073,9 @@ impl Wm {
             if iconic {
                 wm.minimize(w)?;
             }
+        }
+        if era == Era::Win31 {
+            wm.create_progman()?;
         }
         wm.sync()?;
         wm.conn.flush()?;
@@ -1640,7 +1657,9 @@ impl Wm {
             true,
         )?;
         c.frame = frame;
-        self.conn.change_save_set(SetMode::INSERT, win)?;
+        if !self.is_progman(win) {
+            self.conn.change_save_set(SetMode::INSERT, win)?;
+        }
         self.conn.configure_window(
             win,
             &ConfigureWindowAux::new().border_width(0).width(c.w as u32).height(c.h as u32),
@@ -1655,7 +1674,9 @@ impl Wm {
         // Not the wheel: a grab on it makes the pointer seem to leave and
         // re-enter the windows inside the client at every notch, and GTK
         // forgets where the wheel was each time it does.
-        for button in [ButtonIndex::M1, ButtonIndex::M2, ButtonIndex::M3] {
+        // Program Manager is ours, and takes its clicks itself.
+        let buttons = if self.is_progman(win) { &[][..] } else { &[ButtonIndex::M1, ButtonIndex::M2, ButtonIndex::M3][..] };
+        for &button in buttons {
             self.conn.grab_button(false, win, EventMask::BUTTON_PRESS, GrabMode::SYNC, GrabMode::ASYNC, NONE, NONE, button, ModMask::ANY)?;
         }
         self.conn.map_window(win)?;
@@ -1690,6 +1711,7 @@ impl Wm {
         let c = self.clients.remove(i);
         self.order.retain(|&w| w != win);
         self.shown_desktop.retain(|&w| w != win);
+        self.remove_mini(win)?;
         if !destroyed {
             self.conn.reparent_window(win, self.root, (c.x + c.left()) as i16, (c.y + c.top()) as i16)?;
             self.conn.change_save_set(SetMode::DELETE, win)?;
@@ -1899,6 +1921,19 @@ impl Wm {
         if old != self.focused {
             for i in 0..self.clients.len() {
                 self.draw_frame(i)?;
+            }
+            if self.era == Era::Win31 {
+                // The icon whose title was lit is no longer the active one.
+                if self.focused.is_some() {
+                    for k in 0..self.minis.len() {
+                        if std::mem::take(&mut self.minis[k].selected) {
+                            self.draw_mini(k)?;
+                        }
+                    }
+                }
+                if old.is_some_and(|w| self.is_progman(w)) || self.focused.is_some_and(|w| self.is_progman(w)) {
+                    self.draw_progman()?;
+                }
             }
         }
         Ok(())
@@ -2208,7 +2243,8 @@ impl Wm {
     /// The icon of a program that has none of its own.
     fn generic(&self) -> &'static str {
         match self.era {
-            Era::Win31 => "progman-1",
+            // The window Program Manager shows for a program with no icon.
+            Era::Win31 => "progman-2",
             Era::Hoary => "gnome-mime-application-x-executable",
             _ => "shell32-3",
         }
@@ -2462,6 +2498,7 @@ impl Wm {
             "@tasks" => return self.do_action(Action::Tasks, None),
             "@computer" => return self.do_action(Action::Computer, None),
             "@help" => return self.do_action(Action::Help, None),
+            "@properties" => return self.do_action(Action::Properties, None),
             c if c.starts_with('@') => return Ok(()),
             _ => {}
         }
@@ -3232,7 +3269,11 @@ impl Wm {
 
     // ---- window operations ----------------------------------------------
 
-    fn close(&self, win: Window) -> Res<()> {
+    fn close(&mut self, win: Window) -> Res<()> {
+        // Closing Program Manager ends the session, as it did.
+        if self.is_progman(win) {
+            return self.do_action(Action::ShutDown, None);
+        }
         let Some(i) = self.idx(win) else { return Ok(()) };
         if self.clients[i].wm_delete {
             let ev = ClientMessageEvent::new(
@@ -3266,12 +3307,16 @@ impl Wm {
         if self.focused == Some(win) {
             self.focus_top()?;
         }
+        if self.era == Era::Win31 {
+            self.add_mini(win)?;
+        }
         self.sync()
     }
     fn unminimize(&mut self, win: Window) -> Res<()> {
         self.go_to_ws_of(win)?;
         let Some(i) = self.idx(win) else { return Ok(()) };
         self.clients[i].mini = false;
+        self.remove_mini(win)?;
         self.show(i, true)?;
         self.focus(Some(win))?;
         self.sync()?;
@@ -3379,6 +3424,7 @@ impl Wm {
     fn do_action(&mut self, action: Action, target: Option<Window>) -> Res<()> {
         let client = target.and_then(|w| self.idx(w));
         match action {
+            Action::Pm(op) => self.pm_action(op)?,
             Action::Minimize => {
                 if let Some(w) = target {
                     self.minimize(w)?;
@@ -3498,6 +3544,7 @@ impl Wm {
             }
             Action::TileH => self.tile(false)?,
             Action::TileV => self.tile(true)?,
+            Action::ArrangeIcons if self.era == Era::Win31 => self.arrange_minis()?,
             Action::ArrangeIcons => {
                 for t in &mut self.desk {
                     t.placed = false;
@@ -3566,6 +3613,8 @@ impl Wm {
         match kind {
             _ if era() == Era::Hoary && it.label.is_empty() => gnome::SEP,
             _ if era() == Era::Hoary => gnome::ROW.load(std::sync::atomic::Ordering::Relaxed),
+            _ if era() == Era::Win31 && it.label.is_empty() => MENU_SEP31,
+            _ if era() == Era::Win31 => MENU_ROW31,
             _ if it.label.is_empty() => MENU_SEP,
             MenuKind::Start if top => SM_ROW,
             MenuKind::Start => SM_SMALL_ROW,
@@ -3590,6 +3639,10 @@ impl Wm {
     fn menu_size(&self, kind: MenuKind, top: bool, items: &[MenuItem]) -> (i32, i32) {
         if self.era == Era::Hoary {
             return (self.gnome_menu_width(items).max(100), Self::items_h(kind, top, items) + 2 * gnome::MENU_Y);
+        }
+        if self.era == Era::Win31 {
+            let (label, key) = self.columns31(items);
+            return (label + key + 16, Self::items_h(kind, top, items) + 2 * self.menu_pad());
         }
         let (_, text_x, _) = Self::menu_columns(kind, top);
         let mut w = match kind {
@@ -3751,6 +3804,9 @@ impl Wm {
             if matches!(m.kind, MenuKind::Start | MenuKind::Bar(_)) {
                 self.draw_taskbar()?;
             }
+            if self.era == Era::Win31 && self.progman.is_some() {
+                self.draw_progman()?;
+            }
             // A dialog keeps the keys.
             if let Some(d) = &self.dialog {
                 self.conn.grab_keyboard(false, d.win, CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?;
@@ -3790,9 +3846,68 @@ impl Wm {
         self.restack()
     }
 
+    /// Above the first item and below the last.
+    fn menu_pad(&self) -> i32 {
+        match self.era {
+            Era::Hoary => gnome::MENU_Y,
+            Era::Win31 => 1,
+            _ => 3,
+        }
+    }
+
+    /// Windows 3.1: where the shortcut keys start, and their width: a
+    /// column of their own, after the longest label.
+    fn columns31(&self, items: &[MenuItem]) -> (i32, i32) {
+        let label = items.iter().map(|it| self.bold.width(&paint::plain(&it.label))).max().unwrap_or(0);
+        let key = items.iter().map(|it| if it.sub.is_empty() { self.bold.width(it.key) } else { 8 }).max().unwrap_or(0);
+        (MENU_X31 + label + if key > 0 { 24 } else { 0 }, key)
+    }
+
+    /// Windows 3.1: white, edged in black, in the System font, the
+    /// shortcuts in a column; no 3D.
+    fn render_menu31(&mut self, items: &[MenuItem], w: i32, h: i32, hl: Option<usize>) -> Image {
+        let p = self.pal;
+        let mut img = Image::new(w, h, p.menu);
+        img.bevel(0, 0, w, h, p.frame, p.frame);
+        let (key_x, _) = self.columns31(items);
+        let mut y = self.menu_pad();
+        for (i, it) in items.iter().enumerate() {
+            let rh = MENU_ROW31;
+            if it.label.is_empty() {
+                img.hline(1, y + MENU_SEP31 / 2 - 1, w - 2, p.frame);
+                y += MENU_SEP31;
+                continue;
+            }
+            let on = hl == Some(i);
+            if on {
+                img.fill(1, y, w - 2, rh, p.hl);
+            }
+            let ink = match (on, it.enabled) {
+                (_, false) => p.gray_text,
+                (true, _) => p.hl_text,
+                _ => p.menu_text,
+            };
+            if it.checked {
+                paint::glyph(&mut img, 3, y + (rh - 7) / 2, paint::CHECK, ink);
+            }
+            let base = paint::baseline(&self.bold, y, rh);
+            paint::text_mnemonic(&mut img, &self.bold, MENU_X31, base, &it.label, ink);
+            if !it.sub.is_empty() {
+                paint::glyph(&mut img, w - 10, y + (rh - 7) / 2, paint::ARROW, ink);
+            } else if !it.key.is_empty() {
+                img.text(&self.bold, key_x, base, it.key, ink);
+            }
+            y += rh;
+        }
+        img
+    }
+
     fn render_menu(&mut self, kind: MenuKind, top: bool, items: &[MenuItem], w: i32, h: i32, hl: Option<usize>) -> Image {
         if self.era == Era::Hoary {
             return self.render_gnome_menu(items, w, h, hl);
+        }
+        if self.era == Era::Win31 {
+            return self.render_menu31(items, w, h, hl);
         }
         let p = self.pal;
         let mut img = Image::new(w, h, p.menu);
@@ -3890,7 +4005,7 @@ impl Wm {
             if rx < lv.x || rx >= lv.x + lv.w || ry < lv.y || ry >= lv.y + lv.h {
                 return None;
             }
-            let mut y = lv.y + if self.era == Era::Hoary { gnome::MENU_Y } else { 3 };
+            let mut y = lv.y + self.menu_pad();
             for (k, it) in items_at(&m.items, &lv.path).iter().enumerate() {
                 let ih = Self::row_h(m.kind, l == 0, it);
                 if ry >= y && ry < y + ih {
@@ -4121,6 +4236,9 @@ impl Wm {
             if self.bar_press(rx, ry, e.time)? {
                 return Ok(());
             }
+            if self.icon_double(rx, ry, e.time)? {
+                return Ok(());
+            }
             // The click that puts it away does nothing else.
             return self.close_menu();
         }
@@ -4132,6 +4250,13 @@ impl Wm {
                 }
                 return Ok(());
             }
+        }
+
+        if self.is_progman(e.event) {
+            return self.pm_press(e);
+        }
+        if let Some(k) = self.minis.iter().position(|m| m.win == e.event) {
+            return self.mini_press(k, &e);
         }
 
         // Click inside a client: focus, raise, and hand the click on.
@@ -4211,9 +4336,9 @@ impl Wm {
         }
 
         if e.event == self.root {
-            // The desktop itself.
+            // The desktop itself; Windows 3.1's has no menu.
             self.select_icon(None)?;
-            if e.detail == 3 {
+            if e.detail == 3 && self.era != Era::Win31 {
                 let items = self.desktop_menu();
                 return self.open_menu(items, rx, ry, None, e.time);
             }
@@ -4365,8 +4490,11 @@ impl Wm {
                     self.draw_taskbar()?;
                 }
             }
-            Drag::Mini { .. } => {}
+            Drag::Mini { .. } => self.mini_motion(rx, ry)?,
             Drag::None => {
+                if self.is_progman(e.event) {
+                    return self.pm_motion(e);
+                }
                 if self.taskbar.as_ref().is_some_and(|t| t.win == e.event) || self.top_panel == Some(e.event) {
                     let hit = self.bar_hit(e.event, e.event_x as i32, e.event_y as i32);
                     return self.tb_hover(hit);
@@ -4405,6 +4533,9 @@ impl Wm {
         }
         if self.dialog.as_ref().is_some_and(|d| d.win == e.event) {
             return self.dialog_release(rx, ry);
+        }
+        if self.is_progman(e.event) && e.detail == 1 {
+            return self.pm_release();
         }
         // The right button ends only the resize it can begin.
         let keyboard = std::mem::take(&mut self.kbd_drag);
@@ -4450,7 +4581,8 @@ impl Wm {
                     self.tb_fire(h)?;
                 }
             }
-            Drag::Icon { .. } | Drag::Mini { .. } | Drag::None => {}
+            Drag::Mini { i, moved, .. } => self.mini_release(i, moved)?,
+            Drag::Icon { .. } | Drag::None => {}
         }
         Ok(())
     }
@@ -4533,6 +4665,9 @@ impl Wm {
         if e.atom == a._NET_WM_NAME || e.atom == u32::from(AtomEnum::WM_NAME) {
             self.clients[i].title = self.read_title(e.window);
             self.draw_frame(i)?;
+            if let Some(k) = self.minis.iter().position(|m| m.client == e.window) {
+                self.draw_mini(k)?;
+            }
         } else if e.atom == u32::from(AtomEnum::WM_NORMAL_HINTS) {
             let hints = self.read_hints(e.window);
             let c = &mut self.clients[i];
@@ -4607,6 +4742,10 @@ impl Wm {
             self.draw_menu()
         } else if let Some(i) = self.desk.iter().position(|t| t.win == win) {
             self.draw_desk_icon(i)
+        } else if let Some(k) = self.minis.iter().position(|m| m.win == win) {
+            self.draw_mini(k)
+        } else if self.is_progman(win) {
+            self.draw_progman()
         } else if let Some(i) = self.idx_frame(win) {
             self.draw_frame(i)
         } else if self.taskbar.as_ref().is_some_and(|t| t.win == win) || self.top_panel == Some(win) {
@@ -4703,6 +4842,7 @@ impl Wm {
         let hit = self.keys.iter().find(|(k, mods, _)| *k == e.detail && *mods == state).map(|(_, _, a)| a.clone());
         match hit {
             Some(action) => self.do_action(action, self.focused),
+            None if self.is_progman(e.event) => self.pm_key(e),
             None => Ok(()),
         }
     }

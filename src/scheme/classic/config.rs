@@ -73,6 +73,9 @@ fn default_lines(era: Era) -> Vec<String> {
     let mut out = Vec::new();
     let line = |kind: &str, icon: &str, title: &str, classes: &str, cmd: Option<String>| match cmd {
         Some(cmd) => format!("{kind} {icon} | {title} | {classes} | {cmd}"),
+        // Program Manager shows every item of a group, whether there is
+        // anything here to run or not.
+        None if kind == "item" => format!("{kind} {icon} | {title} | | @none"),
         None => format!("# {kind} {icon} | {title} | WM_CLASS | command"),
     };
     let fm = |p: &str| files.map(|f| format!("{f} {p}"));
@@ -113,32 +116,41 @@ fn default_lines(era: Era) -> Vec<String> {
             out.push(line("quick", "gnome-help", "Help", "", Some("@help".into())));
         }
         Era::Win31 => {
+            // SETUP.INF's groups, with what of each there is here.
             out.push("group Main".into());
-            out.push(line("item", "winfile-1", "File Manager", "", files.map(str::to_string)));
-            out.push(line("item", "control-1", "Control Panel", "", None));
+            out.push(line("item", "winfile-200", "File Manager", "", files.map(str::to_string)));
+            out.push(line("item", "control-1001", "Control Panel", "", Some("@properties".into())));
+            out.push(line("item", "printman-1", "Print Manager", "", None));
+            out.push(line("item", "clipbrd-2", "ClipBook Viewer", "", None));
             if let Some((cmd, classes)) = term {
-                out.push(line("item", "progman-7", "MS-DOS Prompt", classes, Some(cmd.to_string())));
+                out.push(line("item", "progman-6", "MS-DOS Prompt", classes, Some(cmd.to_string())));
             }
-            out.push(line("item", "taskman-1", "Task List", "", Some("@tasks".into())));
-            out.push(line("item", "setup-1", "Windows Setup", "", None));
+            out.push(line("item", "progman-2", "Windows Setup", "", None));
+            out.push(line("item", "pifedit-1", "PIF Editor", "", None));
+            out.push(line("item", "write-mwicon", "Read Me", "", None));
             out.push("group Accessories".into());
+            out.push(line("item", "write-mwicon", "Write", "", None));
+            out.push(line("item", "pbrush-pbrush", "Paintbrush", "", on_path("pinta").then(|| "pinta".to_string())));
+            if let Some((cmd, classes)) = browser {
+                out.push(line("item", "terminal-255", "Terminal", classes, Some(cmd.to_string())));
+            }
             if let Some((cmd, classes)) = editor {
                 out.push(line("item", "notepad-1", "Notepad", classes, Some(cmd.to_string())));
             }
-            if let Some((cmd, classes)) = browser {
-                out.push(line("item", "terminal-1", "Terminal", classes, Some(cmd.to_string())));
-            }
             for (icon, title, prog) in [
-                ("calc-1", "Calculator", "gnome-calculator"),
-                ("clock-1", "Clock", "gnome-clocks"),
-                ("pbrush-1", "Paintbrush", "pinta"),
-                ("charmap-1", "Character Map", "gucharmap"),
+                ("cardfile-1", "Cardfile", ""),
+                ("calc-sc", "Calculator", "gnome-calculator"),
+                ("clock-cckk", "Clock", "gnome-clocks"),
+                ("packager-1", "Object Packager", ""),
+                ("charmap-111", "Character Map", "gucharmap"),
+                ("mplayer-10", "Media Player", "mpv"),
+                ("soundrec-1", "Sound Recorder", "gnome-sound-recorder"),
             ] {
-                out.push(line("item", icon, title, "", on_path(prog).then(|| prog.to_string())));
+                out.push(line("item", icon, title, "", (!prog.is_empty() && on_path(prog)).then(|| prog.to_string())));
             }
             out.push("group Games".into());
-            for (icon, title, prog) in [("sol-1", "Solitaire", "sol"), ("winmine-1", "Minesweeper", "gnome-mines")] {
-                out.push(line("item", icon, title, "", on_path(prog).then(|| prog.to_string())));
+            for (icon, title, prog) in [("sol-sol", "Solitaire", "sol"), ("winmine-100", "Minesweeper", "gnome-mines"), ("hearts-2", "Hearts", "")] {
+                out.push(line("item", icon, title, "", (!prog.is_empty() && on_path(prog)).then(|| prog.to_string())));
             }
             out.push("group StartUp".into());
             out.push("group Applications".into());
@@ -182,7 +194,8 @@ fn default_text(era: Era) -> String {
              # item ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
              #     ICON names an imported icon (progman-N, see `starwm icons win311`),\n\
              #     a program's themed icon, or a PNG. COMMAND is a command line, or\n\
-             #     @tasks (the Task List), @run, @shutdown.\n",
+             #     @tasks (the Task List), @run, @shutdown, @properties (this\n\
+             #     file), @none.\n",
         ),
         Era::Hoary => s.push_str(
             "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
