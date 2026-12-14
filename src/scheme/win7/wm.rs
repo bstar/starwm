@@ -411,6 +411,8 @@ enum Action {
     Open(ObjRef),
     /// Become another scheme.
     Scheme(&'static str),
+    /// Change a setting and save it.
+    Set(&'static str, String),
 }
 
 #[derive(Clone, PartialEq)]
@@ -421,15 +423,17 @@ struct MenuItem {
     action: Option<Action>,
     enabled: bool,
     bold: bool,
+    /// Ticked, as a chosen setting is.
+    checked: bool,
     sub: Vec<MenuItem>,
 }
 
 fn item(label: &str, key: &'static str, action: Action) -> MenuItem {
-    MenuItem { label: label.to_string(), key, action: Some(action), enabled: true, bold: false, sub: Vec::new() }
+    MenuItem { label: label.to_string(), key, action: Some(action), enabled: true, bold: false, checked: false, sub: Vec::new() }
 }
 
 fn separator() -> MenuItem {
-    MenuItem { label: String::new(), key: "", action: None, enabled: false, bold: false, sub: Vec::new() }
+    MenuItem { label: String::new(), key: "", action: None, enabled: false, bold: false, checked: false, sub: Vec::new() }
 }
 
 /// One pop-up on screen: the menu, or a submenu hanging off the level
@@ -1985,15 +1989,8 @@ impl Wm {
             .wallpaper
             .as_deref()
             .and_then(|name| config::wallpaper_path(&self.assets.dir, name))
-            .and_then(|p| {
-                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
-                    apps::load_png(&p)
-                } else {
-                    paint::load_jpeg(&p)
-                }
-            })
-            .filter(|img| img.w > 0 && img.h > 0)
-            .map(|img| if (img.w, img.h) == (sw, sh) { img } else { paint::cover(&img, sw, sh) });
+            .and_then(|p| crate::wallpaper::load(&p))
+            .map(|img| crate::wallpaper::compose(&img, self.cfg.fit, sw, sh, self.cfg.background));
         if self.wall_pix != NONE {
             self.conn.free_pixmap(self.wall_pix)?;
             self.wall_pix = NONE;
@@ -2364,6 +2361,45 @@ impl Wm {
         ]
     }
 
+    /// Personalize's Desktop Background page, as a menu: the pictures by
+    /// their folders, and the picture position.
+    fn background_menu(&self) -> MenuItem {
+        let current = self.cfg.wallpaper.as_deref().map(|w| w.trim_end_matches(".jpg").to_lowercase());
+        let pick = |label: &str, key: &str| MenuItem {
+            checked: current.as_deref() == Some(key),
+            ..item(label, "", Action::Set("wallpaper", key.to_string()))
+        };
+        let mut groups: Vec<(String, Vec<MenuItem>)> = Vec::new();
+        let mut pics = crate::wallpaper::pictures(&self.assets.dir);
+        pics.sort_by_key(|p| {
+            let (group, rest) = p.key.split_once('-').unwrap_or(("", &p.key));
+            (group.to_string(), rest.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<u32>().unwrap_or(0))
+        });
+        for p in pics {
+            let (group, name) = p.key.split_once('-').unwrap_or(("Pictures", &p.key));
+            let group = crate::wallpaper::label_of(group);
+            let it = pick(name, &p.key);
+            match groups.iter_mut().find(|g| g.0 == group) {
+                Some(g) => g.1.push(it),
+                None => groups.push((group, vec![it])),
+            }
+        }
+        let mut sub: Vec<MenuItem> = groups
+            .into_iter()
+            .map(|(g, items)| {
+                let here = items.iter().any(|i| i.checked);
+                MenuItem { checked: here, action: None, sub: items, ..item(&g, "", Action::Start) }
+            })
+            .collect();
+        sub.push(MenuItem { checked: current.is_none(), ..item("Solid color", "", Action::Set("wallpaper", "none".into())) });
+        sub.push(separator());
+        use crate::wallpaper::Fit;
+        for (label, f) in [("Fill", Fit::Fill), ("Fit", Fit::Fit), ("Stretch", Fit::Stretch), ("Tile", Fit::Tile), ("Center", Fit::Center)] {
+            sub.push(MenuItem { checked: self.cfg.fit == f, ..item(label, "", Action::Set("wallpaper_style", f.key().to_string())) });
+        }
+        MenuItem { action: None, sub, ..item("Desktop background", "", Action::Start) }
+    }
+
     fn scheme_menu(&self) -> MenuItem {
         MenuItem {
             label: "Desktop scheme".to_string(),
@@ -2371,6 +2407,7 @@ impl Wm {
             action: None,
             enabled: true,
             bold: false,
+            checked: false,
             sub: crate::scheme::menu(super::SCHEME.id)
                 .map(|(id, name, current)| MenuItem { enabled: !current, ..item(name, "", Action::Scheme(id)) })
                 .collect(),
@@ -3239,6 +3276,15 @@ impl Wm {
             }
             Action::Activate(w) => self.activate(&[w])?,
             Action::Open(r) => self.open_object(r)?,
+            Action::Set(key, value) => {
+                config::save_setting(key, &value);
+                match key {
+                    "wallpaper" => self.cfg.wallpaper = (value != "none").then_some(value),
+                    "wallpaper_style" => self.cfg.fit = crate::wallpaper::Fit::parse(&value).unwrap_or(self.cfg.fit),
+                    _ => {}
+                }
+                self.set_wallpaper()?;
+            }
             Action::Scheme(id) => {
                 if crate::scheme::switch(id) {
                     self.restart = true;
@@ -3297,12 +3343,13 @@ impl Wm {
         }
         let mut items = vec![item("Start menu", "", Action::Start)];
         if !open.is_empty() {
-            items.push(MenuItem { label: "Open".to_string(), key: "", action: None, enabled: true, bold: false, sub: open });
+            items.push(MenuItem { action: None, sub: open, ..item("Open", "", Action::Start) });
         }
         items.extend([
             item("Show the desktop", "", Action::ShowDesktop),
             item("Cascade windows", "", Action::Cascade),
             separator(),
+            self.background_menu(),
             self.scheme_menu(),
             separator(),
             item("Shut down", "", Action::LogOff),
@@ -3416,6 +3463,15 @@ impl Wm {
                 }
             }
             let ink = if it.enabled { MENU_TEXT } else { MENU_GREY };
+            if it.checked {
+                // Windows 7's tick: in a pale blue box over the icon column.
+                paint::round_fill(&mut img, 3, y, MENU_ROW, MENU_ROW, 3, 0xFF_AECFF7);
+                paint::round_fill(&mut img, 4, y + 1, MENU_ROW - 2, MENU_ROW - 2, 2, 0xFF_E8F1FB);
+                let (cx, cy) = (3 + MENU_ROW / 2 - 4, y + MENU_ROW / 2 - 3);
+                for (dx, dy) in [(0, 2), (1, 3), (2, 4), (3, 3), (4, 2), (5, 1), (6, 0)] {
+                    paint::set_rect(&mut img, cx + dx, cy + dy, 1, 2, ink);
+                }
+            }
             let base = self.baseline(y, MENU_ROW);
             let x = MENU_GUTTER + 8;
             paint::text(&mut img, &self.font, x, base, &it.label, ink);

@@ -42,6 +42,8 @@ pub struct Config {
     pub refresh_rate: Option<f32>,
     /// An imported background's name, or a path to a JPEG or PNG.
     pub wallpaper: Option<String>,
+    /// Its picture position: fill, fit, stretch, tile or center.
+    pub fit: crate::wallpaper::Fit,
     /// The name in the Start menu, and which of the user pictures is shown.
     pub user: String,
     pub user_tile: u32,
@@ -99,7 +101,8 @@ fn default_text() -> String {
          #\n\
          # background   = #RRGGBB    desktop colour, behind a wallpaper that does not fill the screen\n\
          # wallpaper    = NAME|PATH|none  an imported background (see `starwm icons win7`) or a\n\
-         #                          JPEG or PNG, filling the screen\n\
+         #                          JPEG or PNG\n\
+         # wallpaper_style = fill|fit|stretch|tile|center   its picture position\n\
          # glass        = true|false Aero: translucent, blurred window frames, taskbar and Start menu\n\
          # colorization = #AARRGGBB the colour of the glass; AA is its intensity\n\
          # command_key  = alt|super|none   modifier for F (full screen), and for moving (left button)\n\
@@ -165,6 +168,7 @@ pub fn parse(text: &str) -> Config {
         hide_portal: true,
         refresh_rate: None,
         wallpaper: Some("windows-img0".to_string()),
+        fit: crate::wallpaper::Fit::Fill,
         user: user_name(),
         user_tile: 1,
         objects: Vec::new(),
@@ -205,6 +209,7 @@ pub fn parse(text: &str) -> Config {
                 "super_opens_start" => flag(v, &mut cfg.super_start),
                 "glass" => flag(v, &mut cfg.glass),
                 "font_size" => v.parse::<f32>().ok().filter(|s| (8.0..=40.0).contains(s)).map(|s| cfg.font_size = s).is_some(),
+                "wallpaper_style" => crate::wallpaper::Fit::parse(v).map(|f| cfg.fit = f).is_some(),
                 "wallpaper" => {
                     cfg.wallpaper = (!v.is_empty() && v != "none").then(|| v.to_string());
                     true
@@ -235,6 +240,11 @@ pub fn parse(text: &str) -> Config {
         eprintln!("starwm: config line {} ignored: {}", n + 1, raw);
     }
     cfg
+}
+
+/// Write one setting to the config file, as the desktop's menus do.
+pub fn save_setting(key: &str, value: &str) {
+    crate::config::save_setting(&config_path(), default_text, key, value);
 }
 
 /// Load the config, writing a commented default on first run.
