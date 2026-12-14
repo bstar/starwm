@@ -515,6 +515,25 @@ pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
             dirs.push(d.to_string());
         }
     }
+    // NT names its wallpapers in an INF's strings ("Gonefish = "Gone
+    // Fishing.bmp""); setup copied them under those names.
+    let mut long: HashMap<String, String> = HashMap::new();
+    for dir in &dirs {
+        for name in t.list(dir).into_iter().filter(|n| n.ends_with(".INF")) {
+            let path = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
+            let Ok(d) = t.read(&path) else { continue };
+            for line in String::from_utf8_lossy(&d).lines() {
+                let Some((k, v)) = line.split_once('=') else { continue };
+                let v = v.trim().trim_matches('"');
+                if let Some(base) = v.strip_suffix(".bmp").or_else(|| v.strip_suffix(".BMP")) {
+                    if !base.is_empty() && !base.contains(['\\', '/', '%']) && !k.trim().contains(' ') {
+                        long.insert(k.trim().to_lowercase(), base.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut names = String::new();
     let mut seen = std::collections::HashSet::new();
     for dir in dirs {
         for name in t.list(&dir) {
@@ -525,13 +544,23 @@ pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
             let Ok(d) = t.read(&path) else { continue };
             // Setup screens and the like are not wallpapers.
             let st = stem(&name);
-            if matches!(st.as_str(), "setup" | "1stboot" | "logow" | "logos" | "winlogo1" | "network" | "ds" | "welcome") {
+            if matches!(st.as_str(), "1stboot" | "logow" | "logos" | "winlogo1" | "network" | "ds" | "welcome") {
                 continue;
             }
+            let (st, label) = match long.get(&st) {
+                Some(l) => (stem(l), Some(l.clone())),
+                None => (st, None),
+            };
             if bmp(&d, &dest.join(format!("backgrounds/{st}.png")))? {
                 s.backgrounds += 1;
+                if let Some(l) = label {
+                    names.push_str(&format!("{st}\t{l}\n"));
+                }
             }
         }
+    }
+    if !names.is_empty() {
+        fs::write(dest.join("backgrounds/names"), names)?;
     }
     Ok(s)
 }
