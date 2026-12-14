@@ -16,6 +16,10 @@ pub struct App {
     pub wm_class: String,
     /// Lower-case text a search also looks in: generic name and keywords.
     pub extra: String,
+    /// Its desktop entry's file name, as written (`org.gnome.Papers.desktop`).
+    pub file: String,
+    /// The kinds of file and link it says it opens (`MimeType`).
+    pub mimes: Vec<String>,
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -29,7 +33,7 @@ fn data_dirs() -> Vec<PathBuf> {
 
 pub fn parse_desktop(text: &str) -> Option<App> {
     let mut app =
-        App { id: String::new(), name: String::new(), exec: String::new(), terminal: false, icon: String::new(), wm_class: String::new(), extra: String::new() };
+        App { id: String::new(), name: String::new(), exec: String::new(), terminal: false, icon: String::new(), wm_class: String::new(), extra: String::new(), file: String::new(), mimes: Vec::new() };
     let mut in_entry = false;
     for line in text.lines() {
         let line = line.trim();
@@ -50,6 +54,7 @@ pub fn parse_desktop(text: &str) -> Option<App> {
             "Icon" => app.icon = v.to_string(),
             "StartupWMClass" => app.wm_class = v.to_string(),
             "Terminal" => app.terminal = v == "true",
+            "MimeType" => app.mimes = v.split(';').filter(|m| !m.is_empty()).map(String::from).collect(),
             "GenericName" | "Keywords" | "Categories" => {
                 app.extra.push_str(&v.to_lowercase().replace(';', " "));
                 app.extra.push(' ');
@@ -73,6 +78,7 @@ pub fn desktop_entry(file: &str) -> Option<App> {
     let shown: String = text.lines().filter(|l| !l.starts_with("NoDisplay=") && !l.starts_with("Hidden=")).map(|l| format!("{l}\n")).collect();
     let mut app = parse_desktop(&shown)?;
     app.id = file.trim_end_matches(".desktop").to_lowercase();
+    app.file = file.to_string();
     if app.wm_class.is_empty() {
         let prog = program(&app.exec);
         if let Some(other) = load_apps().into_iter().find(|a| !a.wm_class.is_empty() && program(&a.exec) == prog) {
@@ -103,6 +109,7 @@ pub fn load_apps() -> Vec<App> {
             }
             if let Some(mut app) = std::fs::read_to_string(e.path()).ok().and_then(|t| parse_desktop(&t)) {
                 app.id = name.trim_end_matches(".desktop").to_lowercase();
+                app.file = name.clone();
                 apps.push(app);
             }
         }

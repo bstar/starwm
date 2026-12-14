@@ -204,8 +204,18 @@ match. A fresh config, and Dock > Restore Leopard's Dock on
 the desktop menu, give the Dock Leopard came with, each icon opening this
 system's default program for its work (`xdg-mime`): Safari the browser,
 Mail what opens `mailto:` links, iChat a messenger's links, Address Book
-and iCal contact and calendar files, Preview PDFs, iTunes music. One with
-no default here, or a browser for its default, is left out. A right press on the desktop has
+and iCal contact and calendar files, Preview PDFs, iTunes music,
+GarageBand a music studio (a DAW). One with
+no default here, or a browser for its default, is left out. A right press
+on one of these icons has Default Program: the installed programs that do
+its work, terminal programs among them (STAR/MESSAGES and STAR/CORD for
+iChat, STAR/AMP for iTunes, run in Kitty), and every other program under
+Other. Choosing one puts it on the icon, and a desktop program also becomes
+the system's default for the icon's kinds of file (`xdg-mime default`,
+written to `~/.config/mimeapps.list`). GarageBand's icon is not on the
+Leopard DVD (it came with iLife): put a `garageband.png` in the imported
+`icons` folder to have it; until then the program's own icon shows, or the
+generic one. A right press on the desktop has
 the settings: the desktop picture, the Dock's size, magnification and
 hiding, the translucent menu bar, shadows, text size and the command key;
 they are saved to the config, and the ones that cannot change while

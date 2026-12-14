@@ -1,7 +1,7 @@
 //! The Leopard scheme's line-based configuration file.
 
 pub use crate::config::{in_default_terminal, CommandKey};
-use crate::config::{first, flag, on_path, parse_color, BROWSERS, FILE_MANAGERS};
+use crate::config::{first, flag, in_terminal, on_path, parse_color, BROWSERS, FILE_MANAGERS, TERMINALS};
 use crate::apps;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,21 +68,79 @@ fn prog(cmd: &str) -> String {
     p.rsplit('/').next().unwrap_or(p).trim_end_matches("-stable").to_string()
 }
 
-/// Leopard's own Dock, in its order, by the kinds of file or link each of
-/// its programs opened: the program this system opens them with takes the
-/// icon. Those with no such kind here (Dashboard, Photo Booth, Time
-/// Machine, Spaces), or none set, are left out.
-const LEOPARD_DOCK: &[(&str, &str, &[&str])] = &[
-    ("mail", "Mail", &["x-scheme-handler/mailto"]),
-    ("safari", "Safari", &["x-scheme-handler/https", "x-scheme-handler/http", "text/html"]),
-    ("ichat", "iChat", &["x-scheme-handler/xmpp", "x-scheme-handler/im", "x-scheme-handler/sgnl", "x-scheme-handler/sms", "x-scheme-handler/whatsapp", "x-scheme-handler/discord"]),
-    ("address book", "Address Book", &["text/vcard", "text/x-vcard"]),
-    ("ical", "iCal", &["text/calendar"]),
-    ("preview", "Preview", &["application/pdf", "image/png", "image/jpeg"]),
-    ("itunes", "iTunes", &["audio/mpeg", "audio/flac", "audio/x-vorbis+ogg"]),
+/// A Dock icon with a job: the kinds of file and link its program opens,
+/// or for one with no such kind, words its desktop entry carries in its
+/// categories or keywords; and terminal programs that do the job too.
+pub struct Role {
+    pub icon: &'static str,
+    pub title: &'static str,
+    pub mimes: &'static [&'static str],
+    pub words: &'static [&'static str],
+    /// (name, program) of terminal programs, run in a terminal window.
+    pub terminal: &'static [(&'static str, &'static str)],
+}
+
+/// Leopard's own Dock, in its order, with GarageBand from iLife. The
+/// program this system opens each one's kinds of file with takes the icon.
+/// Those with no such kind here (Dashboard, Photo Booth, Time Machine,
+/// Spaces), or none set, are left out.
+pub const ROLES: &[Role] = &[
+    Role { icon: "mail", title: "Mail", mimes: &["x-scheme-handler/mailto"], words: &[], terminal: &[] },
+    Role { icon: "safari", title: "Safari", mimes: &["x-scheme-handler/https", "x-scheme-handler/http", "text/html"], words: &[], terminal: &[] },
+    Role {
+        icon: "ichat",
+        title: "iChat",
+        mimes: &["x-scheme-handler/xmpp", "x-scheme-handler/im", "x-scheme-handler/sgnl", "x-scheme-handler/sms", "x-scheme-handler/whatsapp", "x-scheme-handler/discord"],
+        words: &["instantmessaging", "chat"],
+        terminal: &[("STAR/MESSAGES", "starmessages"), ("STAR/CORD", "starcord")],
+    },
+    Role { icon: "address book", title: "Address Book", mimes: &["text/vcard", "text/x-vcard"], words: &["contactmanagement"], terminal: &[] },
+    Role { icon: "ical", title: "iCal", mimes: &["text/calendar"], words: &["calendar"], terminal: &[] },
+    Role { icon: "preview", title: "Preview", mimes: &["application/pdf", "image/png", "image/jpeg"], words: &[], terminal: &[] },
+    Role {
+        icon: "itunes",
+        title: "iTunes",
+        mimes: &["audio/mpeg", "audio/flac", "audio/x-vorbis+ogg"],
+        words: &[],
+        terminal: &[("STAR/AMP", "staramp")],
+    },
+    Role { icon: "garageband", title: "GarageBand", mimes: &[], words: &["daw", "sequencer", "midi"], terminal: &[] },
 ];
 
-fn object_for(icon: &str, title: &str, a: &apps::App) -> Object {
+/// The job of a Dock icon, by its icon.
+pub fn role(icon: &str) -> Option<&'static Role> {
+    ROLES.iter().find(|r| r.icon.eq_ignore_ascii_case(icon))
+}
+
+fn is_browser(a: &apps::App) -> bool {
+    a.extra.split_whitespace().any(|w| w == "webbrowser")
+}
+
+/// The installed programs that do a role's job, by name.
+pub fn role_apps(r: &Role, all: &[apps::App]) -> Vec<apps::App> {
+    all.iter()
+        .filter(|a| r.icon == "safari" || !is_browser(a))
+        .filter(|a| {
+            a.mimes.iter().any(|m| r.mimes.contains(&m.as_str())) || a.extra.split_whitespace().any(|w| r.words.contains(&w))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The program that does a role's job on this system: the default for its
+/// kinds of file, or for a role with none, the first that names its words.
+fn role_default(r: &Role, browser: Option<&apps::App>) -> Option<apps::App> {
+    if r.mimes.is_empty() {
+        let all = apps::load_apps();
+        return r.words.iter().find_map(|w| all.iter().find(|a| a.extra.split_whitespace().any(|x| x == *w)).cloned());
+    }
+    let a = r.mimes.iter().find_map(|m| apps::default_for(m))?;
+    // A browser that takes mail or calls is not a mail or chat program.
+    (r.icon == "safari" || !(is_browser(&a) || browser.is_some_and(|b| b.id == a.id))).then_some(a)
+}
+
+/// The Dock icon for a desktop entry, keeping `icon` and `title`.
+pub fn object_for(icon: &str, title: &str, a: &apps::App) -> Object {
     let mut command = apps::command_line(&a.exec);
     if a.terminal {
         if let Some(c) = in_default_terminal(&command) {
@@ -99,9 +157,19 @@ fn object_for(icon: &str, title: &str, a: &apps::App) -> Object {
     Object { icon: icon.into(), title: title.into(), classes, command }
 }
 
+/// The Dock icon for a terminal program, in Kitty when it is installed,
+/// its window named after the program so the icon can tell it apart.
+/// `None` when the program is not installed.
+pub fn terminal_object(icon: &str, title: &str, program: &str) -> Option<Object> {
+    let path = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(program)).find(|f| f.is_file()))?;
+    let term = if on_path("kitty") { "kitty" } else { first(TERMINALS)?.0 };
+    let command = in_terminal(term, program, &path.to_string_lossy())?;
+    Some(Object { icon: icon.into(), title: title.into(), classes: vec![program.to_string()], command })
+}
+
 /// Leopard's Dock as it came, each icon on this system's default program
 /// for its work: Finder, Mail, Safari, iChat, Address Book, iCal, Preview,
-/// iTunes and System Preferences, then the Applications, Documents and
+/// iTunes, GarageBand and System Preferences, then the Applications, Documents and
 /// Downloads stacks.
 pub fn leopard_dock() -> Vec<Object> {
     let files = FILE_MANAGERS.iter().find(|f| on_path(f)).copied().unwrap_or("");
@@ -112,27 +180,20 @@ pub fn leopard_dock() -> Vec<Object> {
         command: command.into(),
     };
     let mut out = vec![place("finder", "Finder", files, "@finder")];
-    let browser = LEOPARD_DOCK[1].2.iter().find_map(|m| apps::default_for(m));
-    for &(icon, title, kinds) in LEOPARD_DOCK {
-        let found = if icon == "safari" { browser.clone() } else { kinds.iter().find_map(|m| apps::default_for(m)) };
-        let Some(a) = found else {
-            if icon == "safari" {
+    let browser = role_default(&ROLES[1], None);
+    for r in ROLES {
+        let Some(a) = (if r.icon == "safari" { browser.clone() } else { role_default(r, browser.as_ref()) }) else {
+            if r.icon == "safari" {
                 if let Some((cmd, classes)) = first(BROWSERS) {
-                    out.push(place(icon, title, classes, cmd));
+                    out.push(place(r.icon, r.title, classes, cmd));
                 }
             }
             continue;
         };
-        // A browser that takes mail or calls is not a mail or chat program.
-        let is_browser = a.extra.contains("webbrowser") || browser.as_ref().is_some_and(|b| b.id == a.id);
-        if icon != "safari" && is_browser {
-            continue;
+        let o = object_for(r.icon, r.title, &a);
+        if !out.iter().any(|d| d.command == o.command) {
+            out.push(o);
         }
-        let o = object_for(icon, title, &a);
-        if out.iter().any(|d| d.command == o.command) {
-            continue;
-        }
-        out.push(o);
     }
     out.push(place("system preferences", "System Preferences", "", "@preferences"));
     out.push(place("applicationsfoldericon", "Applications", "", "@applications"));

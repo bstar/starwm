@@ -334,6 +334,9 @@ struct MenuBar {
 
 #[derive(Clone, PartialEq, Debug)]
 enum Action {
+    /// Put another program on a Dock icon with a job: `app:FILE.desktop`
+    /// or `term:PROGRAM`.
+    UseProgram(usize, String),
     Minimize,
     Zoom,
     FullScreen,
@@ -1920,9 +1923,14 @@ impl Wm {
     }
 
     fn object_icon(&mut self, r: ObjRef, size: i32) -> Image {
-        let name = self.object(r).icon.clone();
+        let o = self.object(r);
+        let (name, command) = (o.icon.clone(), o.command.clone());
+        // An icon not imported (GarageBand is not on the Leopard DVD): the
+        // program's own.
+        let own = self.app_list.iter().find(|a| apps::program(&a.exec) == apps::program(&command)).map(|a| a.icon.clone());
         self.assets
             .get(&name, size)
+            .or_else(|| own.and_then(|i| self.assets.get(&i, size)))
             .or_else(|| self.assets.get("genericapplicationicon", size))
             .unwrap_or_else(|| Self::plain_icon(size))
     }
@@ -3594,6 +3602,78 @@ impl Wm {
     }
 
     /// The menu of a place of the Dock, under the right button.
+    /// For a Dock icon with a job (Safari, iChat, iTunes…), the programs
+    /// that can do it, a check by the one it opens.
+    fn program_menu(&self, p: usize) -> Option<MenuItem> {
+        let d = self.cfg.dock.get(p)?;
+        let role = config::role(&d.icon)?;
+        let mut out = Vec::new();
+        let entry = |a: &App| {
+            let on = config::object_for(&d.icon, &d.title, a).command == d.command;
+            choice(&a.name, on, Action::UseProgram(p, format!("app:{}", a.file)))
+        };
+        let fit = config::role_apps(role, &self.app_list);
+        out.extend(fit.iter().map(entry));
+        let terms: Vec<MenuItem> = role
+            .terminal
+            .iter()
+            .filter_map(|&(name, prog)| {
+                let o = config::terminal_object(&d.icon, &d.title, prog)?;
+                Some(choice(&format!("{name} (Terminal)"), o.command == d.command, Action::UseProgram(p, format!("term:{prog}"))))
+            })
+            .collect();
+        if !terms.is_empty() {
+            if !out.is_empty() {
+                out.push(separator());
+            }
+            out.extend(terms);
+        }
+        let others: Vec<&App> = self.app_list.iter().filter(|a| !fit.iter().any(|f| f.file == a.file)).collect();
+        let mut other = Vec::new();
+        for chunk in others.chunks(MENU_LIST) {
+            let first = |a: &App| a.name.chars().next().unwrap_or('?').to_ascii_uppercase();
+            let (a, b) = (first(chunk[0]), first(chunk[chunk.len() - 1]));
+            let label = if a == b { format!("{a}") } else { format!("{a} \u{2013} {b}") };
+            let sub: Vec<MenuItem> = chunk.iter().map(|a| entry(a)).collect();
+            other.push(MenuItem { check: sub.iter().any(|i| i.check), ..submenu(&label, sub) });
+        }
+        if !out.iter().chain(&other).any(|i| i.check) {
+            let mut mine = vec![MenuItem { check: true, ..disabled(&self.menu_font.fit(&d.command, 360), "") }];
+            mine.push(separator());
+            mine.append(&mut out);
+            out = mine;
+        }
+        out.push(separator());
+        let here = other.iter().any(|o| o.check);
+        out.push(MenuItem { check: here, ..submenu("Other", other) });
+        Some(submenu("Default Program", out))
+    }
+
+    /// Put the program `which` names on Dock icon `p`. A desktop program
+    /// also becomes this system's default for the icon's kinds of file.
+    fn use_program(&mut self, p: usize, which: &str) -> Res<()> {
+        let Some(d) = self.cfg.dock.get(p) else { return Ok(()) };
+        let (icon, title) = (d.icon.clone(), d.title.clone());
+        let o = if let Some(prog) = which.strip_prefix("term:") {
+            config::terminal_object(&icon, &title, prog)
+        } else {
+            let file = which.strip_prefix("app:").unwrap_or(which);
+            self.app_list.iter().find(|a| a.file == file).map(|a| {
+                let kinds: Vec<&str> = config::role(&icon)
+                    .map(|r| r.mimes.iter().copied().filter(|m| a.mimes.iter().any(|x| x == m)).collect())
+                    .unwrap_or_default();
+                if !kinds.is_empty() {
+                    let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                    spawn(&format!("xdg-mime default {} {}", q(&a.file), kinds.iter().map(|k| q(k)).collect::<Vec<_>>().join(" ")));
+                }
+                config::object_for(&icon, &title, a)
+            })
+        };
+        let Some(o) = o else { return Ok(()) };
+        self.cfg.dock[p] = o;
+        self.dock_changed()
+    }
+
     fn dock_menu(&self, k: usize) -> Vec<MenuItem> {
         let Some(it) = self.dock.as_ref().and_then(|d| d.items.get(k)) else { return Vec::new() };
         let mut items = Vec::new();
@@ -3621,6 +3701,12 @@ impl Wm {
                         item("Hide", "", Action::Hide(it.wins.clone()))
                     });
                     items.push(item("Quit", "", Action::CloseAll(it.wins.clone())));
+                }
+                if let DockKind::Pin(p) = it.kind {
+                    if let Some(m) = self.program_menu(p) {
+                        items.push(separator());
+                        items.push(m);
+                    }
                 }
                 items.push(separator());
                 match &it.kind {
@@ -4339,6 +4425,7 @@ impl Wm {
             Action::OpenPath(p) | Action::OpenFile(p) => open_path(&p),
             Action::Launch(k) => self.launch_app(k)?,
             Action::Set(key, value) => self.change_setting(key, &value)?,
+            Action::UseProgram(p, which) => self.use_program(p, &which)?,
             Action::ResetDock => {
                 self.cfg.dock = config::leopard_dock();
                 self.dock_changed()?;
