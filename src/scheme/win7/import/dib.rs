@@ -19,13 +19,17 @@ fn u32le(b: &[u8], o: usize) -> u32 {
 /// doubled and an AND mask follows the colour pixels.
 pub fn decode(d: &[u8], icon: bool) -> Option<Rgba> {
     let hs = u32le(d, 0) as usize;
-    if hs < 40 || hs > d.len() {
+    // OS/2's and Windows 3.x drivers' BITMAPCOREHEADER: 16-bit sizes and
+    // a palette of three-byte entries.
+    let core = hs == 12;
+    if (hs < 40 && !core) || hs > d.len() {
         return None;
     }
-    let w = u32le(d, 4) as i32;
-    let mut h = u32le(d, 8) as i32;
-    let bpp = u16le(d, 14) as usize;
-    let comp = u32le(d, 16);
+    let (w, mut h, bpp, comp) = if core {
+        (u16le(d, 4) as i32, u16le(d, 6) as i16 as i32, u16le(d, 10) as usize, 0)
+    } else {
+        (u32le(d, 4) as i32, u32le(d, 8) as i32, u16le(d, 14) as usize, u32le(d, 16))
+    };
     let top_down = h < 0;
     h = h.abs();
     if icon {
@@ -36,7 +40,7 @@ pub fn decode(d: &[u8], icon: bool) -> Option<Rgba> {
     }
     let (w, h) = (w as usize, h as usize);
     let colours = if bpp <= 8 {
-        match u32le(d, 32) as usize {
+        match if core { 0 } else { u32le(d, 32) as usize } {
             0 => 1 << bpp,
             n => n.min(256),
         }
@@ -45,7 +49,8 @@ pub fn decode(d: &[u8], icon: bool) -> Option<Rgba> {
     };
     let masks = if comp == 3 && hs == 40 { 12 } else { 0 };
     let pal_at = hs + masks;
-    let px_at = pal_at + colours * 4;
+    let entry = if core { 3 } else { 4 };
+    let px_at = pal_at + colours * entry;
     let stride = (w * bpp).div_ceil(32) * 4;
     let mask_stride = w.div_ceil(32) * 4;
     let pixels = d.get(px_at..px_at + stride * h)?;
@@ -64,7 +69,7 @@ pub fn decode(d: &[u8], icon: bool) -> Option<Rgba> {
                         4 => ((row[x / 2] >> if x % 2 == 0 { 4 } else { 0 }) & 15) as usize,
                         _ => ((row[x / 8] >> (7 - x % 8)) & 1) as usize,
                     };
-                    let p = pal_at + 4 * i.min(colours.saturating_sub(1));
+                    let p = pal_at + entry * i.min(colours.saturating_sub(1));
                     (*d.get(p + 2)?, *d.get(p + 1)?, *d.get(p)?, 255)
                 }
                 _ => return None,
