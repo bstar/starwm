@@ -563,7 +563,7 @@ pub struct Wm {
 /// A line for `$XDG_RUNTIME_DIR/starwm.log`, written only while the file
 /// `starwm-debug` exists next to it: what windows ask for and what they
 /// get, to see why a program does not end up where it should.
-fn debug(line: impl FnOnce() -> String) {
+pub(crate) fn debug(line: impl FnOnce() -> String) {
     use std::io::Write;
     static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     let Some(dir) = DIR.get_or_init(|| std::env::var_os("XDG_RUNTIME_DIR").map(Into::into)) else { return };
@@ -574,7 +574,7 @@ fn debug(line: impl FnOnce() -> String) {
         let _ = writeln!(f, "{}", line());
     }
 }
-fn spawn(cmd: &str) {
+pub(crate) fn spawn(cmd: &str) {
     let mut c = Command::new("/bin/sh");
     c.arg("-c").arg(cmd).stdin(Stdio::null());
     // Everything launched from here must land on this X display, never on
@@ -612,7 +612,7 @@ fn fonts(cfg: &Config) -> Font {
     })
 }
 
-fn strftime(fmt: &std::ffi::CStr) -> String {
+pub(crate) fn strftime(fmt: &std::ffi::CStr) -> String {
     let mut buf = [0u8; 64];
     // SAFETY: plain libc calls on local buffers.
     let n = unsafe {
@@ -629,7 +629,7 @@ fn clock_text() -> (String, String) {
     (strftime(c"%l:%M %p"), strftime(c"%-m/%-d/%Y"))
 }
 
-fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle {
+pub(crate) fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle {
     Rectangle { x: x as i16, y: y as i16, width: w.max(0) as u16, height: h.max(0) as u16 }
 }
 
@@ -656,7 +656,7 @@ fn frame_glass(fw: i32, fh: i32, top: i32, side: i32, bottom: i32) -> Vec<Rectan
 }
 
 /// Where a file manager is, to open places with.
-fn open_path(path: &str) {
+pub(crate) fn open_path(path: &str) {
     let q = format!("'{}'", path.replace('\'', "'\\''"));
     match crate::config::FILE_MANAGERS.iter().find(|f| crate::config::on_path(f)) {
         Some(f) => spawn(&format!("{f} {q}")),
@@ -4254,18 +4254,18 @@ impl Wm {
             } else {
                 (frame_glass(fw, fh, TOP, BX, BB), Some(rect(0, 0, fw, fh)))
             };
-            looks.insert(c.frame, Look { glass, shadow });
+            looks.insert(c.frame, Look { glass, shadow, deep: false });
         }
         if let Some(t) = &self.taskbar {
-            looks.insert(t.win, Look { glass: vec![rect(0, 0, self.sw, TASK_H)], shadow: None });
+            looks.insert(t.win, Look { glass: vec![rect(0, 0, self.sw, TASK_H)], shadow: None, deep: false });
         }
         if let Some(s) = &self.start {
             let glass = comp::rounded(0, SM_TOP, s.w, s.h - SM_TOP, RADIUS, false);
-            looks.insert(s.win, Look { glass, shadow: Some(rect(0, SM_TOP, s.w, s.h - SM_TOP)) });
+            looks.insert(s.win, Look { glass, shadow: Some(rect(0, SM_TOP, s.w, s.h - SM_TOP)), deep: false });
         }
         if let Some(m) = &self.menu {
             for l in &m.levels {
-                looks.insert(l.win, Look { glass: Vec::new(), shadow: Some(rect(0, 0, l.w, l.h)) });
+                looks.insert(l.win, Look { glass: Vec::new(), shadow: Some(rect(0, 0, l.w, l.h)), deep: false });
             }
         }
         looks
@@ -4364,7 +4364,7 @@ impl Wm {
 }
 
 /// An XSETTINGS property holding string settings (little-endian).
-fn xsettings(strings: &[(&str, &str)]) -> Vec<u8> {
+pub(crate) fn xsettings(strings: &[(&str, &str)]) -> Vec<u8> {
     fn pad(b: &mut Vec<u8>) {
         while b.len() % 4 != 0 {
             b.push(0);

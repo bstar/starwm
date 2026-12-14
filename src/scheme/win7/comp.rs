@@ -33,6 +33,23 @@ type Res<T> = Result<T, Box<dyn Error>>;
 pub struct Look {
     pub glass: Vec<Rectangle>,
     pub shadow: Option<Rectangle>,
+    /// The deep shadow, where one was made, instead of the ordinary one.
+    pub deep: bool,
+}
+
+/// How a shadow looks: how far it reaches beyond the window, how far it
+/// falls below it, how dark it is at most and how round the window is.
+#[derive(Clone, Copy)]
+pub struct ShadowStyle {
+    pub reach: i32,
+    pub drop: i32,
+    pub alpha: u32,
+    pub radius: i32,
+}
+
+impl ShadowStyle {
+    /// The soft shadow under Aero's windows and menus.
+    pub const AERO: ShadowStyle = ShadowStyle { reach: 14, drop: 2, alpha: 0x70, radius: 6 };
 }
 
 /// The rows of a rectangle whose top corners (and bottom ones, if asked)
@@ -108,6 +125,7 @@ pub struct Comp {
     background: u32,
     wins: Vec<Win>,
     shadow: Option<Shadow>,
+    deep: Option<Shadow>,
     pub dirty: bool,
     last: Instant,
     /// A request sent after the last frame: until its reply comes the
@@ -212,6 +230,7 @@ impl Comp {
             background,
             wins: Vec::new(),
             shadow: None,
+            deep: None,
             dirty: true,
             last: Instant::now() - Duration::from_secs(1),
             pending: None,
@@ -219,7 +238,7 @@ impl Comp {
             suspended: false,
         };
         c.buffers(conn)?;
-        c.shadow = c.make_shadow(conn).ok();
+        c.shadow = c.make_shadow(conn, ShadowStyle::AERO).ok();
         for w in conn.query_tree(root)?.reply()?.children {
             c.add(conn, w)?;
         }
@@ -299,15 +318,28 @@ impl Comp {
         Ok(p)
     }
 
-    fn make_shadow(&self, conn: &RustConnection) -> Res<Shadow> {
-        let (reach, hole) = (14, 24);
+    /// Shadows of another style: the ordinary one, and the deep one looks
+    /// ask for.
+    pub fn set_shadows(&mut self, conn: &RustConnection, normal: ShadowStyle, deep: Option<ShadowStyle>) -> Res<()> {
+        self.shadow = self.make_shadow(conn, normal).ok();
+        self.deep = match deep {
+            Some(d) => self.make_shadow(conn, d).ok(),
+            None => None,
+        };
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn make_shadow(&self, conn: &RustConnection, style: ShadowStyle) -> Res<Shadow> {
+        let reach = style.reach;
+        let hole = (2 * style.radius + 12).max(24);
         let n = 2 * reach + hole;
         let mut img = Image::new(n, n, 0);
         // A dark rounded block the size of the hole, a little low, blurred.
-        super::paint::round_fill(&mut img, reach, reach + 2, hole, hole, 6, 0xFF00_0000);
+        super::paint::round_fill(&mut img, reach, reach + style.drop, hole, hole, style.radius, 0xFF00_0000);
         let mut img = super::paint::box_blur(&super::paint::box_blur(&img, reach / 3), reach / 3);
         for p in &mut img.px {
-            *p = super::paint::fade(*p, 0x70);
+            *p = super::paint::fade(*p, style.alpha);
         }
         let strip = |x: i32, y: i32, w: i32, h: i32| {
             let mut s = Image::new(w, h, 0);
@@ -589,7 +621,8 @@ impl Comp {
             let w = &self.wins[i];
             if let Some(look) = looks.get(&w.id) {
                 if let Some(r) = look.shadow {
-                    if let Some(s) = &self.shadow {
+                    let s = if look.deep { self.deep.as_ref().or(self.shadow.as_ref()) } else { self.shadow.as_ref() };
+                    if let Some(s) = s {
                         self.draw_shadow(conn, s, w.x + r.x as i32, w.y + r.y as i32, r.width as i32, r.height as i32)?;
                     }
                 }
