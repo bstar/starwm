@@ -3,10 +3,12 @@
 //! copy of what lies behind it and above a soft shadow; then the buffer
 //! goes onto the Composite overlay window in one copy.
 //!
-//! The blur: what is behind the glass is shrunk to a quarter with bilinear
-//! filtering, smoothed by a small convolution, and enlarged back into the
-//! glass's shape. A full-screen window on top is left unredirected, so a
-//! game is not slowed by any of this.
+//! The blur: what is behind the glass is halved three times with bilinear
+//! filtering, each halving averaging squares of four pixels, then enlarged
+//! back into the glass's shape in two bilinear steps. Xwayland's glamor
+//! does all of that on the GPU (a convolution filter it would do on the
+//! CPU, far too slowly at 4K). A full-screen window on top is left
+//! unredirected, so a game is not slowed by any of this.
 
 use crate::canvas::Image;
 use std::collections::HashMap;
@@ -95,17 +97,23 @@ pub struct Comp {
     back_pict: Picture,
     /// The back buffer again, as a source shrunk to half.
     back_half: Picture,
-    /// Scratch for the blur: half, quarter, and the smoothed quarter.
-    tmp: [(Pixmap, Picture); 3],
+    /// Scratch for the blur: half, quarter, eighth, and the eighth enlarged
+    /// back to a quarter.
+    tmp: [(Pixmap, Picture); 4],
     half_src: Picture,
     quarter_src: Picture,
-    smooth_src: Picture,
+    eighth_src: Picture,
+    up_src: Picture,
     wall: Picture,
     background: u32,
     wins: Vec<Win>,
     shadow: Option<Shadow>,
     pub dirty: bool,
     last: Instant,
+    /// A request sent after the last frame: until its reply comes the
+    /// server is still drawing that frame, and the next one waits, so frames
+    /// never queue up behind the pointer.
+    pending: Option<u64>,
     suspended: bool,
 }
 
@@ -193,16 +201,18 @@ impl Comp {
             back: NONE,
             back_pict: NONE,
             back_half: NONE,
-            tmp: [(NONE, NONE); 3],
+            tmp: [(NONE, NONE); 4],
             half_src: NONE,
             quarter_src: NONE,
-            smooth_src: NONE,
+            eighth_src: NONE,
+            up_src: NONE,
             wall: NONE,
             background,
             wins: Vec::new(),
             shadow: None,
             dirty: true,
             last: Instant::now() - Duration::from_secs(1),
+            pending: None,
             suspended: false,
         };
         c.buffers(conn)?;
@@ -231,7 +241,7 @@ impl Comp {
 
     /// The back buffer and the blur's scratch, at the screen's size.
     fn buffers(&mut self, conn: &RustConnection) -> Res<()> {
-        for p in [self.back_pict, self.back_half, self.half_src, self.quarter_src, self.smooth_src] {
+        for p in [self.back_pict, self.back_half, self.half_src, self.quarter_src, self.eighth_src, self.up_src] {
             if p != NONE {
                 conn.render_free_picture(p)?;
             }
@@ -251,29 +261,24 @@ impl Comp {
         self.back = self.pixmap(conn, depth, self.sw, self.sh)?;
         self.back_pict = Self::picture(conn, self.back, self.root_format, &plain)?;
         self.back_half = Self::picture(conn, self.back, self.root_format, &pad)?;
-        let sizes = [(self.sw / 2 + 4, self.sh / 2 + 4), (self.sw / 4 + 4, self.sh / 4 + 4), (self.sw / 4 + 4, self.sh / 4 + 4)];
+        let (half, quarter, eighth) = ((self.sw / 2 + 4, self.sh / 2 + 4), (self.sw / 4 + 4, self.sh / 4 + 4), (self.sw / 8 + 4, self.sh / 8 + 4));
+        let sizes = [half, quarter, eighth, quarter];
         for (k, (w, h)) in sizes.into_iter().enumerate() {
             let pix = self.pixmap(conn, depth, w, h)?;
             self.tmp[k] = (pix, Self::picture(conn, pix, self.root_format, &plain)?);
         }
         self.half_src = Self::picture(conn, self.tmp[0].0, self.root_format, &pad)?;
-        self.smooth_src = Self::picture(conn, self.tmp[1].0, self.root_format, &pad)?;
-        self.quarter_src = Self::picture(conn, self.tmp[2].0, self.root_format, &pad)?;
-        for p in [self.back_half, self.half_src, self.quarter_src] {
+        self.eighth_src = Self::picture(conn, self.tmp[1].0, self.root_format, &pad)?;
+        self.up_src = Self::picture(conn, self.tmp[2].0, self.root_format, &pad)?;
+        self.quarter_src = Self::picture(conn, self.tmp[3].0, self.root_format, &pad)?;
+        for p in [self.back_half, self.half_src, self.eighth_src, self.up_src, self.quarter_src] {
             conn.render_set_picture_filter(p, b"bilinear", &[])?;
         }
         conn.render_set_picture_transform(self.back_half, scale(2.0))?;
         conn.render_set_picture_transform(self.half_src, scale(2.0))?;
+        conn.render_set_picture_transform(self.eighth_src, scale(2.0))?;
+        conn.render_set_picture_transform(self.up_src, scale(0.5))?;
         conn.render_set_picture_transform(self.quarter_src, scale(0.25))?;
-        // A 5x5 binomial kernel: what is left of the detail goes soft.
-        let row = [1.0, 4.0, 6.0, 4.0, 1.0];
-        let mut params = vec![fixed(5.0), fixed(5.0)];
-        for a in row {
-            for b in row {
-                params.push(fixed(a * b / 256.0));
-            }
-        }
-        conn.render_set_picture_filter(self.smooth_src, b"convolution", &params)?;
         self.dirty = true;
         Ok(())
     }
@@ -499,8 +504,8 @@ impl Comp {
     fn blur(&self, conn: &RustConnection, x: i32, y: i32, w: i32, h: i32, clip: &[Rectangle]) -> Res<()> {
         // A margin round it, so the edges are blurred from what is there.
         let m = 16;
-        let x0 = ((x - m).max(0)) & !3;
-        let y0 = ((y - m).max(0)) & !3;
+        let x0 = ((x - m).max(0)) & !7;
+        let y0 = ((y - m).max(0)) & !7;
         let x1 = (x + w + m).min(self.sw);
         let y1 = (y + h + m).min(self.sh);
         if x1 <= x0 || y1 <= y0 {
@@ -508,12 +513,14 @@ impl Comp {
         }
         let (hw, hh) = ((x1 - x0) / 2 + 1, (y1 - y0) / 2 + 1);
         let (qw, qh) = (hw / 2 + 1, hh / 2 + 1);
+        let (ew, eh) = (qw / 2 + 1, qh / 2 + 1);
         let c = |op, src, dst, sx: i32, sy: i32, dx: i32, dy: i32, w: i32, h: i32| {
             conn.render_composite(op, src, NONE, dst, sx as i16, sy as i16, 0, 0, dx as i16, dy as i16, w as u16, h as u16)
         };
         c(PictOp::SRC, self.back_half, self.tmp[0].1, x0 / 2, y0 / 2, 0, 0, hw, hh)?;
         c(PictOp::SRC, self.half_src, self.tmp[1].1, 0, 0, 0, 0, qw, qh)?;
-        c(PictOp::SRC, self.smooth_src, self.tmp[2].1, 0, 0, 0, 0, qw, qh)?;
+        c(PictOp::SRC, self.eighth_src, self.tmp[2].1, 0, 0, 0, 0, ew, eh)?;
+        c(PictOp::SRC, self.up_src, self.tmp[3].1, 0, 0, 0, 0, qw, qh)?;
         conn.render_set_picture_clip_rectangles(self.back_pict, 0, 0, clip)?;
         c(PictOp::SRC, self.quarter_src, self.back_pict, 0, 0, x0, y0, x1 - x0, y1 - y0)?;
         conn.xfixes_set_picture_clip_region(self.back_pict, NONE, 0, 0)?;
@@ -544,6 +551,9 @@ impl Comp {
     pub fn paint(&mut self, conn: &RustConnection, looks: &HashMap<Window, Look>, blur: bool) -> Res<()> {
         if self.suspended {
             return Ok(());
+        }
+        if let Some(seq) = self.pending.take() {
+            conn.wait_for_reply_or_raw_error(seq)?;
         }
         self.dirty = false;
         self.last = Instant::now();
@@ -595,11 +605,18 @@ impl Comp {
             conn.render_composite(PictOp::OVER, w.pict, NONE, self.back_pict, 0, 0, 0, 0, w.x as i16, w.y as i16, w.w as u16, w.h as u16)?;
         }
         conn.render_composite(PictOp::SRC, self.back_pict, NONE, self.overlay_pict, 0, 0, 0, 0, 0, 0, self.sw as u16, self.sh as u16)?;
+        let cookie = conn.get_input_focus()?;
+        self.pending = Some(cookie.sequence_number());
+        // Kept, not discarded: the reply is waited for before the next frame.
+        std::mem::forget(cookie);
         Ok(())
     }
 
     /// Give the screen back on the way out.
     pub fn stop(&mut self, conn: &RustConnection) -> Res<()> {
+        if let Some(seq) = self.pending.take() {
+            conn.wait_for_reply_or_raw_error(seq)?;
+        }
         for w in &mut self.wins {
             Self::release(conn, w)?;
         }
