@@ -112,7 +112,7 @@ fn default_lines(era: Era) -> Vec<String> {
                 out.push(line("quick", "iexplore-32528", "Internet", classes, Some(cmd.to_string())));
             }
             let mail = ["thunderbird", "evolution", "geary"].into_iter().find(|p| on_path(p));
-            out.push(line("quick", "msimn-1", "E-mail", "", mail.map(str::to_string)));
+            out.push(line("quick", "msimn-2", "E-mail", "", mail.map(str::to_string)));
         }
         Era::Hoary => {
             // Ubuntu's Nautilus shows no icons on the desktop.
