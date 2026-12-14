@@ -667,7 +667,9 @@ impl Assets {
             return hit.clone();
         }
         let img = match name {
-            "banner-nt" => self.shell("banner95").map(|b| nt_banner(&b, &self.dir.join("fonts"))),
+            // NT's own, imported from its Explorer; else made from 95's.
+            "banner-nt" => apps::load_png(&self.dir.join("shell/banner-nt.png"))
+                .or_else(|| self.shell("banner95").map(|b| nt_banner(&b, &self.dir.join("fonts")))),
             _ => apps::load_png(&self.dir.join("shell").join(format!("{name}.png"))),
         };
         self.cache.insert(key, img.clone());

@@ -52,6 +52,17 @@ pub struct Summary {
     pub skipped: Vec<String>,
 }
 
+/// The order in which copies of a file are preferred: a system directory
+/// first, and on NT's CD, which has a tree for each processor, the x86 one.
+fn rank(p: &str) -> (i32, usize, String) {
+    let sys = p.contains("SYSTEM32/") as i32 * 3
+        + p.contains("SYSTEM/") as i32 * 2
+        + p.starts_with("WINDOWS/") as i32
+        + p.starts_with("I386/") as i32 * 2
+        - p.starts_with("SUPPORT/") as i32;
+    (-sys, p.len(), p.to_string())
+}
+
 /// Where a file's bytes are.
 enum Loc {
     Entry(usize),
@@ -102,30 +113,15 @@ impl Tree {
                 let last = head[9] as char;
                 Some((szdd::real_name(&e.path, last), Loc::Szdd(i)))
             } else if head.starts_with(b"MSCF") {
-                // The name of the file inside, read later; the usual rule
-                // for the name meanwhile.
-                Some((szdd::real_name(&e.path, '\0'), Loc::Cab(i)))
+                // A cabinet names the file inside it.
+                let inner = t.src.read_at(i, 0, 4096).ok().and_then(|h| cab::first_name(&h));
+                let dir = e.path.rsplit_once('/').map_or(String::new(), |(d, _)| format!("{d}/"));
+                inner.map(|n| (format!("{dir}{}", n.to_uppercase()), Loc::Cab(i)))
             } else {
                 None
             };
             if let Some((name, loc)) = real {
                 t.files.entry(name).or_insert(loc);
-            }
-        }
-        // Cabinets name their file: a better guess than the rule.
-        let cabs: Vec<(String, usize)> = t
-            .files
-            .iter()
-            .filter_map(|(k, l)| if let Loc::Cab(i) = l { Some((k.clone(), *i)) } else { None })
-            .collect();
-        for (guess, i) in cabs {
-            if let Some(name) = t.src.read_at(i, 0, 4096).ok().and_then(|h| cab::first_name(&h)) {
-                let dir = guess.rsplit_once('/').map_or(String::new(), |(d, _)| format!("{d}/"));
-                let real = format!("{dir}{}", name.to_uppercase());
-                if real != guess {
-                    t.files.remove(&guess);
-                    t.files.entry(real).or_insert(Loc::Cab(i));
-                }
             }
         }
         Ok(t)
@@ -158,10 +154,6 @@ impl Tree {
         let name = name.to_uppercase();
         let mut hits: Vec<&String> =
             self.files.keys().filter(|k| k.rsplit('/').next() == Some(name.as_str())).collect();
-        let rank = |p: &str| {
-            let sys = p.contains("SYSTEM32/") as i32 * 3 + p.contains("SYSTEM/") as i32 * 2 + p.starts_with("WINDOWS/") as i32;
-            (-sys, p.len(), p.to_string())
-        };
         hits.sort_by_key(|p| rank(p));
         let first = hits.first().ok_or_else(|| format!("no {name}"))?;
         self.read(first)
@@ -185,7 +177,7 @@ impl Tree {
     /// The directory holding `name`, by the same preference as `find`.
     fn dir_of(&self, name: &str) -> Option<String> {
         let mut hits: Vec<&String> = self.files.keys().filter(|k| k.rsplit('/').next() == Some(name)).collect();
-        hits.sort_by_key(|p| (!p.starts_with("WINDOWS/"), p.len()));
+        hits.sort_by_key(|p| rank(p));
         hits.first().map(|p| p.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string()))
     }
 }
@@ -268,7 +260,24 @@ fn cursors(exe: &[u8], dir: &Path, era: Era) -> Res<usize> {
     let res = resources(exe);
     // Group cursor ids and the name each is written under.
     let named: &[(u32, &str)] = match era {
-        // USER.EXE of Windows 9x numbers its cursors from 100.
+        // USER.EXE of Windows 9x, and NT 4.0's USER32.DLL, number their
+        // cursors from 100; NT has no hand, and its 114 is the icon box.
+        Era::Nt4 => &[
+            (100, "arrow"),
+            (101, "beam"),
+            (102, "busy"),
+            (103, "cross"),
+            (104, "up"),
+            (105, "nwse"),
+            (106, "nesw"),
+            (107, "ew"),
+            (108, "ns"),
+            (109, "move"),
+            (110, "unavail"),
+            (111, "working"),
+            (112, "helpsel"),
+            (114, "icon"),
+        ],
         Era::Win98 => &[
             (100, "arrow"),
             (101, "beam"),
@@ -484,7 +493,7 @@ pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
                 let banners: &[(u32, &str)] = if era == Era::Win98 {
                     &[(143, "start-flag"), (157, "banner"), (161, "banner95")]
                 } else {
-                    &[(143, "start-flag")]
+                    &[(143, "start-flag"), (157, "banner-nt")]
                 };
                 bitmaps(&d, &shell, banners, &mut s, "explorer.exe")?;
             }

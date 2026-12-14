@@ -32,7 +32,7 @@ impl Era {
             // NT 4.0's shell is Windows 95's, and so is its artwork: without
             // an import of its own it takes Windows 98's.
             Era::Nt4 => {
-                let own = crate::config::data_dir("starwm/winnt4", "STARWM_WINNT4_DATA");
+                let own = self.import_dir();
                 if own.join("fonts").is_dir() {
                     own
                 } else {
@@ -41,10 +41,18 @@ impl Era {
             }
         }
     }
+
+    /// Where `starwm import` writes: always the era's own directory.
+    pub fn import_dir(self) -> PathBuf {
+        match self {
+            Era::Nt4 => crate::config::data_dir("starwm/winnt4", "STARWM_WINNT4_DATA"),
+            _ => self.data_dir(),
+        }
+    }
 }
 
 fn import(era: Era, source: &std::path::Path) -> Result<(), String> {
-    let dest = era.data_dir();
+    let dest = era.import_dir();
     let s = import::run(era, source, &dest).map_err(|e| e.to_string())?;
     println!(
         "starwm: {} fonts, {} cursors, {} icons, {} bitmaps and {} wallpapers written to {}",
