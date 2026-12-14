@@ -29,7 +29,16 @@ impl Era {
         match self {
             Era::Win31 => crate::config::data_dir("starwm/win311", "STARWM_WIN311_DATA"),
             Era::Win98 => crate::config::data_dir("starwm/win98", "STARWM_WIN98_DATA"),
-            Era::Nt4 => crate::config::data_dir("starwm/winnt4", "STARWM_WINNT4_DATA"),
+            // NT 4.0's shell is Windows 95's, and so is its artwork: without
+            // an import of its own it takes Windows 98's.
+            Era::Nt4 => {
+                let own = crate::config::data_dir("starwm/winnt4", "STARWM_WINNT4_DATA");
+                if own.join("fonts").is_dir() {
+                    own
+                } else {
+                    Era::Win98.data_dir()
+                }
+            }
         }
     }
 }
@@ -68,6 +77,37 @@ pub const WIN98: super::Scheme = super::Scheme {
     look: super::Look {
         chrome: "win98",
         theme: "windows-98",
+        desktop: 0x008080,
+        face: 0xC0C0C0,
+        light: 0xFFFFFF,
+        shadow: 0x808080,
+        text: 0x000000,
+        title_bg: 0x000080,
+        title_fg: 0xFFFFFF,
+        title_inactive_bg: 0x808080,
+        title_inactive_fg: 0xC0C0C0,
+        select_bg: 0x000080,
+        select_fg: 0xFFFFFF,
+        font: "MS Sans Serif",
+    },
+};
+
+pub const WINNT4: super::Scheme = super::Scheme {
+    id: "winnt4",
+    name: "Windows NT 4.0",
+    nested_size: "1024x768",
+    run: || {
+        let mut w = wm::Wm::new(Era::Nt4)?;
+        crate::desktop::publish(&WINNT4);
+        w.run()?;
+        Ok(w.restart)
+    },
+    import: |s| import(Era::Nt4, s),
+    data_dir: || Era::Nt4.data_dir(),
+    icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
+    look: super::Look {
+        chrome: "winnt4",
+        theme: "windows-nt4",
         desktop: 0x008080,
         face: 0xC0C0C0,
         light: 0xFFFFFF,

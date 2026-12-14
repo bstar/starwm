@@ -666,7 +666,10 @@ impl Assets {
         if let Some(hit) = self.cache.get(&key) {
             return hit.clone();
         }
-        let img = apps::load_png(&self.dir.join("shell").join(format!("{name}.png")));
+        let img = match name {
+            "banner-nt" => self.shell("banner95").map(|b| nt_banner(&b, &self.dir.join("fonts"))),
+            _ => apps::load_png(&self.dir.join("shell").join(format!("{name}.png"))),
+        };
         self.cache.insert(key, img.clone());
         img
     }
@@ -682,6 +685,54 @@ impl Assets {
         self.cache.insert(key, img.clone());
         img
     }
+}
+
+/// The banner of NT 4.0's Start menu, made from Windows 95's: its
+/// "Windows" kept, and "NT Workstation" set after it in the same faces.
+fn nt_banner(b95: &Image, fonts: &std::path::Path) -> Image {
+    let (w, h) = (b95.w, b95.h);
+    let bg = b95.px[0] | 0xFF00_0000;
+    // Turned to read left to right.
+    let mut flat = Image::new(h, w, bg);
+    for y in 0..h {
+        for x in 0..w {
+            flat.px[(x * h + (h - 1 - y)) as usize] = b95.px[(y * w + x) as usize];
+        }
+    }
+    let inked = |x: i32| (0..w).any(|y| flat.px[(y * h + x) as usize] | 0xFF00_0000 != bg);
+    let cols: Vec<i32> = (0..h).filter(|&x| inked(x)).collect();
+    // "Windows" ends at the widest gap between letters: the space before
+    // "95".
+    let mut cut = cols.last().copied().unwrap_or(0) + 1;
+    let mut widest = 0;
+    for pair in cols.windows(2) {
+        if pair[1] - pair[0] > widest {
+            (widest, cut) = (pair[1] - pair[0], pair[0] + 1);
+        }
+    }
+    let base = (0..w).rev().find(|&y| (0..cut).any(|x| flat.px[(y * h + x) as usize] | 0xFF00_0000 != bg)).unwrap_or(w - 4) + 1;
+    let fallback = include_str!("../../../fonts/helvR12.bdf");
+    let bold = Font::load(fonts, "MSSansSerifBold", 20, fallback);
+    let thin = Font::load(fonts, "MSSansSerif", 16, fallback);
+    let gap = 5;
+    let len = cut + gap + bold.width("NT") + gap + thin.width("Workstation") + 4;
+    let mut line = Image::new(len, w, bg);
+    for y in 0..w {
+        for x in 0..cut {
+            line.px[(y * len + x) as usize] = flat.px[(y * h + x) as usize];
+        }
+    }
+    let x = cut + gap;
+    let x = x + line.text(&bold, x, base, "NT", 0xFFFF_FFFF) + gap;
+    line.text(&thin, x, base, "Workstation", 0xFFFF_FFFF);
+    // And turned back, to read up the side.
+    let mut out = Image::new(w, len, bg);
+    for y in 0..w {
+        for x in 0..len {
+            out.px[((len - 1 - x) * w + y) as usize] = line.px[(y * len + x) as usize];
+        }
+    }
+    out
 }
 
 /// An image `side` square at most: itself, or scaled to fit.
@@ -3513,7 +3564,7 @@ impl Wm {
         if banner {
             // The banner up the side: the picture at the bottom, its top
             // colour above it.
-            let name = if self.era == Era::Nt4 { "banner95" } else { "banner" };
+            let name = if self.era == Era::Nt4 { "banner-nt" } else { "banner" };
             match self.assets.shell(name) {
                 Some(b) => {
                     img.fill(3, 3, BANNER_W, h - 6, b.px[0] | 0xFF00_0000);
