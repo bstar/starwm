@@ -962,6 +962,7 @@ name = "starwm"
 version = "0.1.0"
 dependencies = [
  "calloop-wayland-source",
+ "flate2",
  "libc",
  "png",
  "serde_json",

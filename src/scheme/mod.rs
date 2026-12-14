@@ -10,6 +10,7 @@
 //! Adding a desktop (Amiga Workbench, Windows 3.11, 98 or 2000, CDE, early
 //! GNOME) is one more module here and one more line in [`SCHEMES`].
 
+pub mod leopard;
 pub mod nextstep;
 pub mod rootless;
 pub mod warp;
@@ -64,7 +65,7 @@ pub struct Look {
     pub font: &'static str,
 }
 
-pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME, win7::SCHEME];
+pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME, win7::SCHEME, leopard::SCHEME];
 
 pub const DEFAULT: &str = "nextstep";
 
@@ -75,6 +76,7 @@ pub fn find(id: &str) -> Option<&'static Scheme> {
         "next" | "nextwm" => "nextstep",
         "os2" | "os2-warp" | "warpwm" => "warp",
         "windows7" | "windows-7" | "aero" => "win7",
+        "macosx" | "mac-os-x" | "osx" | "mac" | "aqua" | "10.5" => "leopard",
         other => other,
     };
     SCHEMES.iter().find(|s| s.id == id)
