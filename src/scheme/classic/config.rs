@@ -313,7 +313,14 @@ pub fn icon_path(data: &Path, name: &str, size: i32) -> Option<PathBuf> {
     }
     let name = name.trim_end_matches(".png");
     let dir = data.join("icons");
-    [dir.join(format!("{name}-{size}.png")), dir.join(format!("{name}.png"))].into_iter().find(|p| p.is_file())
+    let exact = [dir.join(format!("{name}-{size}.png")), dir.join(format!("{name}.png"))].into_iter().find(|p| p.is_file());
+    // Else the nearest size there is, to be scaled: larger ones first.
+    exact.or_else(|| {
+        let sizes = [16, 22, 24, 32, 48, 64, 96, 128, 256];
+        let up = sizes.iter().filter(|&&s| s > size);
+        let down = sizes.iter().rev().filter(|&&s| s < size);
+        up.chain(down).map(|s| dir.join(format!("{name}-{s}.png"))).find(|p| p.is_file())
+    })
 }
 
 /// An imported wallpaper, or a PNG or JPEG.
