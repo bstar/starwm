@@ -219,7 +219,7 @@ fn default_text() -> String {
          #                          or a JPEG or PNG, filling the screen\n\
          # compositing  = true|false window shadows and the see-through menu bar\n\
          # translucent_menu_bar = true|false\n\
-         # dock_size    = PIXELS    the Dock's icons (16 to 256; the artwork is 128, larger is scaled)\n\
+         # dock_size    = PIXELS    the Dock's icons (16 to 256; the artwork goes to 512 where Leopard has it)\n\
          #                          drag the Dock's dividing line up or down to set it\n\
          # magnification = true|false the Dock's icons grow under the pointer\n\
          # magnified_size = PIXELS  how big they grow (16 to 256)\n\

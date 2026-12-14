@@ -245,8 +245,12 @@ impl Image {
         adv
     }
 
-    /// Nearest-neighbour/box scale, used for client-supplied icons only.
+    /// Scaled: a box filter down, bilinear up (so an enlarged icon is
+    /// smooth rather than blocky).
     pub fn scaled(&self, w: i32, h: i32) -> Image {
+        if w >= self.w && h >= self.h && (w, h) != (self.w, self.h) && self.w > 0 && self.h > 0 {
+            return self.enlarged(w, h);
+        }
         let mut out = Image::new(w, h, 0);
         for y in 0..h {
             let y0 = y * self.h / h;
@@ -270,6 +274,37 @@ impl Image {
                     p |= (a / n) << (k * 8);
                 }
                 out.px[(y * w + x) as usize] = p;
+            }
+        }
+        out
+    }
+
+    /// Bilinear enlargement, pixel centres to pixel centres.
+    fn enlarged(&self, w: i32, h: i32) -> Image {
+        let mut out = Image::new(w, h, 0);
+        let axis = |n: i32, src: i32| -> Vec<(usize, usize, u32)> {
+            (0..n)
+                .map(|i| {
+                    let f = ((i as f32 + 0.5) * src as f32 / n as f32 - 0.5).clamp(0.0, (src - 1) as f32);
+                    let a = f.floor() as i32;
+                    let b = (a + 1).min(src - 1);
+                    (a as usize, b as usize, ((f - a as f32) * 256.0) as u32)
+                })
+                .collect()
+        };
+        let (xs, ys) = (axis(w, self.w), axis(h, self.h));
+        let sw = self.w as usize;
+        let lerp = |p: u32, q: u32, t: u32| -> [u32; 4] { std::array::from_fn(|k| ((p >> (k * 8)) & 0xFF) * (256 - t) + ((q >> (k * 8)) & 0xFF) * t) };
+        for (y, &(y0, y1, ty)) in ys.iter().enumerate() {
+            for (x, &(x0, x1, tx)) in xs.iter().enumerate() {
+                let top = lerp(self.px[y0 * sw + x0], self.px[y0 * sw + x1], tx);
+                let bot = lerp(self.px[y1 * sw + x0], self.px[y1 * sw + x1], tx);
+                let mut p = 0u32;
+                for k in 0..4 {
+                    let v = (top[k] * (256 - ty) + bot[k] * ty + (1 << 15)) >> 16;
+                    p |= v.min(255) << (k * 8);
+                }
+                out.px[y * w as usize + x] = p;
             }
         }
         out

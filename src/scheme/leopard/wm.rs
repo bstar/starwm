@@ -3258,9 +3258,11 @@ impl Wm {
             return Some(img.clone());
         }
         let src = match &it.kind {
-            DockKind::Pin(k) | DockKind::Stack(k) => self.object_icon(ObjRef::Dock(*k), 128),
+            // The largest the Dock draws, from the 512 pixel artwork where
+            // there is some, so a magnified icon is the artwork, not a blow-up.
+            DockKind::Pin(k) | DockKind::Stack(k) => self.object_icon(ObjRef::Dock(*k), 256),
             DockKind::App(_) => match it.wins.first() {
-                Some(&w) => self.icon_of(w, 128),
+                Some(&w) => self.icon_of(w, 256),
                 None => Self::plain_icon(128),
             },
             DockKind::Mini(w) => {
