@@ -181,8 +181,11 @@ inside (their gzip'd cpio payloads), and writes to
 * `sart/`: the PNG images of `SArtFile.bin`;
 * `hitoolbox/`: the Apple menu's logo and other HIToolbox images;
 * `dock/`: the Dock's shelf, indicators, separator and Trash;
-* `icons/`: every application's icon and the system's (CoreTypes), at 128,
-  32 and 16 pixels, by name in lower case (`finder`, `trashicon`);
+* `icons/`: every application's icon and the system's (CoreTypes), at their
+  largest (512 pixels where Leopard has it, from the JPEG 2000 sizes, else
+  128) and at 32 and 16, by name in lower case (`finder`, `trashicon`).
+  An import from before December 2026 kept only 128: run it again for
+  sharp large and magnified Dock icons;
 * `fonts/` (Lucida Grande, Monaco) and `backgrounds/` (the desktop
   pictures; `aurora` is the default).
 

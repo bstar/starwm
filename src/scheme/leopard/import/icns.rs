@@ -1,7 +1,7 @@
 //! Mac OS X icon files (`.icns`): the 128, 48, 32 and 16 pixel bitmaps
 //! (run-length coded RGB with an 8-bit mask beside them), and PNG-coded
-//! larger sizes where a file has them. The JPEG 2000 coded 256 and 512
-//! pixel sizes of 10.5 are left out.
+//! larger sizes where a file has them, PNG or JPEG 2000 coded (10.5 keeps
+//! its 256 and 512 pixel sizes as JPEG 2000).
 
 use super::art::Rgba;
 
@@ -66,13 +66,34 @@ fn decode_png(b: &[u8]) -> Option<Rgba> {
     Some(Rgba { w, h, px })
 }
 
+/// A JPEG 2000 coded size: gray or RGB, with or without alpha.
+fn decode_jp2(b: &[u8]) -> Option<Rgba> {
+    let img = hayro_jpeg2000::Image::new(b, &hayro_jpeg2000::DecodeSettings::default()).ok()?;
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w == 0 || h == 0 || w > 1024 || h > 1024 {
+        return None;
+    }
+    let mut ctx = hayro_jpeg2000::DecoderContext::default();
+    let data = img.decode(&mut ctx).ok()?.data_u8();
+    let n = data.len() / (w * h);
+    let px = match n {
+        4 => data,
+        3 => data.chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        2 => data.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        1 => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        _ => return None,
+    };
+    (px.len() == w * h * 4).then_some(Rgba { w, h, px })
+}
+
 /// Every size the file has that this reads, largest first.
 pub fn sizes(d: &[u8]) -> Vec<Rgba> {
     let els = elements(d);
     let find = |t: &[u8]| els.iter().find(|e| e.0 == t).map(|e| e.1);
     let mut out = Vec::new();
     for t in [&b"ic10"[..], b"ic09", b"ic08", b"ic07"] {
-        if let Some(img) = find(t).filter(|b| b.starts_with(b"\x89PNG")).and_then(decode_png) {
+        let img = find(t).and_then(|b| if b.starts_with(b"\x89PNG") { decode_png(b) } else { decode_jp2(b) });
+        if let Some(img) = img {
             out.push(img);
         }
     }
@@ -142,3 +163,4 @@ mod tests {
         assert_eq!(&s[0].px[0..4], &[10, 20, 30, 200]);
     }
 }
+
