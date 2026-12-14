@@ -9,7 +9,8 @@
 //! - Windows NT 4.0: its CD (`I386`, files compressed in single-file
 //!   cabinets) or an installed tree.
 //! - Windows 3.1 and 3.11: the setup disks' files in one directory (or an
-//!   image of them), compressed with `COMPRESS.EXE` (SZDD), or an installed
+//!   image of them), compressed with `COMPRESS.EXE` (SZDD) or, for Windows
+//!   for Workgroups 3.11, as KWAJ; or an installed
 //!   `WINDOWS` directory.
 //!
 //! Written to the scheme's data directory:
@@ -28,6 +29,8 @@ pub mod mercy;
 pub mod ne;
 #[path = "import/szdd.rs"]
 pub mod szdd;
+#[path = "import/kwaj.rs"]
+pub mod kwaj;
 #[path = "import/cab.rs"]
 pub mod cab;
 
@@ -72,6 +75,8 @@ enum Loc {
     Szdd(usize),
     /// A cabinet holding the one file.
     Cab(usize),
+    /// Compressed by Windows for Workgroups' setup (KWAJ).
+    Kwaj(usize),
 }
 
 /// The files of a source by path, upper case with `/`.
@@ -112,6 +117,11 @@ impl Tree {
             let real = if head.starts_with(b"SZDD\x88\xF0\x27\x33") {
                 let last = head[9] as char;
                 Some((szdd::real_name(&e.path, last), Loc::Szdd(i)))
+            } else if head.starts_with(b"KWAJ\x88\xF0\x27\xD1") {
+                // The name is kept in the header, or the last letter is lost.
+                let h = t.src.read_at(i, 0, 64).ok().and_then(|h| kwaj::header(&h));
+                let dir = e.path.rsplit_once('/').map_or(String::new(), |(d, _)| format!("{d}/"));
+                h.and_then(|h| h.name).map(|n| (format!("{dir}{}", n.to_uppercase()), Loc::Kwaj(i)))
             } else if head.starts_with(b"MSCF") {
                 // A cabinet names the file inside it.
                 let inner = t.src.read_at(i, 0, 4096).ok().and_then(|h| cab::first_name(&h));
@@ -146,6 +156,7 @@ impl Tree {
             }
             Loc::Szdd(i) => Ok(szdd::expand(&self.read_entry(*i)?).ok_or("bad compressed file")?.0),
             Loc::Cab(i) => Ok(cab::extract_first(&self.read_entry(*i)?).ok_or("bad cabinet")?),
+            Loc::Kwaj(i) => Ok(kwaj::expand(&self.read_entry(*i)?).ok_or("bad compressed file")?),
         }
     }
 
