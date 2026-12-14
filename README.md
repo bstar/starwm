@@ -151,7 +151,10 @@ no Start button.
 Glass is drawn by the window manager's own compositor (X Composite, Damage
 and Render): what is behind a frame, the taskbar or the Start menu is
 blurred, tinted with the colorization colour and lit like Aero's. It pauses
-while a window is full screen, so games are not composited. `glass = false`
+while a window is full screen, so games are not composited. Frames come
+at the monitor's refresh rate, which a nested Xwayland does not know (it
+says 60 Hz): under niri it is looked up for the monitor the desktop is
+on, and `refresh_rate = HZ` sets it elsewhere. `glass = false`
 draws opaque frames, as Windows 7 Basic does. The Windows key opens the
 Start menu, except under Wayland, where the outer desktop has that key
 (`super_opens_start` changes it); the default config pins the browser,
