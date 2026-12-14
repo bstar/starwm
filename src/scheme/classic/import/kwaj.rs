@@ -49,7 +49,7 @@ pub fn header(d: &[u8]) -> Option<Header> {
     if flags & 4 != 0 {
         i += 2 + u16_at(i)? as usize;
     }
-    let mut cstr = |i: &mut usize, max: usize| -> Option<String> {
+    let cstr = |i: &mut usize, max: usize| -> Option<String> {
         let rest = d.get(*i..)?;
         let n = rest.iter().take(max + 1).position(|&b| b == 0)?;
         *i += n + 1;
