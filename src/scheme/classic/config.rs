@@ -50,6 +50,7 @@ pub fn config_path(era: Era) -> PathBuf {
         Era::Win31 => crate::config::config_path("starwm/win311", "STARWM_WIN311_CONFIG"),
         Era::Win98 => crate::config::config_path("starwm/win98", "STARWM_WIN98_CONFIG"),
         Era::Nt4 => crate::config::config_path("starwm/winnt4", "STARWM_WINNT4_CONFIG"),
+        Era::Hoary => crate::config::config_path("starwm/hoary", "STARWM_HOARY_CONFIG"),
     }
 }
 
@@ -99,6 +100,18 @@ fn default_lines(era: Era) -> Vec<String> {
                 }
             }
         }
+        Era::Hoary => {
+            // Ubuntu's Nautilus shows no icons on the desktop.
+            out.push(line("object", "gnome-fs-client", "Computer", "", None));
+            out.push(line("object", "gnome-fs-home", "Home", "", None));
+            // The launchers of the top panel.
+            if let Some((cmd, classes)) = browser {
+                out.push(line("quick", "mozilla-firefox", "Firefox Web Browser", classes, Some(cmd.to_string())));
+            }
+            let mail = ["evolution", "thunderbird", "geary"].into_iter().find(|p| on_path(p));
+            out.push(line("quick", "evolution", "Evolution Mail", "", mail.map(str::to_string)));
+            out.push(line("quick", "gnome-help", "Help", "", Some("@help".into())));
+        }
         Era::Win31 => {
             out.push("group Main".into());
             out.push(line("item", "winfile-1", "File Manager", "", files.map(str::to_string)));
@@ -140,6 +153,7 @@ fn header(era: Era) -> &'static str {
         Era::Win31 => "# starwm configuration for the Windows 3.11 scheme\n",
         Era::Win98 => "# starwm configuration for the Windows 98 scheme\n",
         Era::Nt4 => "# starwm configuration for the Windows NT 4.0 scheme\n",
+        Era::Hoary => "# starwm configuration for the Ubuntu 5.04 scheme\n",
     }
 }
 
@@ -170,6 +184,15 @@ fn default_text(era: Era) -> String {
              #     a program's themed icon, or a PNG. COMMAND is a command line, or\n\
              #     @tasks (the Task List), @run, @shutdown.\n",
         ),
+        Era::Hoary => s.push_str(
+            "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+             #     An icon on the desktop, placed down the left edge in this order.\n\
+             # quick ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+             #     A launcher on the top panel, after the menus.\n\
+             #     ICON names an imported icon (see `starwm icons hoary`), a\n\
+             #     program's themed icon, or a PNG. COMMAND is a command line, or\n\
+             #     @desktop (show the desktop), @run, @shutdown, @help.\n",
+        ),
         _ => s.push_str(
             "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
              #     An icon on the desktop, placed down the left edge in this order.\n\
@@ -184,10 +207,10 @@ fn default_text(era: Era) -> String {
         "# icon WM_CLASS = ICON\n\
          #     The icon for a program that has no object.\n\
          \n\
-         wallpaper = none\n\
          command_key = super\n\
-         win_keys = true\n\n",
+         win_keys = true\n",
     );
+    s.push_str(if era == Era::Hoary { "wallpaper = warty-final-ubuntu\nwallpaper_style = stretch\n\n" } else { "wallpaper = none\n\n" });
     for l in default_lines(era) {
         s.push_str(&l);
         s.push('\n');
@@ -212,6 +235,7 @@ pub fn default_background(era: Era) -> u32 {
     match era {
         Era::Win31 => 0xFFC0_C0C0,
         Era::Win98 | Era::Nt4 => 0xFF00_8080,
+        Era::Hoary => 0xFF2C_160A,
     }
 }
 
@@ -360,7 +384,7 @@ mod tests {
 
     #[test]
     fn defaults_parse() {
-        for era in [Era::Win31, Era::Win98, Era::Nt4] {
+        for era in [Era::Win31, Era::Win98, Era::Nt4, Era::Hoary] {
             let c = parse(era, &default_text(era));
             assert_eq!(c.background, default_background(era));
             assert_eq!(c.groups.is_empty(), era != Era::Win31);

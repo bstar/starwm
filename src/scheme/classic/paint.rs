@@ -75,6 +75,29 @@ impl Pal {
                 menu: 0xFFFF_FFFF,
                 ..base
             },
+            // Human's GTK colours: Clearlooks on a warm grey.
+            Era::Hoary => Pal {
+                desktop: 0xFF2C_160A,
+                face: 0xFFEF_EBE7,
+                light: 0xFFFF_FFFF,
+                hilight: 0xFFFF_FFFF,
+                shadow: 0xFFA7_A4A1,
+                dark: 0xFF55_524F,
+                text: 0xFF10_1010,
+                gray_text: 0xFFB5_B3AC,
+                cap_a: (0xFFAE_7249, 0xFFAE_7249),
+                cap_i: (0xFFEF_EBE7, 0xFFEF_EBE7),
+                cap_text_a: 0xFFFF_FFFF,
+                cap_text_i: 0xFF10_1010,
+                menu: 0xFFF8_F5F2,
+                menu_text: 0xFF10_1010,
+                hl: 0xFFAE_7249,
+                hl_text: 0xFFFF_FFFF,
+                window: 0xFFFF_FFFF,
+                frame: 0xFF00_0000,
+                border_a: 0xFFEF_EBE7,
+                border_i: 0xFFEF_EBE7,
+            },
         }
     }
 }

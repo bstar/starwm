@@ -27,6 +27,37 @@ fn import(source: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+pub const HOARY: super::Scheme = super::Scheme {
+    id: "hoary",
+    name: "Ubuntu 5.04",
+    nested_size: "1024x768",
+    run: || {
+        let mut w = super::classic::wm::Wm::new(super::classic::Era::Hoary)?;
+        crate::desktop::publish(&HOARY);
+        w.run()?;
+        Ok(w.restart)
+    },
+    import,
+    data_dir,
+    icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
+    look: super::Look {
+        chrome: "hoary",
+        theme: "ubuntu-human",
+        desktop: 0x2C160A,
+        face: 0xEFEBE7,
+        light: 0xFFFFFF,
+        shadow: 0xA7A4A1,
+        text: 0x101010,
+        title_bg: 0xAE7249,
+        title_fg: 0xFFFFFF,
+        title_inactive_bg: 0xEFEBE7,
+        title_inactive_fg: 0x101010,
+        select_bg: 0xAE7249,
+        select_fg: 0xFFFFFF,
+        font: "Bitstream Vera Sans",
+    },
+};
+
 #[cfg(test)]
 mod tests {
     /// Imports STARWM_HOARY_ISO into STARWM_HOARY_OUT.

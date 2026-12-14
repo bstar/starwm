@@ -9,6 +9,8 @@ use super::config::{self, CommandKey, Config, Fit, Object};
 use super::paint::{self, Pal};
 use super::Era;
 use crate::apps::{self, App};
+
+mod gnome;
 use crate::bdf::Font;
 use crate::canvas::Image;
 use crate::scheme::rootless::{self, Rootless};
@@ -80,7 +82,30 @@ fn era() -> Era {
     match ERA.load(std::sync::atomic::Ordering::Relaxed) {
         0 => Era::Win31,
         2 => Era::Nt4,
+        3 => Era::Hoary,
         _ => Era::Win98,
+    }
+}
+
+/// GNOME: the parts of a frame as the Metacity theme lays them out, for a
+/// normal frame and a maximized one: the edges (left, right, top, bottom),
+/// and each button's place, measured from the right edge when `true`.
+struct MetaFrame {
+    edges: [(i32, i32, i32, i32); 2],
+    buttons: [Vec<(Btn, bool, (i32, i32, i32, i32))>; 2],
+}
+
+/// GNOME: the workspace shown.
+static WS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// A window on every workspace.
+const ALL_WS: u32 = u32::MAX;
+
+static META: std::sync::OnceLock<MetaFrame> = std::sync::OnceLock::new();
+
+fn meta(maximized: bool) -> ((i32, i32, i32, i32), &'static [(Btn, bool, (i32, i32, i32, i32))]) {
+    match META.get() {
+        Some(m) => (m.edges[maximized as usize], &m.buttons[maximized as usize]),
+        None => ((BX, BX, TOP, BB), &[]),
     }
 }
 
@@ -122,6 +147,8 @@ struct Client {
     saved: (i32, i32, i32, i32),
     saved_max: (i32, i32, i32, i32),
     mini: bool,
+    /// GNOME: the workspace it is on, or ALL_WS.
+    ws: u32,
     net_icon: Option<Image>,
     icon16: Image,
     icon32: Image,
@@ -139,27 +166,46 @@ impl Client {
         let h = &self.hints;
         !(h.max.0 > 0 && h.max.1 > 0 && h.min == h.max)
     }
+    /// The frame's edges: left, right, top, bottom.
+    fn edges(&self) -> (i32, i32, i32, i32) {
+        if !self.deco() {
+            (0, 0, 0, 0)
+        } else if era() == Era::Hoary {
+            meta(self.maximized).0
+        } else {
+            (BX, BX, TOP, BB)
+        }
+    }
     fn top(&self) -> i32 {
-        if self.deco() { TOP } else { 0 }
+        self.edges().2
     }
     fn left(&self) -> i32 {
-        if self.deco() { BX } else { 0 }
+        self.edges().0
+    }
+    fn right(&self) -> i32 {
+        self.edges().1
     }
     fn bottom(&self) -> i32 {
-        if self.deco() { BB } else { 0 }
+        self.edges().3
     }
     fn fw(&self) -> i32 {
-        self.w + 2 * self.left()
+        self.w + self.left() + self.right()
     }
     fn fh(&self) -> i32 {
         self.h + self.top() + self.bottom()
     }
     fn visible(&self) -> bool {
-        !self.mini
+        !self.mini && self.on_ws()
+    }
+    /// On the workspace shown.
+    fn on_ws(&self) -> bool {
+        self.ws == ALL_WS || self.ws == WS.load(std::sync::atomic::Ordering::Relaxed)
     }
     /// The caption buttons, left to right.
     fn buttons(&self) -> &'static [Btn] {
         match (era(), self.panel) {
+            (Era::Hoary, true) => &[Btn::Menu, Btn::Close],
+            (Era::Hoary, false) => &[Btn::Menu, Btn::Min, Btn::Max, Btn::Close],
             (Era::Win31, true) => &[Btn::Menu],
             (Era::Win31, false) => &[Btn::Menu, Btn::Min, Btn::Max],
             (_, true) => &[Btn::Close],
@@ -170,6 +216,10 @@ impl Client {
     fn button_rect(&self, b: Btn) -> Option<(i32, i32, i32, i32)> {
         let all = self.buttons();
         all.iter().position(|x| *x == b)?;
+        if era() == Era::Hoary {
+            let fw = self.fw();
+            return meta(self.maximized).1.iter().find(|m| m.0 == b).map(|&(_, right, (x, y, w, h))| (if right { fw + x } else { x }, y, w, h));
+        }
         if era() == Era::Win31 {
             // The control-menu box at the left, the arrows at the right,
             // each the height of the bar.
@@ -197,7 +247,7 @@ impl Client {
     }
     /// The caption's icon (98, NT), which opens the window's menu.
     fn on_icon(&self, ex: i32, ey: i32) -> bool {
-        era() != Era::Win31 && self.deco() && ex >= BX && ex < BX + 18 && ey >= BX && ey < BX + BAR
+        !matches!(era(), Era::Win31 | Era::Hoary) && self.deco() && ex >= BX && ex < BX + 18 && ey >= BX && ey < BX + BAR
     }
     /// Which way a press at a frame position sizes the window: (0, 0) when
     /// it is not on the sizing border.
@@ -206,22 +256,30 @@ impl Client {
             return (0, 0);
         }
         let (fw, fh) = (self.fw(), self.fh());
-        let edge = 5;
+        let (l, r, t, b) = self.edges();
+        // Metacity sizes from its thin borders and a strip along the top.
+        let edge = if era() == Era::Hoary { 4 } else { 5 };
         if ex >= edge && ex < fw - edge && ey >= edge && ey < fh - edge {
-            if ex >= BX && ex < fw - BX && ey >= TOP && ey < fh - BB {
+            if ex >= l && ex < fw - r && ey >= t && ey < fh - b {
                 return (0, 0);
             }
-            if ey < TOP && ey >= edge {
+            if ey < t && ey >= edge {
                 return (0, 0);
             }
         }
         let dx = if ex < CORNER { -1 } else if ex >= fw - CORNER { 1 } else { 0 };
         let dy = if ey < CORNER { -1 } else if ey >= fh - CORNER { 1 } else { 0 };
-        if ey < edge || ey >= fh - BB {
+        if ey < edge || ey >= fh - b.max(1) {
             (dx, if ey < edge { -1 } else { 1 })
         } else {
-            (if ex < BX { -1 } else { 1 }, dy)
+            (if ex < l.max(edge) { -1 } else { 1 }, dy)
         }
+    }
+    /// On the caption bar, away from its buttons and the sizing border.
+    fn on_caption(&self, ex: i32, ey: i32) -> bool {
+        let (l, r, t, _) = self.edges();
+        let (top, bar) = if era() == Era::Hoary { (0, t) } else { (BX, BAR) };
+        self.deco() && ey >= top && ey < top + bar && ex >= l && ex < self.fw() - r && self.border_at(ex, ey) == (0, 0)
     }
     /// Size a framed window to the steps it asks for, such as a terminal's
     /// whole character cells, so it is not left with a strip it cannot fill.
@@ -288,6 +346,7 @@ fn placeholder() -> Client {
         saved: (0, 0, 0, 0),
         saved_max: (0, 0, 0, 0),
         mini: false,
+        ws: ALL_WS,
         net_icon: None,
         icon16: Image::new(1, 1, 0),
         icon32: Image::new(1, 1, 0),
@@ -334,6 +393,14 @@ enum TbHit {
     /// A window's button, by its place in `order`.
     Task(usize),
     Tray,
+    /// GNOME: a menu of the menu bar, Show Desktop, a workspace, the
+    /// wastebasket, the volume, the clock.
+    Menu(usize),
+    ShowDesktop,
+    Pager(usize),
+    Trash,
+    Volume,
+    Clock,
 }
 
 struct Taskbar {
@@ -389,6 +456,10 @@ enum Action {
     Scheme(&'static str),
     /// Change a setting and save it.
     Set(&'static str, String),
+    /// GNOME: put the window on a workspace, or on all of them.
+    MoveTo(u32),
+    /// GNOME: the workspace before or after this one.
+    StepWorkspace(i32),
 }
 
 #[derive(Clone, PartialEq)]
@@ -426,6 +497,8 @@ enum MenuKind {
     /// The Start menu: its first level has the banner and large icons, the
     /// others small icons.
     Start,
+    /// GNOME: a menu of the top panel's menu bar.
+    Bar(usize),
 }
 
 /// One pop-up on screen: the menu, or a submenu hanging off the level
@@ -763,9 +836,14 @@ pub struct Wm {
     pal: Pal,
     cfg: Config,
     assets: Assets,
-    /// MS Sans Serif, and its bold for captions (Windows 3.1: System).
+    /// MS Sans Serif, and its bold for captions (Windows 3.1: System);
+    /// GNOME: Bitstream Vera Sans and its bold.
     font: Font,
     bold: Font,
+    /// GNOME: the Metacity theme the frames are drawn from.
+    theme: Option<crate::metacity::Theme>,
+    /// GNOME: the top panel.
+    top_panel: Option<Window>,
     /// Pointer shapes: the arrow, and the eight ways of sizing.
     arrow: Cursor,
     sizers: HashMap<(i32, i32), Cursor>,
@@ -819,6 +897,16 @@ pub struct Wm {
 fn fonts(era: Era) -> (Font, Font) {
     let dir = era.data_dir().join("fonts");
     let fallback = include_str!("../../../fonts/helvR12.bdf");
+    if era == Era::Hoary {
+        // Sans 10 at 96 dots an inch, drawn as FreeType drew it then.
+        let load = |file: &str| {
+            Font::freetype(&dir.join(file), 13.333).unwrap_or_else(|| {
+                eprintln!("starwm: no {file} in {} -- run `starwm import hoary <install CD>`", dir.display());
+                Font::parse(fallback)
+            })
+        };
+        return (load("Vera.ttf"), load("VeraBd.ttf"));
+    }
     let have = dir.join("MSSansSerif-13.bdf").is_file();
     if !have {
         eprintln!("starwm: no MS Sans Serif in {} -- run `starwm import {} <disk image>`", dir.display(), era.id());
@@ -833,6 +921,11 @@ fn fonts(era: Era) -> (Font, Font) {
 
 /// The clock of the tray.
 fn clock_text() -> String {
+    if era() == Era::Hoary {
+        // GNOME's clock, with the date, in twelve hours as en_US had it.
+        let s = strftime(c"%a %b %e, %l:%M %p");
+        return s.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
     strftime(c"%l:%M %p")
 }
 
@@ -843,6 +936,7 @@ impl Wm {
                 Era::Win31 => 0,
                 Era::Win98 => 1,
                 Era::Nt4 => 2,
+                Era::Hoary => 3,
             },
             std::sync::atomic::Ordering::Relaxed,
         );
@@ -903,6 +997,8 @@ impl Wm {
             assets,
             font,
             bold,
+            theme: None,
+            top_panel: None,
             arrow: NONE,
             sizers: HashMap::new(),
             clients: Vec::new(),
@@ -933,12 +1029,17 @@ impl Wm {
             running: true,
             restart: false,
         };
+        if era == Era::Hoary {
+            wm.load_theme();
+        }
         wm.setup_cursors()?;
         wm.conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().cursor(wm.arrow))?;
         wm.setup_ewmh()?;
         wm.setup_keys()?;
         wm.set_wallpaper()?;
-        if era != Era::Win31 {
+        if era == Era::Hoary {
+            wm.create_panels()?;
+        } else if era != Era::Win31 {
             wm.create_taskbar()?;
         }
         wm.create_desktop()?;
@@ -1062,7 +1163,22 @@ impl Wm {
 
     /// The bottom of the room windows have: above the taskbar.
     fn work_bottom(&self) -> i32 {
-        if self.taskbar.is_some() { self.sh - TASK_H } else { self.sh }
+        match &self.taskbar {
+            Some(_) if self.era == Era::Hoary => self.sh - gnome::PANEL_H,
+            Some(_) => self.sh - TASK_H,
+            None => self.sh,
+        }
+    }
+
+    /// The highest a frame may be moved: Windows lets the border go off
+    /// the top; Metacity keeps the frame below the top panel.
+    fn lowest_y(&self) -> i32 {
+        if self.era == Era::Hoary { self.work_top() } else { -BX }
+    }
+
+    /// The top of the room windows have: below GNOME's top panel.
+    fn work_top(&self) -> i32 {
+        if self.top_panel.is_some() { gnome::PANEL_H } else { 0 }
     }
 
     /// Baseline that centres a line of the font in a band `h` high at `y`.
@@ -1107,6 +1223,26 @@ impl Wm {
             self.conn.create_glyph_cursor(c, font, font, glyph, glyph + 1, 0, 0, 0, 0xFFFF, 0xFFFF, 0xFFFF)?;
             Ok(c)
         };
+        if self.era == Era::Hoary {
+            // X's own cursor names, one for each side and corner.
+            let mut made = Vec::new();
+            for (dir, name, glyph) in [
+                ((-1, 0), "left_side", 70),
+                ((1, 0), "right_side", 96),
+                ((0, -1), "top_side", 138),
+                ((0, 1), "bottom_side", 16),
+                ((-1, -1), "top_left_corner", 134),
+                ((1, 1), "bottom_right_corner", 14),
+                ((1, -1), "top_right_corner", 136),
+                ((-1, 1), "bottom_left_corner", 12),
+            ] {
+                made.push((dir, make(name, glyph)?));
+            }
+            let arrow = make("left_ptr", 68)?;
+            self.sizers.extend(made);
+            self.arrow = arrow;
+            return Ok(());
+        }
         let arrow = make("arrow", 68)?;
         let ew = make("ew", 108)?;
         let ns = make("ns", 116)?;
@@ -1182,7 +1318,8 @@ impl Wm {
     }
 
     fn set_workarea(&self) -> Res<()> {
-        let area = [0, 0, self.sw as u32, self.work_bottom() as u32];
+        let top = self.work_top();
+        let area = [0, top as u32, self.sw as u32, (self.work_bottom() - top) as u32];
         self.conn.change_property32(PropMode::REPLACE, self.root, self.atoms._NET_WORKAREA, AtomEnum::CARDINAL, &area)?;
         Ok(())
     }
@@ -1246,7 +1383,27 @@ impl Wm {
             // F: as niri's Mod+F.
             wanted.push(('f' as u32, self.cmd_mask, Action::FullScreen));
         }
-        if self.cfg.win_keys {
+        if self.era == Era::Hoary {
+            // Metacity's and the panel's keys.
+            let ca = ctrl | alt;
+            wanted.extend([
+                (0xffbe, alt, Action::Start),            // F1: Applications
+                (0xffbf, alt, Action::Run),              // F2
+                (0xffc1, alt, Action::Close),            // F4
+                (0xffc4, alt, Action::Move),             // F7
+                (0xffc5, alt, Action::Size),             // F8
+                (0xffc6, alt, Action::Minimize),         // F9
+                (0xffc7, alt, Action::Maximize),         // F10
+                (0xff09, alt, Action::NextWindow),       // Tab
+                (0xff09, alt | u16::from(ModMask::SHIFT), Action::SwitchBack),
+                (0xfe20, alt | u16::from(ModMask::SHIFT), Action::SwitchBack),
+                (0x20, alt, Action::SystemMenu),         // Space
+                ('d' as u32, ca, Action::ShowDesktop),
+                (0xff51, ca, Action::StepWorkspace(-1)), // Left
+                (0xff53, ca, Action::StepWorkspace(1)),  // Right
+            ]);
+        }
+        if self.cfg.win_keys && self.era != Era::Hoary {
             wanted.extend([
                 (0xffc1, alt, Action::Close),          // F4
                 (0xff09, alt, Action::NextWindow),     // Tab
@@ -1423,6 +1580,7 @@ impl Wm {
             saved: (0, 0, 0, 0),
             saved_max: (0, 0, 0, 0),
             mini: false,
+            ws: if decorated { WS.load(std::sync::atomic::Ordering::Relaxed) } else { ALL_WS },
             net_icon: self.read_net_icon(win),
             icon16: Image::new(1, 1, 0),
             icon32: Image::new(1, 1, 0),
@@ -1435,6 +1593,7 @@ impl Wm {
 
         // Placement.
         let bottom = self.work_bottom();
+        let top = self.work_top();
         let parent = transient_for.and_then(|t| self.idx(t));
         if let Some(p) = parent {
             let p = &self.clients[p];
@@ -1454,13 +1613,13 @@ impl Wm {
             let step = self.cascade % 10;
             self.cascade += 1;
             c.x = step * (CAP + 3);
-            c.y = step * (CAP + 3);
+            c.y = top + step * (CAP + 3);
         }
         if decorated {
             c.snap();
-            c.fit_height(bottom + BB);
+            c.fit_height(bottom + c.bottom() - top);
             c.x = c.x.clamp(-(c.fw() - 40), (self.sw - 40).max(0));
-            c.y = c.y.clamp(0, (bottom - TOP).max(0));
+            c.y = c.y.clamp(top, (bottom - c.top()).max(top));
             // A new window opens with its bottom edge on screen.
             c.y = c.y.min((bottom - c.fh()).max(0));
         }
@@ -1500,7 +1659,7 @@ impl Wm {
             self.conn.grab_button(false, win, EventMask::BUTTON_PRESS, GrabMode::SYNC, GrabMode::ASYNC, NONE, NONE, button, ModMask::ANY)?;
         }
         self.conn.map_window(win)?;
-        let ext = [c.left() as u32, c.left() as u32, c.top() as u32, c.bottom() as u32];
+        let ext = [c.left() as u32, c.right() as u32, c.top() as u32, c.bottom() as u32];
         self.conn.change_property32(PropMode::REPLACE, win, a._NET_FRAME_EXTENTS, AtomEnum::CARDINAL, &ext)?;
 
         c.mini = start_iconic;
@@ -1559,7 +1718,7 @@ impl Wm {
     fn set_wm_state(&self, win: Window) -> Res<()> {
         let Some(i) = self.idx(win) else { return Ok(()) };
         let c = &self.clients[i];
-        let state = if c.visible() { 1u32 } else { 3 };
+        let state = if c.mini { 3u32 } else { 1 };
         self.conn.change_property32(PropMode::REPLACE, win, self.atoms.WM_STATE, self.atoms.WM_STATE, &[state, NONE])?;
         let mut net = Vec::new();
         if c.fullscreen {
@@ -1568,7 +1727,7 @@ impl Wm {
         if c.maximized {
             net.extend([self.atoms._NET_WM_STATE_MAXIMIZED_VERT, self.atoms._NET_WM_STATE_MAXIMIZED_HORZ]);
         }
-        if !c.visible() {
+        if c.mini {
             net.push(self.atoms._NET_WM_STATE_HIDDEN);
         }
         self.conn.change_property32(PropMode::REPLACE, win, self.atoms._NET_WM_STATE, AtomEnum::ATOM, &net)?;
@@ -1639,6 +1798,12 @@ impl Wm {
     /// The geometry of a maximized window: its borders off the screen's
     /// edges and under the taskbar, its caption along the top.
     fn max_geometry(&self) -> (i32, i32, i32, i32) {
+        if self.era == Era::Hoary {
+            // Metacity: the frame fills the room between the panels.
+            let ((l, r, t, b), _) = meta(true);
+            let top = self.work_top();
+            return (0, top, self.sw - l - r, self.work_bottom() - top - t - b);
+        }
         (-BX, -BX, self.sw, self.work_bottom() - CAP)
     }
 
@@ -1777,6 +1942,7 @@ impl Wm {
             .map(|i| self.clients[i].frame);
         order.extend(self.clients.iter().map(|c| c.frame).filter(|&f| Some(f) != fs));
         order.extend(self.taskbar.as_ref().map(|t| t.win));
+        order.extend(self.top_panel);
         order.extend(fs);
         // Dialogs of a fullscreen window stay above it.
         if fs.is_some() {
@@ -1814,6 +1980,9 @@ impl Wm {
     /// The frame of a window, its top left at (`ox`, `oy`) of the image:
     /// the border, the caption and its buttons.
     fn paint_frame(&mut self, img: &mut Image, ox: i32, oy: i32, c: &Client, active: bool) {
+        if self.era == Era::Hoary {
+            return self.paint_metacity(img, ox, oy, c, active);
+        }
         let p = self.pal;
         let (fw, fh) = (c.fw(), c.fh());
         if self.era == Era::Win31 {
@@ -1974,13 +2143,19 @@ impl Wm {
         let mut img = Image::new(fw, top, 0);
         self.paint_frame(&mut img, 0, 0, &c, active);
         strips.push((img, 0, 0));
-        let mut img = Image::new(fw, BB, 0);
-        self.paint_frame(&mut img, 0, BB - fh, &c, active);
-        strips.push((img, 0, fh - BB));
-        let side = fh - top - BB;
+        let (left, right, _, bottom) = c.edges();
+        if bottom > 0 {
+            let mut img = Image::new(fw, bottom, 0);
+            self.paint_frame(&mut img, 0, bottom - fh, &c, active);
+            strips.push((img, 0, fh - bottom));
+        }
+        let side = fh - top - bottom;
         if side > 0 {
-            for x in [0, fw - BX] {
-                let mut img = Image::new(BX, side, 0);
+            for (x, w) in [(0, left), (fw - right, right)] {
+                if w <= 0 {
+                    continue;
+                }
+                let mut img = Image::new(w, side, 0);
                 self.paint_frame(&mut img, -x, -top, &c, active);
                 strips.push((img, x, top));
             }
@@ -2034,6 +2209,7 @@ impl Wm {
     fn generic(&self) -> &'static str {
         match self.era {
             Era::Win31 => "progman-1",
+            Era::Hoary => "gnome-mime-application-x-executable",
             _ => "shell32-3",
         }
     }
@@ -2285,6 +2461,7 @@ impl Wm {
             "@shutdown" => return self.do_action(Action::ShutDown, None),
             "@tasks" => return self.do_action(Action::Tasks, None),
             "@computer" => return self.do_action(Action::Computer, None),
+            "@help" => return self.do_action(Action::Help, None),
             c if c.starts_with('@') => return Ok(()),
             _ => {}
         }
@@ -2326,7 +2503,11 @@ impl Wm {
         self.order
             .iter()
             .copied()
-            .filter(|&w| self.idx(w).is_some_and(|i| !self.clients[i].skip_taskbar && self.clients[i].transient_for.is_none()))
+            .filter(|&w| self.idx(w).is_some_and(|i| {
+                let c = &self.clients[i];
+                // GNOME's window list shows the workspace on screen.
+                !c.skip_taskbar && c.transient_for.is_none() && c.on_ws()
+            }))
             .collect()
     }
 
@@ -2377,10 +2558,13 @@ impl Wm {
     }
 
     fn start_open(&self) -> bool {
-        self.menu.as_ref().is_some_and(|m| m.kind == MenuKind::Start)
+        self.menu.as_ref().is_some_and(|m| matches!(m.kind, MenuKind::Start | MenuKind::Bar(_)))
     }
 
     fn draw_taskbar(&mut self) -> Res<()> {
+        if self.era == Era::Hoary {
+            return self.draw_panels();
+        }
         let Some(tb) = &self.taskbar else { return Ok(()) };
         let (win, hot, pressed, clock) = (tb.win, tb.hot, tb.pressed, tb.clock.trim().to_string());
         let p = self.pal;
@@ -2454,6 +2638,9 @@ impl Wm {
     }
 
     fn tb_fire(&mut self, hit: TbHit) -> Res<()> {
+        if self.era == Era::Hoary {
+            return self.panel_fire(hit);
+        }
         match hit {
             TbHit::Start => self.toggle_start(),
             TbHit::Quick(i) => self.open_object(ObjRef::Quick(i)),
@@ -2468,7 +2655,7 @@ impl Wm {
                     self.activate(&[w])
                 }
             }
-            TbHit::Tray => Ok(()),
+            _ => Ok(()),
         }
     }
 
@@ -2499,6 +2686,9 @@ impl Wm {
     fn toggle_start(&mut self) -> Res<()> {
         if self.start_open() {
             return self.close_menu();
+        }
+        if self.era == Era::Hoary {
+            return self.open_bar(0, CURRENT_TIME);
         }
         if self.taskbar.is_none() {
             return Ok(());
@@ -3079,6 +3269,7 @@ impl Wm {
         self.sync()
     }
     fn unminimize(&mut self, win: Window) -> Res<()> {
+        self.go_to_ws_of(win)?;
         let Some(i) = self.idx(win) else { return Ok(()) };
         self.clients[i].mini = false;
         self.show(i, true)?;
@@ -3092,6 +3283,9 @@ impl Wm {
     /// Bring the frontmost of some windows forward, out of its icon if
     /// all of them are minimized.
     fn activate(&mut self, wins: &[Window]) -> Res<()> {
+        if let Some(w) = self.clients.iter().rev().find(|c| wins.contains(&c.win)).map(|c| c.win) {
+            self.go_to_ws_of(w)?;
+        }
         let shown = self.clients.iter().rev().find(|c| wins.contains(&c.win) && c.visible()).map(|c| c.win);
         match shown {
             Some(w) => self.focus(Some(w)),
@@ -3125,7 +3319,7 @@ impl Wm {
         let Some(i) = self.idx(win) else { return Ok(()) };
         let c = &mut self.clients[i];
         (c.x, c.y) = (x, y);
-        (c.w, c.h) = c.constrain(fw - 2 * BX, fh - TOP - BB);
+        (c.w, c.h) = c.constrain(fw - c.left() - c.right(), fh - c.top() - c.bottom());
         self.apply_geometry(win)
     }
 
@@ -3168,7 +3362,7 @@ impl Wm {
         if !c.deco() || c.maximized || size && !c.resizable() {
             return Ok(());
         }
-        let (px, py) = if size { (c.x + c.fw() - 1, c.y + c.fh() - 1) } else { (c.x + c.fw() / 2, c.y + BX + BAR / 2) };
+        let (px, py) = if size { (c.x + c.fw() - 1, c.y + c.fh() - 1) } else { (c.x + c.fw() / 2, c.y + c.top() / 2) };
         self.drag = if size {
             Drag::Resize { win, dir: (1, 1), sx: px, sy: py, orig: (c.x, c.y, c.w, c.h) }
         } else {
@@ -3200,7 +3394,9 @@ impl Wm {
                     if self.idx(w).is_some_and(|i| self.clients[i].mini) {
                         self.unminimize(w)?;
                     }
-                    self.set_maximized(w, true)?;
+                    // Metacity's Alt+F10 goes back again.
+                    let on = !(self.era == Era::Hoary && self.idx(w).is_some_and(|i| self.clients[i].maximized));
+                    self.set_maximized(w, on)?;
                 }
             }
             Action::Restore => {
@@ -3230,7 +3426,7 @@ impl Wm {
                 if let Some(i) = client {
                     let c = &self.clients[i];
                     if c.deco() {
-                        let (x, y, win) = (c.x + BX, c.y + TOP, c.win);
+                        let (x, y, win) = (c.x + c.left(), c.y + c.top(), c.win);
                         let items = self.system_menu(win);
                         self.open_menu(items, x, y, Some(win), CURRENT_TIME)?;
                     }
@@ -3354,6 +3550,12 @@ impl Wm {
                     self.running = false;
                 }
             }
+            Action::MoveTo(k) => {
+                if let Some(w) = target {
+                    self.move_to_ws(w, k)?;
+                }
+            }
+            Action::StepWorkspace(by) => self.step_ws(by)?,
         }
         Ok(())
     }
@@ -3362,10 +3564,12 @@ impl Wm {
 
     fn row_h(kind: MenuKind, top: bool, it: &MenuItem) -> i32 {
         match kind {
+            _ if era() == Era::Hoary && it.label.is_empty() => gnome::SEP,
+            _ if era() == Era::Hoary => gnome::ROW.load(std::sync::atomic::Ordering::Relaxed),
             _ if it.label.is_empty() => MENU_SEP,
             MenuKind::Start if top => SM_ROW,
             MenuKind::Start => SM_SMALL_ROW,
-            MenuKind::Popup => MENU_ROW,
+            MenuKind::Popup | MenuKind::Bar(_) => MENU_ROW,
         }
     }
 
@@ -3379,11 +3583,14 @@ impl Wm {
         match kind {
             MenuKind::Start if top => (3 + BANNER_W + 4, 3 + BANNER_W + 4 + 32 + 9, 32),
             MenuKind::Start => (3 + 3, 3 + 3 + 16 + 7, 16),
-            MenuKind::Popup => (3 + 3, 3 + 17, 16),
+            MenuKind::Popup | MenuKind::Bar(_) => (3 + 3, 3 + 17, 16),
         }
     }
 
     fn menu_size(&self, kind: MenuKind, top: bool, items: &[MenuItem]) -> (i32, i32) {
+        if self.era == Era::Hoary {
+            return (self.gnome_menu_width(items).max(100), Self::items_h(kind, top, items) + 2 * gnome::MENU_Y);
+        }
         let (_, text_x, _) = Self::menu_columns(kind, top);
         let mut w = match kind {
             MenuKind::Start if top => 160,
@@ -3405,6 +3612,9 @@ impl Wm {
 
     /// The window menu of a window.
     fn system_menu(&self, win: Window) -> Vec<MenuItem> {
+        if self.era == Era::Hoary {
+            return self.gnome_window_menu(win);
+        }
         let Some(c) = self.idx(win).map(|i| &self.clients[i]) else { return Vec::new() };
         let glyph = |name: &str, it: MenuItem| MenuItem { icon: name.to_string(), ..it };
         let close = MenuItem { bold: true, ..glyph("#close", item("&Close", "Alt+F4", Action::Close)) };
@@ -3439,6 +3649,9 @@ impl Wm {
     }
 
     fn desktop_menu(&self) -> Vec<MenuItem> {
+        if self.era == Era::Hoary {
+            return self.gnome_desktop_menu();
+        }
         let none = |label: &str| MenuItem { enabled: false, ..item(label, "", Action::Refresh) };
         vec![
             MenuItem {
@@ -3514,7 +3727,7 @@ impl Wm {
             MenuKind::Start => y - h,
             // A menu that would run off the bottom opens upwards instead.
             MenuKind::Popup if y + h > self.sh => y - h,
-            MenuKind::Popup => y,
+            MenuKind::Popup | MenuKind::Bar(_) => y,
         };
         let (x, y) = (x.min(self.sw - w).max(0), y.min(self.sh - h).max(0));
         let win = self.make_window(x, y, w, h, EventMask::NO_EVENT)?;
@@ -3535,7 +3748,7 @@ impl Wm {
             }
             self.conn.ungrab_pointer(CURRENT_TIME)?;
             self.conn.ungrab_keyboard(CURRENT_TIME)?;
-            if m.kind == MenuKind::Start {
+            if matches!(m.kind, MenuKind::Start | MenuKind::Bar(_)) {
                 self.draw_taskbar()?;
             }
             // A dialog keeps the keys.
@@ -3578,6 +3791,9 @@ impl Wm {
     }
 
     fn render_menu(&mut self, kind: MenuKind, top: bool, items: &[MenuItem], w: i32, h: i32, hl: Option<usize>) -> Image {
+        if self.era == Era::Hoary {
+            return self.render_gnome_menu(items, w, h, hl);
+        }
         let p = self.pal;
         let mut img = Image::new(w, h, p.menu);
         paint::raised(&mut img, &p, 0, 0, w, h);
@@ -3674,7 +3890,7 @@ impl Wm {
             if rx < lv.x || rx >= lv.x + lv.w || ry < lv.y || ry >= lv.y + lv.h {
                 return None;
             }
-            let mut y = lv.y + 3;
+            let mut y = lv.y + if self.era == Era::Hoary { gnome::MENU_Y } else { 3 };
             for (k, it) in items_at(&m.items, &lv.path).iter().enumerate() {
                 let ih = Self::row_h(m.kind, l == 0, it);
                 if ry >= y && ry < y + ih {
@@ -3694,6 +3910,9 @@ impl Wm {
     }
 
     fn menu_track(&mut self, rx: i32, ry: i32) -> Res<()> {
+        if self.bar_track(rx, ry)? {
+            return Ok(());
+        }
         let hit = self.menu_hit(rx, ry);
         let Some(m) = self.menu.as_mut() else { return Ok(()) };
         let before: Vec<Option<usize>> = m.levels.iter().map(|l| l.hl).collect();
@@ -3849,6 +4068,7 @@ impl Wm {
             || self.desk.iter().any(|t| t.win == win)
             || self.clients.iter().any(|c| c.frame == win)
             || self.taskbar.as_ref().is_some_and(|t| t.win == win)
+            || self.top_panel == Some(win)
             || self.dialog.as_ref().is_some_and(|d| d.win == win)
             || self.switching.as_ref().is_some_and(|s| s.win == win)
             || self.rootless.as_ref().is_some_and(|r| r.owns(win))
@@ -3898,6 +4118,9 @@ impl Wm {
             if self.menu_covers(rx, ry) {
                 return self.menu_track(rx, ry);
             }
+            if self.bar_press(rx, ry, e.time)? {
+                return Ok(());
+            }
             // The click that puts it away does nothing else.
             return self.close_menu();
         }
@@ -3937,6 +4160,9 @@ impl Wm {
             return Ok(());
         }
 
+        if self.era == Era::Hoary && self.is_panel(e.event) {
+            return self.panel_press(&e);
+        }
         if self.taskbar.as_ref().is_some_and(|t| t.win == e.event) {
             let hit = self.tb_hit(ex, ey);
             match (e.detail, hit) {
@@ -4000,8 +4226,7 @@ impl Wm {
         self.select_icon(None)?;
         let i = self.idx(win).unwrap();
         let c = &self.clients[i];
-        let on_caption =
-            c.deco() && ey >= BX && ey < BX + BAR && ex >= BX && ex < c.fw() - BX && c.border_at(ex, ey) == (0, 0);
+        let on_caption = c.on_caption(ex, ey);
         if e.detail == 3 {
             if !self.resize_by_key(win, u16::from(e.state), rx, ry)? && on_caption {
                 let items = self.system_menu(win);
@@ -4016,7 +4241,7 @@ impl Wm {
             if b == Btn::Menu {
                 // Windows 3.1's control-menu box: its menu on the press;
                 // a double click closes.
-                let (frame, x, y) = (c.frame, c.x + BX, c.y + TOP);
+                let (frame, x, y) = (c.frame, c.x + c.left(), c.y + c.top());
                 if self.double_click(frame, e.time) {
                     return self.close(win);
                 }
@@ -4032,7 +4257,7 @@ impl Wm {
         }
         if c.on_icon(ex, ey) && !c.panel {
             // The window menu under the icon; a double click closes.
-            let (frame, x, y) = (c.frame, c.x + BX, c.y + TOP);
+            let (frame, x, y) = (c.frame, c.x + c.left(), c.y + c.top());
             if self.double_click(frame, e.time) {
                 return self.close(win);
             }
@@ -4055,6 +4280,14 @@ impl Wm {
             self.drag = Drag::Resize { win, dir, sx: rx, sy: ry, orig: (c.x, c.y, c.w, c.h) };
         }
         Ok(())
+    }
+
+    /// What is under a point of the taskbar, or of either GNOME panel.
+    fn bar_hit(&self, win: Window, ex: i32, ey: i32) -> Option<TbHit> {
+        if self.era == Era::Hoary {
+            return if self.is_panel(win) { self.panel_hit(win, ex, ey) } else { None };
+        }
+        self.taskbar.as_ref().is_some_and(|t| t.win == win).then(|| self.tb_hit(ex, ey)).flatten()
     }
 
     fn tb_hover(&mut self, hit: Option<TbHit>) -> Res<()> {
@@ -4081,10 +4314,10 @@ impl Wm {
                 }
                 self.drag = Drag::Move { win, dx, dy, sx, sy, moved: true };
                 let Some(i) = self.idx(win) else { return Ok(()) };
-                let (sw, bottom) = (self.sw, self.work_bottom());
+                let (sw, bottom, low) = (self.sw, self.work_bottom(), self.lowest_y());
                 let c = &mut self.clients[i];
                 c.x = (rx - dx).clamp(-(c.fw() - 40), sw - 40);
-                c.y = (ry - dy).clamp(-BX, (bottom - TOP).max(0));
+                c.y = (ry - dy).clamp(low, (bottom - c.top()).max(low));
                 self.conn.configure_window(c.frame, &ConfigureWindowAux::new().x(c.x).y(c.y))?;
             }
             Drag::Resize { win, dir, sx, sy, orig } => {
@@ -4125,8 +4358,7 @@ impl Wm {
                 self.draw_desk_icon(i)?;
             }
             Drag::Taskbar => {
-                let on_bar = self.taskbar.as_ref().is_some_and(|t| t.win == e.event);
-                let hit = if on_bar { self.tb_hit(e.event_x as i32, e.event_y as i32) } else { None };
+                let hit = self.bar_hit(e.event, e.event_x as i32, e.event_y as i32);
                 let Some(tb) = self.taskbar.as_mut() else { return Ok(()) };
                 if tb.pressed.is_some() && tb.pressed != hit {
                     tb.pressed = None;
@@ -4135,11 +4367,9 @@ impl Wm {
             }
             Drag::Mini { .. } => {}
             Drag::None => {
-                if let Some(t) = &self.taskbar {
-                    if t.win == e.event {
-                        let hit = self.tb_hit(e.event_x as i32, e.event_y as i32);
-                        return self.tb_hover(hit);
-                    }
+                if self.taskbar.as_ref().is_some_and(|t| t.win == e.event) || self.top_panel == Some(e.event) {
+                    let hit = self.bar_hit(e.event, e.event_x as i32, e.event_y as i32);
+                    return self.tb_hover(hit);
                 }
                 if self.idx_frame(e.event).is_some() {
                     self.frame_hover(e.event, e.event_x as i32, e.event_y as i32)?;
@@ -4159,7 +4389,7 @@ impl Wm {
                 c.hot = None;
                 self.draw_frame(i)?;
             }
-        } else if self.taskbar.as_ref().is_some_and(|t| t.win == e.event) {
+        } else if self.taskbar.as_ref().is_some_and(|t| t.win == e.event) || self.top_panel == Some(e.event) {
             self.tb_hover(None)?;
         }
         Ok(())
@@ -4379,7 +4609,7 @@ impl Wm {
             self.draw_desk_icon(i)
         } else if let Some(i) = self.idx_frame(win) {
             self.draw_frame(i)
-        } else if self.taskbar.as_ref().is_some_and(|t| t.win == win) {
+        } else if self.taskbar.as_ref().is_some_and(|t| t.win == win) || self.top_panel == Some(win) {
             self.draw_taskbar()
         } else if self.dialog.as_ref().is_some_and(|d| d.win == win) {
             self.draw_dialog()
@@ -4402,11 +4632,16 @@ impl Wm {
         self.close_menu()?;
         self.switch_end(false)?;
         self.set_wallpaper()?;
+        let bar_h = if self.era == Era::Hoary { gnome::PANEL_H } else { TASK_H };
         if let Some(t) = &self.taskbar {
-            self.conn.configure_window(t.win, &ConfigureWindowAux::new().y(h - TASK_H).width(w as u32))?;
+            self.conn.configure_window(t.win, &ConfigureWindowAux::new().y(h - bar_h).width(w as u32))?;
+        }
+        if let Some(t) = self.top_panel {
+            self.conn.configure_window(t, &ConfigureWindowAux::new().width(w as u32))?;
         }
         self.set_workarea()?;
         let bottom = self.work_bottom();
+        let low = self.lowest_y();
         let max = self.max_geometry();
         let wins: Vec<Window> = self.clients.iter().map(|c| c.win).collect();
         for win in wins {
@@ -4422,7 +4657,7 @@ impl Wm {
             } else if c.decorated {
                 c.fit_height(bottom);
                 c.x = c.x.clamp(-(c.fw() - 40), (w - 40).max(0));
-                c.y = c.y.clamp(-BX, (bottom - TOP).max(0));
+                c.y = c.y.clamp(low, (bottom - c.top()).max(low));
             }
             self.apply_geometry(win)?;
         }
@@ -4603,7 +4838,7 @@ impl Wm {
             // A minimized window stays so across a restart, unmapped in the
             // iconic state; otherwise it must be visible to the next window
             // manager, which only adopts mapped windows.
-            let iconic = self.restart && !c.visible();
+            let iconic = self.restart && c.mini;
             if iconic {
                 // Out of the save-set too, or the server maps it again when
                 // this connection closes.

@@ -14,6 +14,9 @@ pub enum Era {
     Win31,
     Win98,
     Nt4,
+    /// Ubuntu 5.04's GNOME 2.10: Metacity's Human frames, the two panels
+    /// and their menus.
+    Hoary,
 }
 
 impl Era {
@@ -22,6 +25,7 @@ impl Era {
             Era::Win31 => "win311",
             Era::Win98 => "win98",
             Era::Nt4 => "winnt4",
+            Era::Hoary => "hoary",
         }
     }
 
@@ -29,6 +33,7 @@ impl Era {
         match self {
             Era::Win31 => crate::config::data_dir("starwm/win311", "STARWM_WIN311_DATA"),
             Era::Win98 => crate::config::data_dir("starwm/win98", "STARWM_WIN98_DATA"),
+            Era::Hoary => crate::scheme::gnome::data_dir(),
             // NT 4.0's shell is Windows 95's, and so is its artwork: without
             // an import of its own it takes Windows 98's.
             Era::Nt4 => {
