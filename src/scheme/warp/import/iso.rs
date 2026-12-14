@@ -154,7 +154,32 @@ fn parse_record(rec: &[u8]) -> Option<(String, bool, u64, u64)> {
     }
     let block = u32::from_le_bytes([rec[2], rec[3], rec[4], rec[5]]) as u64 + rec[1] as u64;
     let length = u32::from_le_bytes([rec[10], rec[11], rec[12], rec[13]]) as u64;
-    Some((clean_name(name), rec[25] & 2 != 0, block, length))
+    let name = rock_ridge_name(rec, name_len).map_or_else(|| clean_name(name), |n| clean_name(&n));
+    Some((name, rec[25] & 2 != 0, block, length))
+}
+
+/// The Rock Ridge name (its NM entries) in the System Use area after the
+/// identifier, which a Linux CD carries for names ISO 9660 cannot hold.
+fn rock_ridge_name(rec: &[u8], name_len: usize) -> Option<Vec<u8>> {
+    let mut p = 33 + name_len + usize::from(name_len % 2 == 0);
+    let mut name = Vec::new();
+    let mut found = false;
+    while p + 4 <= rec.len() {
+        let len = rec[p + 2] as usize;
+        if len < 4 || p + len > rec.len() {
+            break;
+        }
+        if &rec[p..p + 2] == b"NM" && len >= 5 {
+            let flags = rec[p + 4];
+            // Flags 2 and 4 mean "." and "..": not a name.
+            if flags & 6 == 0 {
+                name.extend_from_slice(&rec[p + 5..p + len]);
+                found = true;
+            }
+        }
+        p += len;
+    }
+    (found && !name.is_empty() && !name.contains(&b'/') && name.len() <= 255).then_some(name)
 }
 
 fn walk_iso(f: &File) -> io::Result<Vec<Entry>> {
@@ -248,6 +273,17 @@ mod tests {
         }
         r[0] = r.len() as u8;
         r
+    }
+
+    #[test]
+    fn rock_ridge_names() {
+        let mut r = record(b"UBUNTU_A.DEB;1", false, 7, 9);
+        r.extend_from_slice(b"PX\x08\x01abcd");
+        let nm = b"ubuntu-artwork_0.2.24-1_all.deb";
+        r.extend_from_slice(&[b'N', b'M', 5 + nm.len() as u8, 1, 0]);
+        r.extend_from_slice(nm);
+        r[0] = r.len() as u8;
+        assert_eq!(parse_record(&r).unwrap().0, "UBUNTU-ARTWORK_0.2.24-1_ALL.DEB");
     }
 
     #[test]
