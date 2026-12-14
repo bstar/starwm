@@ -101,7 +101,7 @@ fn edges(contours: &[Vec<(f32, f32)>], horizontal: bool, outward_sign: f32) -> V
 
 /// Hinted places for `edges`: stems rounded to whole pixels, `anchor`
 /// giving a fixed place for an edge that sits in a blue zone.
-fn fit(edges: &[Edge], max_stem: f32, anchor: impl Fn(&Edge) -> Option<f32>) -> Vec<(f32, f32)> {
+fn fit(edges: &[Edge], max_stem: f32, keep_gaps: bool, anchor: impl Fn(&Edge) -> Option<f32>) -> Vec<(f32, f32)> {
     let n = edges.len();
     let mut placed: Vec<Option<f32>> = edges.iter().map(&anchor).collect();
     // Pair each edge that ends some ink with the nearest open edge before
@@ -139,6 +139,21 @@ fn fit(edges: &[Edge], max_stem: f32, anchor: impl Fn(&Edge) -> Option<f32>) -> 
     }
     let mut out: Vec<(f32, f32)> =
         edges.iter().zip(&placed).map(|(e, p)| (e.pos, p.unwrap_or_else(|| e.pos.round()))).collect();
+    // Separate shapes stay apart: the dot of an i keeps a pixel of space
+    // above its stem, the stem staying put at the x-height and what is
+    // above it moving up.
+    if keep_gaps {
+        for k in (1..out.len()).rev() {
+            if !edges[k - 1].ink_after && edges[k].ink_after && edges[k].pos - edges[k - 1].pos >= 0.5 {
+                let gap = out[k].1 - out[k - 1].1;
+                if gap < 1.0 {
+                    for o in &mut out[..k] {
+                        o.1 -= 1.0 - gap;
+                    }
+                }
+            }
+        }
+    }
     // Keep them in order.
     for k in 1..out.len() {
         if out[k].1 < out[k - 1].1 {
@@ -209,10 +224,10 @@ pub fn hint(contours: &mut [Vec<(f32, f32)>], blues: &Blues, em: f32) {
         }
         None
     };
-    let ky = knots(fit(&h, max_stem, zone));
+    let ky = knots(fit(&h, max_stem, true, zone));
     // Across, stems only.
     let v = edges(contours, false, sign);
-    let kx = knots(fit(&v, max_stem, |_| None));
+    let kx = knots(fit(&v, max_stem, false, |_| None));
     for c in contours.iter_mut() {
         for p in c.iter_mut() {
             *p = (interpolate(&kx, p.0), interpolate(&ky, p.1));
