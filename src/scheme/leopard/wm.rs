@@ -640,8 +640,8 @@ impl Wm {
                 Ok(mut c) => {
                     // Aqua's shadows: soft under every window, and deep and
                     // wide under the one in front.
-                    let normal = ShadowStyle { reach: 16, drop: 5, alpha: 0x60, radius: RADIUS };
-                    let deep = ShadowStyle { reach: 34, drop: 12, alpha: 0xA0, radius: RADIUS };
+                    let normal = ShadowStyle { reach: 22, drop: 6, alpha: 0x90 };
+                    let deep = ShadowStyle { reach: 46, drop: 16, alpha: 0xC0 };
                     c.set_shadows(&conn, normal, Some(deep))?;
                     comp = Some(c);
                 }

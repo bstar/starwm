@@ -299,39 +299,6 @@ pub fn shadowed_text(img: &mut Image, font: &Font, x: i32, y: i32, s: &str) {
     text(img, font, x, y, s, 0xFFFF_FFFF);
 }
 
-/// A soft blur of an image's alpha, as a shadow: `r` pixels of spread.
-pub fn box_blur(img: &Image, r: i32) -> Image {
-    let (w, h) = (img.w, img.h);
-    let mut tmp = vec![0u32; (w * h) as usize];
-    let mut out = img.clone();
-    let k = (2 * r + 1) as u32;
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = [0u32; 4];
-            for d in -r..=r {
-                let p = img.px[(y * w + (x + d).clamp(0, w - 1)) as usize];
-                for (c, a) in acc.iter_mut().enumerate() {
-                    *a += p >> (c * 8) & 0xFF;
-                }
-            }
-            tmp[(y * w + x) as usize] = acc.iter().enumerate().map(|(c, a)| (a / k) << (c * 8)).sum();
-        }
-    }
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = [0u32; 4];
-            for d in -r..=r {
-                let p = tmp[((y + d).clamp(0, h - 1) * w + x) as usize];
-                for (c, a) in acc.iter_mut().enumerate() {
-                    *a += p >> (c * 8) & 0xFF;
-                }
-            }
-            out.px[(y * w + x) as usize] = acc.iter().enumerate().map(|(c, a)| (a / k) << (c * 8)).sum();
-        }
-    }
-    out
-}
-
 /// A JPEG, as the backgrounds are, opaque.
 pub fn load_jpeg(path: &Path) -> Option<Image> {
     use zune_jpeg::zune_core::bytestream::ZCursor;

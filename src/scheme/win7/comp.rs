@@ -38,18 +38,17 @@ pub struct Look {
 }
 
 /// How a shadow looks: how far it reaches beyond the window, how far it
-/// falls below it, how dark it is at most and how round the window is.
+/// falls below it, and how dark it is at most.
 #[derive(Clone, Copy)]
 pub struct ShadowStyle {
     pub reach: i32,
     pub drop: i32,
     pub alpha: u32,
-    pub radius: i32,
 }
 
 impl ShadowStyle {
     /// The soft shadow under Aero's windows and menus.
-    pub const AERO: ShadowStyle = ShadowStyle { reach: 14, drop: 2, alpha: 0x70, radius: 6 };
+    pub const AERO: ShadowStyle = ShadowStyle { reach: 14, drop: 2, alpha: 0x70 };
 }
 
 /// The rows of a rectangle whose top corners (and bottom ones, if asked)
@@ -87,18 +86,34 @@ struct Win {
     pict: Picture,
 }
 
-/// A soft shadow cut in pieces: the corners from one picture, the edges
-/// from strips that repeat along the sides.
+/// A soft shadow, drawn as what it is: a rectangle blurred by a Gaussian,
+/// whose darkness is a horizontal ramp times a vertical one. Each edge's
+/// ramp is a picture; across the middle the darkness is constant.
 struct Shadow {
-    full: Picture,
-    top: Picture,
-    bottom: Picture,
+    /// Source pictures, black at the shadow's darkness: rising across the
+    /// left edge, constant, falling across the right edge.
     left: Picture,
+    mid: Picture,
     right: Picture,
-    /// How far it reaches beyond the window.
+    /// Mask pictures: rising down across the top edge, full, falling across
+    /// the bottom edge.
+    top: Picture,
+    full: Picture,
+    bottom: Picture,
+    /// Half the width of each ramp: how far the shadow reaches past the
+    /// rectangle that casts it.
     reach: i32,
-    /// Side of the hole the window covers in `full`.
-    hole: i32,
+    /// How far below the window that rectangle lies.
+    drop: i32,
+}
+
+impl Shadow {
+    fn free(&self, conn: &RustConnection) -> Res<()> {
+        for p in [self.left, self.mid, self.right, self.top, self.full, self.bottom] {
+            conn.render_free_picture(p)?;
+        }
+        Ok(())
+    }
 }
 
 pub struct Comp {
@@ -321,6 +336,9 @@ impl Comp {
     /// Shadows of another style: the ordinary one, and the deep one looks
     /// ask for.
     pub fn set_shadows(&mut self, conn: &RustConnection, normal: ShadowStyle, deep: Option<ShadowStyle>) -> Res<()> {
+        for s in [self.shadow.take(), self.deep.take()].into_iter().flatten() {
+            s.free(conn)?;
+        }
         self.shadow = self.make_shadow(conn, normal).ok();
         self.deep = match deep {
             Some(d) => self.make_shadow(conn, d).ok(),
@@ -331,34 +349,43 @@ impl Comp {
     }
 
     fn make_shadow(&self, conn: &RustConnection, style: ShadowStyle) -> Res<Shadow> {
-        let reach = style.reach;
-        let hole = (2 * style.radius + 12).max(24);
-        let n = 2 * reach + hole;
-        let mut img = Image::new(n, n, 0);
-        // A dark rounded block the size of the hole, a little low, blurred.
-        super::paint::round_fill(&mut img, reach, reach + style.drop, hole, hole, style.radius, 0xFF00_0000);
-        let mut img = super::paint::box_blur(&super::paint::box_blur(&img, reach / 3), reach / 3);
-        for p in &mut img.px {
-            *p = super::paint::fade(*p, style.alpha);
-        }
-        let strip = |x: i32, y: i32, w: i32, h: i32| {
-            let mut s = Image::new(w, h, 0);
-            for yy in 0..h {
-                for xx in 0..w {
-                    s.px[(yy * w + xx) as usize] = img.px[((y + yy) * n + x + xx) as usize];
-                }
+        let reach = style.reach.max(1);
+        let n = 2 * reach;
+        // The blurred step: the integral of a Gaussian that has all but
+        // faded out `reach` from its middle.
+        let sigma = reach as f64 / 2.6;
+        let ramp: Vec<u32> = (0..n)
+            .map(|i| {
+                let t = (i as f64 + 0.5 - reach as f64) / (sigma * std::f64::consts::SQRT_2);
+                (0.5 * (1.0 + erf(t)) * 255.0).round().clamp(0.0, 255.0) as u32
+            })
+            .collect();
+        let alpha = style.alpha.min(255);
+        let black = |a: u32| (a * alpha / 255) << 24;
+        let row = |up: bool, dark: bool| {
+            let mut img = Image::new(n, 1, 0);
+            for i in 0..n {
+                let a = ramp[if up { i } else { n - 1 - i } as usize];
+                img.px[i as usize] = if dark { black(a) } else { a << 24 };
             }
-            s
+            img
         };
-        let mid = reach + hole / 2;
+        let column = |up: bool| {
+            let mut img = Image::new(1, n, 0);
+            for i in 0..n {
+                img.px[i as usize] = ramp[if up { i } else { n - 1 - i } as usize] << 24;
+            }
+            img
+        };
         Ok(Shadow {
-            full: self.upload(conn, &img, false)?,
-            top: self.upload(conn, &strip(mid, 0, 1, reach), true)?,
-            bottom: self.upload(conn, &strip(mid, reach + hole, 1, reach), true)?,
-            left: self.upload(conn, &strip(0, mid, reach, 1), true)?,
-            right: self.upload(conn, &strip(reach + hole, mid, reach, 1), true)?,
+            left: self.upload(conn, &row(true, true), true)?,
+            mid: self.upload(conn, &Image::new(1, 1, black(255)), true)?,
+            right: self.upload(conn, &row(false, true), true)?,
+            top: self.upload(conn, &column(true), true)?,
+            full: self.upload(conn, &Image::new(1, 1, 0xFF00_0000), true)?,
+            bottom: self.upload(conn, &column(false), true)?,
             reach,
-            hole,
+            drop: style.drop,
         })
     }
 
@@ -563,21 +590,38 @@ impl Comp {
     }
 
     fn draw_shadow(&self, conn: &RustConnection, s: &Shadow, x: i32, y: i32, w: i32, h: i32) -> Res<()> {
-        let (r, n) = (s.reach, 2 * s.reach + s.hole);
-        let c = |src, sx: i32, sy: i32, dx: i32, dy: i32, w: i32, h: i32| -> Res<()> {
-            if w > 0 && h > 0 {
-                conn.render_composite(PictOp::OVER, src, NONE, self.back_pict, sx as i16, sy as i16, 0, 0, dx as i16, dy as i16, w as u16, h as u16)?;
+        let r = s.reach;
+        let (y, mx, my) = (y + s.drop, x + w / 2, y + s.drop + h / 2);
+        // Across: the left ramp, the middle, the right ramp; a window
+        // narrower than both ramps takes half of each.
+        let cols = [
+            (s.left, x - r, (x + r).min(mx), x - r),
+            (s.mid, x + r, x + w - r, 0),
+            (s.right, (x + w - r).max(mx), x + w + r, x + w - r),
+        ];
+        let rows = [(s.top, y - r, (y + r).min(my), y - r), (s.full, y + r, y + h - r, 0), (s.bottom, (y + h - r).max(my), y + h + r, y + h - r)];
+        for (k, &(src, x0, x1, sx)) in cols.iter().enumerate() {
+            for (j, &(mask, y0, y1, sy)) in rows.iter().enumerate() {
+                // The middle is under the window.
+                if (k, j) == (1, 1) || x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                conn.render_composite(
+                    PictOp::OVER,
+                    src,
+                    mask,
+                    self.back_pict,
+                    (x0 - sx) as i16,
+                    0,
+                    0,
+                    (y0 - sy) as i16,
+                    x0 as i16,
+                    y0 as i16,
+                    (x1 - x0) as u16,
+                    (y1 - y0) as u16,
+                )?;
             }
-            Ok(())
-        };
-        c(s.full, 0, 0, x - r, y - r, r, r)?;
-        c(s.full, n - r, 0, x + w, y - r, r, r)?;
-        c(s.full, 0, n - r, x - r, y + h, r, r)?;
-        c(s.full, n - r, n - r, x + w, y + h, r, r)?;
-        c(s.top, 0, 0, x, y - r, w, r)?;
-        c(s.bottom, 0, 0, x, y + h, w, r)?;
-        c(s.left, 0, 0, x - r, y, r, h)?;
-        c(s.right, 0, 0, x + w, y, r, h)?;
+        }
         Ok(())
     }
 
@@ -675,5 +719,16 @@ mod tests {
         assert!(rows[0].x > 0);
         let last = rows.last().unwrap();
         assert_eq!(last.y as i32 + last.height as i32, 30);
+    }
+}
+
+/// The error function, to within 1.5e-7 (Abramowitz and Stegun 7.1.26).
+fn erf(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
+    let y = 1.0 - (((((1.061_405_429 * t - 1.453_152_027) * t) + 1.421_413_741) * t - 0.284_496_736) * t + 0.254_829_592) * t * (-x * x).exp();
+    if x < 0.0 {
+        -y
+    } else {
+        y
     }
 }
