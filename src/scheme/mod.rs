@@ -13,6 +13,7 @@
 pub mod classic;
 pub mod gnome;
 pub mod leopard;
+pub mod macos9;
 pub mod nextstep;
 pub mod rootless;
 pub mod warp;
