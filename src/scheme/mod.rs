@@ -70,7 +70,7 @@ pub struct Look {
     pub font: &'static str,
 }
 
-pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME, win7::SCHEME, leopard::SCHEME, classic::WIN311, classic::WIN98, classic::WINNT4, gnome::HOARY];
+pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME, win7::SCHEME, leopard::SCHEME, classic::WIN311, classic::WIN98, classic::WINNT4, classic::WINXP, gnome::HOARY];
 
 pub const DEFAULT: &str = "nextstep";
 

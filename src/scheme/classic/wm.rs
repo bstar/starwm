@@ -90,6 +90,7 @@ fn era() -> Era {
         0 => Era::Win31,
         2 => Era::Nt4,
         3 => Era::Hoary,
+        4 => Era::Xp,
         _ => Era::Win98,
     }
 }
@@ -950,6 +951,7 @@ impl Wm {
                 Era::Win98 => 1,
                 Era::Nt4 => 2,
                 Era::Hoary => 3,
+                Era::Xp => 4,
             },
             std::sync::atomic::Ordering::Relaxed,
         );

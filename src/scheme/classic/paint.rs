@@ -75,6 +75,29 @@ impl Pal {
                 menu: 0xFFFF_FFFF,
                 ..base
             },
+            // Luna's system colours, from its INI.
+            Era::Xp => Pal {
+                desktop: 0xFF00_4E98,
+                face: 0xFFEC_E9D8,
+                light: 0xFFF1_EFE2,
+                hilight: 0xFFFF_FFFF,
+                shadow: 0xFFAC_A899,
+                dark: 0xFF71_6F64,
+                text: 0xFF00_0000,
+                gray_text: 0xFFAC_A899,
+                cap_a: (0xFF00_54E3, 0xFF3D_95FF),
+                cap_i: (0xFF7A_96DF, 0xFF9D_B9EB),
+                cap_text_a: 0xFFFF_FFFF,
+                cap_text_i: 0xFFD8_E4F8,
+                menu: 0xFFFF_FFFF,
+                menu_text: 0xFF00_0000,
+                hl: 0xFF31_6AC5,
+                hl_text: 0xFFFF_FFFF,
+                window: 0xFFFF_FFFF,
+                frame: 0xFF00_0000,
+                border_a: 0xFFEC_E9D8,
+                border_i: 0xFFEC_E9D8,
+            },
             // Human's GTK colours: Clearlooks on a warm grey.
             Era::Hoary => Pal {
                 desktop: 0xFF2C_160A,

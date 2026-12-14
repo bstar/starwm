@@ -49,7 +49,7 @@ usage:
                               place (new build or config); windows stay open
   starwm help
 
-schemes: nextstep, warp, win7, leopard, win311, win98, winnt4, hoary
+schemes: nextstep, warp, win7, leopard, win311, win98, winnt4, winxp, hoary
 
 files:
   config   $XDG_CONFIG_HOME/starwm/SCHEME/config

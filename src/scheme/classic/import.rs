@@ -35,6 +35,8 @@ pub mod kwaj;
 pub mod cab;
 #[path = "import/lzx.rs"]
 pub mod lzx;
+#[path = "import/xp.rs"]
+mod xp;
 
 use super::Era;
 use crate::scheme::warp::import::iso;
@@ -276,7 +278,7 @@ fn cursors(modules: &[&[u8]], dir: &Path, era: Era) -> Res<usize> {
     let named: &[(u32, &str)] = match era {
         // USER.EXE of Windows 9x, and NT 4.0's USER32.DLL, number their
         // cursors from 100; NT has no hand, and its 114 is the icon box.
-        Era::Nt4 => &[
+        Era::Nt4 | Era::Xp => &[
             (100, "arrow"),
             (101, "beam"),
             (102, "busy"),
@@ -461,6 +463,9 @@ const OBM: [(u32, &str); 21] = [
 
 pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
     let t = Tree::open(source)?;
+    if era == Era::Xp {
+        return xp::run(&t, dest);
+    }
     let mut s = Summary::default();
     for d in ["fonts", "cursors", "icons", "shell", "backgrounds"] {
         fs::create_dir_all(dest.join(d))?;
@@ -477,6 +482,7 @@ pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
             &[("SHELL32.DLL", "shell32"), ("EXPLORER.EXE", "explorer"), ("USER32.DLL", "user"), ("PIFMGR.DLL", "pifmgr")],
         ),
         Era::Hoary => return Err("Ubuntu is imported by its own importer".into()),
+        Era::Xp => unreachable!(),
         Era::Win31 => (
             "USER.EXE",
             &["VGASYS.FON", "SSERIFE.FON", "SSERIFB.FON", "VGAFIX.FON", "COURE.FON", "SMALLE.FON"],
@@ -598,19 +604,26 @@ fn backgrounds(t: &Tree, dest: &Path) -> Res<usize> {
             }
         }
     }
-    if !names.is_empty() {
-        // Added to what an earlier source named.
-        let path = dest.join("backgrounds/names");
-        let mut all = fs::read_to_string(&path).unwrap_or_default();
-        for line in names.lines() {
-            if !all.lines().any(|l| l == line) {
-                all.push_str(line);
-                all.push('\n');
-            }
-        }
-        fs::write(path, all)?;
-    }
+    add_names(dest, &names)?;
     Ok(count)
+}
+
+/// Lines of `key<TAB>label` added to the wallpapers' names, to what an
+/// earlier source named.
+fn add_names(dest: &Path, names: &str) -> Res<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let path = dest.join("backgrounds/names");
+    let mut all = fs::read_to_string(&path).unwrap_or_default();
+    for line in names.lines() {
+        if !all.lines().any(|l| l == line) {
+            all.push_str(line);
+            all.push('\n');
+        }
+    }
+    fs::write(path, all)?;
+    Ok(())
 }
 
 #[cfg(test)]

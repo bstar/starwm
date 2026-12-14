@@ -1,5 +1,5 @@
-//! Classic Windows: 3.11, 98 and NT 4.0. One window manager draws all
-//! three, in the colours and metrics of each and with each one's shell:
+//! Classic Windows: 3.11, 98, NT 4.0 and XP. One window manager draws
+//! them all, in the colours and metrics of each and with each one's shell:
 //! the Program Manager of 3.x, the taskbar and Start menu of 98 and NT.
 
 pub mod config;
@@ -17,6 +17,8 @@ pub enum Era {
     /// Ubuntu 5.04's GNOME 2.10: Metacity's Human frames, the two panels
     /// and their menus.
     Hoary,
+    /// Windows XP: Luna, its taskbar and its two-column Start menu.
+    Xp,
 }
 
 impl Era {
@@ -26,6 +28,7 @@ impl Era {
             Era::Win98 => "win98",
             Era::Nt4 => "winnt4",
             Era::Hoary => "hoary",
+            Era::Xp => "winxp",
         }
     }
 
@@ -34,6 +37,7 @@ impl Era {
             Era::Win31 => crate::config::data_dir("starwm/win311", "STARWM_WIN311_DATA"),
             Era::Win98 => crate::config::data_dir("starwm/win98", "STARWM_WIN98_DATA"),
             Era::Hoary => crate::scheme::gnome::data_dir(),
+            Era::Xp => crate::config::data_dir("starwm/winxp", "STARWM_WINXP_DATA"),
             // NT 4.0's shell is Windows 95's, and so is its artwork: without
             // an import of its own it takes Windows 98's.
             Era::Nt4 => {
@@ -174,5 +178,37 @@ pub const WINNT4: super::Scheme = super::Scheme {
         select_bg: 0x000080,
         select_fg: 0xFFFFFF,
         font: "MS Sans Serif",
+    },
+};
+
+pub const WINXP: super::Scheme = super::Scheme {
+    id: "winxp",
+    name: "Windows XP",
+    nested_size: "1024x768",
+    run: || {
+        let mut w = wm::Wm::new(Era::Xp)?;
+        crate::desktop::publish(&WINXP);
+        w.run()?;
+        Ok(w.restart)
+    },
+    import: |s| import(Era::Xp, s),
+    wallpapers: None,
+    data_dir: || Era::Xp.data_dir(),
+    icon_dirs: &[("icons", "png"), ("backgrounds", "jpg"), ("backgrounds", "png"), ("usertiles", "png")],
+    look: super::Look {
+        chrome: "winxp",
+        theme: "windows-xp",
+        desktop: 0x004E98,
+        face: 0xECE9D8,
+        light: 0xFFFFFF,
+        shadow: 0xACA899,
+        text: 0x000000,
+        title_bg: 0x0054E3,
+        title_fg: 0xFFFFFF,
+        title_inactive_bg: 0x7A96DF,
+        title_inactive_fg: 0xD8E4F8,
+        select_bg: 0x316AC5,
+        select_fg: 0xFFFFFF,
+        font: "Tahoma",
     },
 };

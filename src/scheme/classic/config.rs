@@ -51,6 +51,7 @@ pub fn config_path(era: Era) -> PathBuf {
         Era::Win98 => crate::config::config_path("starwm/win98", "STARWM_WIN98_CONFIG"),
         Era::Nt4 => crate::config::config_path("starwm/winnt4", "STARWM_WINNT4_CONFIG"),
         Era::Hoary => crate::config::config_path("starwm/hoary", "STARWM_HOARY_CONFIG"),
+        Era::Xp => crate::config::config_path("starwm/winxp", "STARWM_WINXP_CONFIG"),
     }
 }
 
@@ -102,6 +103,16 @@ fn default_lines(era: Era) -> Vec<String> {
                     out.push(line("quick", "pifmgr-1", "MS-DOS Prompt", classes, Some(cmd.to_string())));
                 }
             }
+        }
+        Era::Xp => {
+            // A fresh install's desktop has only the Recycle Bin; the Start
+            // menu pins the browser and the mail program.
+            out.push(line("object", "shell32-32", "Recycle Bin", "", fm(&trash())));
+            if let Some((cmd, classes)) = browser {
+                out.push(line("quick", "iexplore-32528", "Internet", classes, Some(cmd.to_string())));
+            }
+            let mail = ["thunderbird", "evolution", "geary"].into_iter().find(|p| on_path(p));
+            out.push(line("quick", "msimn-1", "E-mail", "", mail.map(str::to_string)));
         }
         Era::Hoary => {
             // Ubuntu's Nautilus shows no icons on the desktop.
@@ -166,6 +177,7 @@ fn header(era: Era) -> &'static str {
         Era::Win98 => "# starwm configuration for the Windows 98 scheme\n",
         Era::Nt4 => "# starwm configuration for the Windows NT 4.0 scheme\n",
         Era::Hoary => "# starwm configuration for the Ubuntu 5.04 scheme\n",
+        Era::Xp => "# starwm configuration for the Windows XP scheme\n",
     }
 }
 
@@ -223,7 +235,11 @@ fn default_text(era: Era) -> String {
          command_key = alt\n\
          win_keys = true\n",
     );
-    s.push_str(if era == Era::Hoary { "wallpaper = warty-final-ubuntu\nwallpaper_style = stretch\n\n" } else { "wallpaper = none\n\n" });
+    s.push_str(match era {
+        Era::Hoary => "wallpaper = warty-final-ubuntu\nwallpaper_style = stretch\n\n",
+        Era::Xp => "wallpaper = bliss\nwallpaper_style = stretch\n\n",
+        _ => "wallpaper = none\n\n",
+    });
     for l in default_lines(era) {
         s.push_str(&l);
         s.push('\n');
@@ -249,6 +265,7 @@ pub fn default_background(era: Era) -> u32 {
         Era::Win31 => 0xFFC0_C0C0,
         Era::Win98 | Era::Nt4 => 0xFF00_8080,
         Era::Hoary => 0xFF2C_160A,
+        Era::Xp => 0xFF00_4E98,
     }
 }
 
@@ -366,9 +383,8 @@ pub fn wallpaper_path(data: &Path, name: &str) -> Option<PathBuf> {
         let p = PathBuf::from(name);
         return p.is_file().then_some(p);
     }
-    let stem = name.trim_end_matches(".png").to_lowercase().replace(' ', "-");
-    let p = data.join("backgrounds").join(format!("{stem}.png"));
-    p.is_file().then_some(p)
+    let stem = name.trim_end_matches(".png").trim_end_matches(".jpg").to_lowercase().replace(' ', "-");
+    ["png", "jpg"].iter().map(|e| data.join("backgrounds").join(format!("{stem}.{e}"))).find(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -397,7 +413,7 @@ mod tests {
 
     #[test]
     fn defaults_parse() {
-        for era in [Era::Win31, Era::Win98, Era::Nt4, Era::Hoary] {
+        for era in [Era::Win31, Era::Win98, Era::Nt4, Era::Hoary, Era::Xp] {
             let c = parse(era, &default_text(era));
             assert_eq!(c.background, default_background(era));
             assert_eq!(c.groups.is_empty(), era != Era::Win31);
