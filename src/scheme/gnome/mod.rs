@@ -38,6 +38,7 @@ pub const HOARY: super::Scheme = super::Scheme {
         Ok(w.restart)
     },
     import,
+    wallpapers: None,
     data_dir,
     icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
     look: super::Look {

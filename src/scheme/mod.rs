@@ -35,6 +35,9 @@ pub struct Scheme {
     pub run: fn() -> Outcome,
     /// Copy the originals out of a disk image the user supplies.
     pub import: fn(&Path) -> Result<(), String>,
+    /// Copy only the wallpapers out of another source, such as an
+    /// installed copy that has more than the setup disks.
+    pub wallpapers: Option<fn(&Path) -> Result<(), String>>,
     pub data_dir: fn() -> PathBuf,
     /// Where imported pictures are kept (directory, file extension), for
     /// `starwm icons`.

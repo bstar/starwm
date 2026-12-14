@@ -21,6 +21,7 @@ pub const SCHEME: Scheme = Scheme {
         Ok(w.restart)
     },
     import: |source| import::run(source, &config::data_dir()).map_err(|e| e.to_string()),
+    wallpapers: None,
     data_dir: config::data_dir,
     icon_dirs: &[("apps", "tiff"), ("system", "tiff")],
     look: Look {

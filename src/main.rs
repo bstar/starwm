@@ -34,8 +34,11 @@ usage:
                               programs' GPU frames pass straight to the host
   starwm scheme [ID]          switch the running desktop to another scheme
                               (windows stay open), or list the schemes
-  starwm import [ID] SOURCE   copy the original icons and fonts out of a
-                              disk image of that system (default nextstep)
+  starwm import [ID] SOURCE [MORE...]
+                              copy the original icons and fonts out of a
+                              disk image of that system (default nextstep);
+                              of each MORE, an installed copy say, only the
+                              wallpapers (Windows schemes)
   starwm icons [ID]           list the imported icon names
   starwm clipboard            carry the text clipboard between the nested
                               display and the Wayland session (started
@@ -295,19 +298,27 @@ fn main() -> ExitCode {
             code
         }
         Some("import") => {
-            // starwm import [SCHEME] SOURCE
-            let (s, source) = match (args.get(1), args.get(2)) {
-                (Some(id), Some(src)) => match scheme::find(id) {
-                    Some(s) => (s, src),
-                    None => return fail(format!("no scheme `{id}`")),
-                },
-                (Some(src), None) => (scheme::find(scheme::DEFAULT).unwrap(), src),
-                _ => return fail("usage: starwm import [SCHEME] SOURCE"),
+            // starwm import [SCHEME] SOURCE [MORE...]: the wallpapers alone
+            // of the sources after the first.
+            let named = args.get(1).and_then(|id| scheme::find(id));
+            let (s, sources) = match named {
+                Some(s) if args.len() > 2 => (s, &args[2..]),
+                None if args.len() == 2 => (scheme::find(scheme::DEFAULT).unwrap(), &args[1..]),
+                None if args.len() > 2 => return fail(format!("no scheme `{}`", args[1])),
+                _ => return fail("usage: starwm import [SCHEME] SOURCE [MORE...]"),
             };
-            match (s.import)(Path::new(source)) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => fail(format!("import failed: {e}")),
+            if sources.len() > 1 && s.wallpapers.is_none() {
+                return fail(format!("{} takes one source", s.id));
             }
+            if let Err(e) = (s.import)(Path::new(&sources[0])) {
+                return fail(format!("import failed: {e}"));
+            }
+            for more in &sources[1..] {
+                if let Err(e) = (s.wallpapers.unwrap())(Path::new(more)) {
+                    return fail(format!("import of {more} failed: {e}"));
+                }
+            }
+            ExitCode::SUCCESS
         }
         Some("cat") => {
             // Write a file of a disk image to stdout: starwm cat IMAGE PATH

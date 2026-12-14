@@ -74,6 +74,13 @@ fn import(era: Era, source: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+fn wallpapers(era: Era, source: &std::path::Path) -> Result<(), String> {
+    let dest = era.import_dir();
+    let n = import::wallpapers(source, &dest).map_err(|e| e.to_string())?;
+    println!("starwm: {n} wallpapers from {} written to {}", source.display(), dest.display());
+    Ok(())
+}
+
 pub const WIN311: super::Scheme = super::Scheme {
     id: "win311",
     name: "Windows for Workgroups 3.11",
@@ -85,6 +92,7 @@ pub const WIN311: super::Scheme = super::Scheme {
         Ok(w.restart)
     },
     import: |s| import(Era::Win31, s),
+    wallpapers: Some(|s| wallpapers(Era::Win31, s)),
     data_dir: || Era::Win31.data_dir(),
     icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
     look: super::Look {
@@ -116,6 +124,7 @@ pub const WIN98: super::Scheme = super::Scheme {
         Ok(w.restart)
     },
     import: |s| import(Era::Win98, s),
+    wallpapers: Some(|s| wallpapers(Era::Win98, s)),
     data_dir: || Era::Win98.data_dir(),
     icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
     look: super::Look {
@@ -147,6 +156,7 @@ pub const WINNT4: super::Scheme = super::Scheme {
         Ok(w.restart)
     },
     import: |s| import(Era::Nt4, s),
+    wallpapers: Some(|s| wallpapers(Era::Nt4, s)),
     data_dir: || Era::Nt4.data_dir(),
     icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
     look: super::Look {

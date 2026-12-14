@@ -39,6 +39,7 @@ pub const SCHEME: Scheme = Scheme {
         }
         Ok(())
     },
+    wallpapers: None,
     data_dir,
     icon_dirs: &[("icons", "png"), ("backgrounds", "jpg")],
     look: Look {

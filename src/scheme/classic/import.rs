@@ -529,7 +529,22 @@ pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
             }
         }
     }
-    // The wallpapers: the bitmaps beside WIN.COM / in the Windows directory.
+    s.backgrounds = backgrounds(&t, dest)?;
+    Ok(s)
+}
+
+/// Only the wallpapers of `source`: an installed copy often has more than
+/// the setup disks (Windows for Workgroups' chess board).
+pub fn wallpapers(source: &Path, dest: &Path) -> Res<usize> {
+    let t = Tree::open(source)?;
+    fs::create_dir_all(dest.join("backgrounds"))?;
+    backgrounds(&t, dest)
+}
+
+/// The wallpapers: the bitmaps beside WIN.COM / in the Windows directory,
+/// as `backgrounds/NAME.png`. Returns how many there were.
+fn backgrounds(t: &Tree, dest: &Path) -> Res<usize> {
+    let mut count = 0;
     let windir = t.dir_of("WIN.COM").or_else(|| t.dir_of("WIN.CN_")).or_else(|| t.dir_of("SSERIFE.FON"));
     let mut dirs: Vec<String> = windir.into_iter().collect();
     for d in ["WINDOWS", "I386", ""] {
@@ -574,7 +589,7 @@ pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
                 None => (st, None),
             };
             if bmp(&d, &dest.join(format!("backgrounds/{st}.png")))? {
-                s.backgrounds += 1;
+                count += 1;
                 if let Some(l) = label {
                     names.push_str(&format!("{st}\t{l}\n"));
                 }
@@ -582,9 +597,18 @@ pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
         }
     }
     if !names.is_empty() {
-        fs::write(dest.join("backgrounds/names"), names)?;
+        // Added to what an earlier source named.
+        let path = dest.join("backgrounds/names");
+        let mut all = fs::read_to_string(&path).unwrap_or_default();
+        for line in names.lines() {
+            if !all.lines().any(|l| l == line) {
+                all.push_str(line);
+                all.push('\n');
+            }
+        }
+        fs::write(path, all)?;
     }
-    Ok(s)
+    Ok(count)
 }
 
 #[cfg(test)]
