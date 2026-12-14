@@ -2,6 +2,7 @@ mod apps;
 mod bdf;
 mod busproxy;
 mod canvas;
+mod autohint;
 mod quartz;
 mod wallpaper;
 mod clipboard;

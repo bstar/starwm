@@ -31,7 +31,16 @@ pub struct Quartz {
     pub face: &'static Face<'static>,
     pub em: f32,
     pub lcd: bool,
+    /// Grid-fitted as FreeType's autohinter did, instead of as Quartz drew.
+    hint: Option<Hinting>,
     runs: Mutex<HashMap<String, &'static Run>>,
+}
+
+/// What the autohinter needs to know of the face at this size.
+struct Hinting {
+    blues: crate::autohint::Blues,
+    /// The stretch up and down that puts the x-height on a whole pixel.
+    sy: f32,
 }
 
 /// Quartz's thickening: per pixel of em, at most this much, in pixels on
@@ -41,7 +50,28 @@ const DILATE_MAX: f32 = 0.3;
 
 impl Quartz {
     pub fn new(face: &'static Face<'static>, em: f32, lcd: bool) -> Quartz {
-        Quartz { face, em, lcd, runs: Mutex::new(HashMap::new()) }
+        Quartz { face, em, lcd, hint: None, runs: Mutex::new(HashMap::new()) }
+    }
+
+    /// The same face drawn as FreeType 2.1 drew it on a 2005 Linux
+    /// desktop: autohinted, whole-pixel advances, grayscale coverage.
+    pub fn freetype(face: &'static Face<'static>, em: f32) -> Quartz {
+        let k = em / face.units_per_em() as f32;
+        let bbox = |c: char| face.glyph_index(c).and_then(|g| face.glyph_bounding_box(g));
+        let top = |c: char| bbox(c).map(|b| b.y_max as f32 * k);
+        let xh = top('x').unwrap_or(em * 0.53);
+        let sy = if xh >= 1.0 { xh.round().max(1.0) / xh } else { 1.0 };
+        // In pixels, y down, after that stretch.
+        let zone = |flat: Option<f32>, round: Option<f32>| {
+            flat.map(|f| (-f * sy, -round.unwrap_or(f) * sy))
+        };
+        let tops: Vec<(f32, f32)> = [zone(Some(xh), top('o')), zone(top('H'), top('O')), zone(top('d'), top('d'))]
+            .into_iter()
+            .flatten()
+            .collect();
+        let bottom = (0.0, -bbox('o').map(|b| b.y_min as f32 * k).unwrap_or(0.0) * sy);
+        let hint = Hinting { blues: crate::autohint::Blues { tops, bottom }, sy };
+        Quartz { face, em, lcd: false, hint: Some(hint), runs: Mutex::new(HashMap::new()) }
     }
 
     pub fn has(&self, c: char) -> bool {
@@ -67,14 +97,16 @@ impl Quartz {
     /// Where each glyph goes, in pixels, and where the pen ends.
     fn layout(&self, ids: &[GlyphId]) -> (Vec<f32>, f32) {
         let k = self.em / self.face.units_per_em() as f32;
+        // Hinted text keeps to whole pixels.
+        let px = |v: f32| if self.hint.is_some() { v.round() } else { v };
         let mut pen = 0.0;
         let mut at = Vec::with_capacity(ids.len());
         for (i, &id) in ids.iter().enumerate() {
             if i > 0 {
-                pen += self.kern(ids[i - 1], id) * k;
+                pen += px(self.kern(ids[i - 1], id) * k);
             }
             at.push(pen);
-            pen += self.face.glyph_hor_advance(id).unwrap_or(0) as f32 * k;
+            pen += px(self.face.glyph_hor_advance(id).unwrap_or(0) as f32 * k);
         }
         (at, pen)
     }
@@ -105,6 +137,22 @@ impl Quartz {
         let (dx, dy) = ((self.em * DILATE).min(DILATE_MAX), (self.em * DILATE * 1.25).min(DILATE_MAX));
         let mut contours: Vec<Vec<(f32, f32)>> = Vec::new();
         for (&id, &x) in ids.iter().zip(&at) {
+            if let Some(h) = &self.hint {
+                let mut pen = Pen { k, x: 0.0, contours: Vec::new(), at: (0.0, 0.0) };
+                if self.face.outline_glyph(id, &mut pen).is_none() {
+                    continue;
+                }
+                let mut glyph = pen.contours;
+                for p in glyph.iter_mut().flatten() {
+                    p.1 *= h.sy;
+                }
+                crate::autohint::hint(&mut glyph, &h.blues, self.em);
+                for p in glyph.iter_mut().flatten() {
+                    p.0 += x;
+                }
+                contours.extend(glyph);
+                continue;
+            }
             let mut pen = Pen { k, x, contours: Vec::new(), at: (0.0, 0.0) };
             if self.face.outline_glyph(id, &mut pen).is_none() {
                 continue;

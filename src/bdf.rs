@@ -168,6 +168,15 @@ impl Font {
         Some(f)
     }
 
+    /// The outline font in `file` drawn as FreeType's autohinter drew it
+    /// on a 2005 GNOME desktop: grid-fitted, grayscale, whole pixels.
+    pub fn freetype(file: &std::path::Path, em: f32) -> Option<Font> {
+        let mut f = Font::outline(file, em)?;
+        let face = f.outline.as_ref()?.face;
+        f.quartz = Some(crate::quartz::Quartz::freetype(face, em));
+        Some(f)
+    }
+
     pub fn parse(src: &str) -> Font {
         let mut glyphs = HashMap::new();
         let mut enc: i64 = -1;
