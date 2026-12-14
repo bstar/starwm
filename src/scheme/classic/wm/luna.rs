@@ -70,6 +70,10 @@ const PARTS: &[&str] = &[
     "startpanellogoffbackground",
     "startpanellogoffbuttons",
     "startpanellogoffbuttonshot",
+    "button",
+    "radiobutton13",
+    "combobutton",
+    "combobuttonglyph",
 ];
 
 /// State `k` of an image of `n` stacked top to bottom.
@@ -109,6 +113,36 @@ impl Luna {
         Some(Luna { img, caption: face("trebucbd.ttf", 10.0)?, start: face("framdit.ttf", 14.0)?, user: face("framd.ttf", 14.0)?, tile })
     }
 }
+
+impl Luna {
+    /// Button.PushButton in state `k`: normal, hot, pressed, disabled,
+    /// default.
+    pub(super) fn button(&self, img: &mut Image, (x, y, w, h): (i32, i32, i32, i32), k: i32) {
+        let b = &self.img["button"];
+        nine(img, b, state(b, 5, k), (8, 8, 9, 9), (x, y, w, h), 255);
+    }
+
+    /// Button.RadioButton, 13 across: unchecked then checked, each normal,
+    /// hot, pressed, disabled.
+    pub(super) fn radio(&self, img: &mut Image, x: i32, y: i32, on: bool, enabled: bool) {
+        let r = &self.img["radiobutton13"];
+        let k = if on { 4 } else { 0 } + if enabled { 0 } else { 3 };
+        let s = state(r, 8, k);
+        nine(img, r, s, (0, 0, 0, 0), (x, y, s.2, s.3), 255);
+    }
+
+    /// ComboBox.DropDownButton, normal, filling (x, y, w, h).
+    pub(super) fn combo_button(&self, img: &mut Image, (x, y, w, h): (i32, i32, i32, i32)) {
+        let c = &self.img["combobutton"];
+        nine(img, c, state(c, 4, 0), (3, 3, 3, 3), (x, y, w, h), 255);
+        let g = &self.img["combobuttonglyph"];
+        let s = state(g, 4, 0);
+        nine(img, g, s, (0, 0, 0, 0), (x + (w - s.2) / 2, y + (h - s.3) / 2, s.2, s.3), 255);
+    }
+}
+
+/// Edit's and ComboBox's border: BorderColor 127 157 185.
+pub(super) const FIELD_BORDER: u32 = 0xFF7F_9DB9;
 
 /// Tahoma 8, and its bold, as XP's GDI drew them; else MS Sans Serif's
 /// stand-in.

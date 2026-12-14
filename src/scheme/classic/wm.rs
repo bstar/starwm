@@ -705,6 +705,15 @@ fn tail_fit(font: &Font, s: &str, max: i32) -> String {
     String::new()
 }
 
+/// A dialog's frame: its sides, top and bottom, as the era draws them.
+fn dlg_edges() -> (i32, i32, i32) {
+    let mut c = placeholder();
+    c.panel = true;
+    c.decorated = true;
+    let (l, _, t, b) = c.edges();
+    (l, t, b)
+}
+
 /// A radio button, 12 pixels across, at (x, y).
 fn radio(img: &mut Image, p: &Pal, x: i32, y: i32, on: bool, enabled: bool) {
     // Centre at (5.5, 5.5): rings by distance, each pixel coloured by the
@@ -2920,11 +2929,13 @@ impl Wm {
     // ---- the shell's dialogs --------------------------------------------
 
     fn dialog_size(kind: DialogKind) -> (i32, i32) {
-        match kind {
-            DialogKind::Run => (347, TOP + 150 + BB),
-            DialogKind::ShutDown => (318, TOP + 158 + BB),
-            DialogKind::LogOff => (290, TOP + 100 + BB),
-        }
+        let (bx, top, bb) = dlg_edges();
+        let (w, h) = match kind {
+            DialogKind::Run => (347, 150),
+            DialogKind::ShutDown => (318, 158),
+            DialogKind::LogOff => (290, 100),
+        };
+        (w + 2 * (bx - BX), top + h + bb)
     }
 
     fn open_dialog(&mut self, kind: DialogKind) -> Res<()> {
@@ -2962,11 +2973,12 @@ impl Wm {
             DialogKind::LogOff => &["&Yes", "&No"],
         };
         let (bw, bh, gap) = (75, 23, 6);
+        let (bx, _, bb) = dlg_edges();
         let n = labels.len() as i32;
-        let y = d.h - BB - 11 - bh;
+        let y = d.h - bb - 11 - bh;
         let x0 = match d.kind {
             DialogKind::LogOff => (d.w - n * bw - (n - 1) * gap) / 2,
-            _ => d.w - BX - 11 - n * bw - (n - 1) * gap,
+            _ => d.w - bx - 11 - n * bw - (n - 1) * gap,
         };
         labels.iter().enumerate().map(|(k, l)| (*l, x0 + k as i32 * (bw + gap), y, bw, bh)).collect()
     }
@@ -2982,7 +2994,8 @@ impl Wm {
         let mut c = placeholder();
         c.panel = true;
         c.decorated = true;
-        (c.w, c.h) = (w - 2 * BX, h - TOP - BB);
+        let (bx, top, bb) = dlg_edges();
+        (c.w, c.h) = (w - 2 * bx, h - top - bb);
         c.title = match kind {
             DialogKind::Run => "Run",
             DialogKind::ShutDown => "Shut Down Windows",
@@ -2990,7 +3003,7 @@ impl Wm {
         }
         .to_string();
         self.paint_frame(&mut img, 0, 0, &c, true);
-        let (ox, oy) = (BX, TOP);
+        let (ox, oy) = (bx, top);
         let lh = self.font.height();
         let icon_name = match kind {
             DialogKind::Run => "shell32-25",
@@ -3003,18 +3016,23 @@ impl Wm {
         match kind {
             DialogKind::Run => {
                 let msg = "Type the name of a program, folder, document, or Internet resource, and Windows will open it for you.";
-                for (k, line) in self.wrap_all(msg, w - tx - BX - 11).iter().enumerate() {
+                for (k, line) in self.wrap_all(msg, w - tx - bx - 11).iter().enumerate() {
                     img.text(&self.font, tx, oy + 13 + self.font.ascent + k as i32 * lh, line, p.text);
                 }
                 let fy = oy + 68;
                 paint::text_mnemonic(&mut img, &self.font, ox + 11, paint::baseline(&self.font, fy, 21), "&Open:", p.text);
-                let (fx, fw) = (tx, w - tx - BX - 11);
+                let (fx, fw) = (tx, w - tx - bx - 11);
                 img.fill(fx, fy, fw, 21, p.window);
-                paint::sunken(&mut img, &p, fx, fy, fw, 21);
-                // The drop-down button of the combo box.
                 let (ax, ay) = (fx + fw - 2 - 16, fy + 2);
-                paint::button(&mut img, &p, ax, ay, 16, 17);
-                paint::glyph(&mut img, ax + 4, ay + 7, &["#######", ".#####.", "..###..", "...#..."], p.text);
+                if let Some(l) = &self.luna {
+                    img.bevel(fx, fy, fw, 21, luna::FIELD_BORDER, luna::FIELD_BORDER);
+                    l.combo_button(&mut img, (fx + fw - 1 - 17, fy + 1, 17, 19));
+                } else {
+                    paint::sunken(&mut img, &p, fx, fy, fw, 21);
+                    // The drop-down button of the combo box.
+                    paint::button(&mut img, &p, ax, ay, 16, 17);
+                    paint::glyph(&mut img, ax + 4, ay + 7, &["#######", ".#####.", "..###..", "...#..."], p.text);
+                }
                 let base = paint::baseline(&self.font, fy, 21);
                 let room = ax - fx - 6;
                 let shown = tail_fit(&self.font, &text, room);
@@ -3031,7 +3049,10 @@ impl Wm {
                 img.text(&self.font, tx, oy + 13 + self.font.ascent, "What do you want the computer to do?", p.text);
                 for (k, label) in Self::SHUTDOWN_CHOICES.iter().enumerate() {
                     let ry = oy + 36 + k as i32 * 20;
-                    radio(&mut img, &p, tx, ry + 1, k == choice, k != 0);
+                    match &self.luna {
+                        Some(l) => l.radio(&mut img, tx, ry, k == choice, k != 0),
+                        None => radio(&mut img, &p, tx, ry + 1, k == choice, k != 0),
+                    }
                     let lx = tx + 12 + 5;
                     let base = paint::baseline(&self.font, ry, 14);
                     if k == 0 {
@@ -3053,6 +3074,22 @@ impl Wm {
         for (k, &(label, bx, by, bw, bh)) in buttons.iter().enumerate() {
             let down = pressed == Some(k);
             let default = k == 0;
+            let enabled = !(kind == DialogKind::Run && k == 2 || kind == DialogKind::ShutDown && k == 2);
+            if let Some(l) = &self.luna {
+                let state = if down { 2 } else if !enabled { 3 } else if default { 4 } else { 0 };
+                l.button(&mut img, (bx, by, bw, bh), state);
+                let lw = self.font.width(&paint::plain(label));
+                let (lx, base) = (bx + (bw - lw) / 2, paint::baseline(&self.font, by, bh));
+                if enabled {
+                    paint::text_mnemonic(&mut img, &self.font, lx, base, label, p.text);
+                } else {
+                    img.text(&self.font, lx, base, &paint::plain(label), 0xFFAC_A899);
+                }
+                if default {
+                    paint::focus_rect(&mut img, bx + 3, by + 3, bw - 6, bh - 6, p.text);
+                }
+                continue;
+            }
             if default {
                 img.bevel(bx, by, bw, bh, p.dark, p.dark);
             }
@@ -3065,7 +3102,6 @@ impl Wm {
             }
             let lw = self.font.width(&paint::plain(label));
             let o = down as i32;
-            let enabled = !(kind == DialogKind::Run && k == 2 || kind == DialogKind::ShutDown && k == 2);
             let (lx, base) = (ix + (iw - lw) / 2 + o, paint::baseline(&self.font, iy, ih) + o);
             if enabled {
                 paint::text_mnemonic(&mut img, &self.font, lx, base, label, p.text);
@@ -3076,6 +3112,9 @@ impl Wm {
             if default && kind == DialogKind::LogOff {
                 paint::focus_rect(&mut img, ix + 3, iy + 3, iw - 6, ih - 6, p.text);
             }
+        }
+        if self.luna.is_some() {
+            self.round_top(win, &img, 8)?;
         }
         self.put(win, &img, 0, 0)
     }
@@ -3154,27 +3193,30 @@ impl Wm {
             self.dialog.as_mut().unwrap().pressed = Some(k);
             return self.draw_dialog();
         }
+        let (bx, top, _) = dlg_edges();
         if d.kind == DialogKind::ShutDown {
-            let tx = BX + 11 + 32 + 11;
+            let tx = bx + 11 + 32 + 11;
             for k in 1..Self::SHUTDOWN_CHOICES.len() {
-                let ry = TOP + 36 + k as i32 * 20;
-                if ey >= ry - 2 && ey < ry + 16 && ex >= tx && ex < d.w - BX - 8 {
+                let ry = top + 36 + k as i32 * 20;
+                if ey >= ry - 2 && ey < ry + 16 && ex >= tx && ex < d.w - bx - 8 {
                     self.dialog.as_mut().unwrap().choice = k;
                     return self.draw_dialog();
                 }
             }
         }
-        if ey >= BX && ey < TOP && ex >= BX && ex < d.w - BX - 20 {
+        let mut c = placeholder();
+        (c.panel, c.decorated, c.w, c.h) = (true, true, d.w - 2 * bx, d.h - top - dlg_edges().2);
+        let close = c.button_rect(Btn::Close).unwrap_or((d.w - bx - 2 - 16, bx + 2, 16, 14));
+        if ex >= close.0 && ex < close.0 + close.2 && ey >= close.1 && ey < close.1 + close.3 {
+            return self.close_dialog();
+        }
+        if ey >= bx && ey < top && ex >= bx && ex < d.w - bx - 20 {
             // The caption: move the dialog.
             let (dx, dy) = (ex, ey);
             self.dialog.as_mut().unwrap().drag = Some((dx, dy));
             return Ok(());
         }
-        let close = (d.w - BX - 2 - 16, BX + 2);
-        if ex >= close.0 && ex < close.0 + 16 && ey >= close.1 && ey < close.1 + 14 {
-            return self.close_dialog();
-        }
-        if d.kind == DialogKind::Run && ey >= TOP + 68 && ey < TOP + 89 {
+        if d.kind == DialogKind::Run && ey >= top + 68 && ey < top + 89 {
             self.dialog.as_mut().unwrap().all = false;
             return self.draw_dialog();
         }
