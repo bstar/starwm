@@ -200,7 +200,11 @@ running program, an item from a stack, or a program, `.desktop` file or
 folder from a file manager onto it to keep it there (folders become
 stacks, `@folder PATH`). Keep in Dock and Remove from Dock are on the
 right-press menu too, and the config's `dock` lines are rewritten to
-match. Drag the Dock's
+match. A right press on the desktop has
+the settings: the desktop picture, the Dock's size, magnification and
+hiding, the translucent menu bar, shadows, text size and the command key;
+they are saved to the config, and the ones that cannot change while
+running restart the desktop in place. Drag the Dock's
 dividing line up or down to size its icons (16 to 256 pixels; the artwork
 is 128, so larger is scaled up); a right press on the line turns hiding
 and magnification on and off and opens the config. These are saved to the

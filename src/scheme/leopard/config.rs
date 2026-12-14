@@ -369,7 +369,9 @@ pub fn wallpaper_path(data: &Path, name: &str) -> Option<PathBuf> {
         let p = PathBuf::from(name);
         return p.is_file().then_some(p);
     }
-    let p = data.join("backgrounds").join(format!("{}.jpg", name.trim_end_matches(".jpg").to_lowercase()));
+    let name = name.to_lowercase();
+    let file = if name.ends_with(".png") { name } else { format!("{}.jpg", name.trim_end_matches(".jpg")) };
+    let p = data.join("backgrounds").join(file);
     p.is_file().then_some(p)
 }
 

@@ -365,6 +365,8 @@ enum Action {
     OpenFile(String),
     Launch(usize),
     Scheme(&'static str),
+    /// Change one setting in the config, and show it.
+    Set(&'static str, String),
 }
 
 #[derive(Clone)]
@@ -389,6 +391,22 @@ fn disabled(label: &str, key: &str) -> MenuItem {
 
 fn submenu(label: &str, sub: Vec<MenuItem>) -> MenuItem {
     MenuItem { enabled: !sub.is_empty(), sub, ..disabled(label, "") }
+}
+
+/// An item with a check by it when it is the setting in force.
+fn choice(label: &str, checked: bool, action: Action) -> MenuItem {
+    MenuItem { check: checked, ..item(label, "", action) }
+}
+
+/// "abstract 1" -> "Abstract 1".
+fn title_case(s: &str) -> String {
+    s.split(' ')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn separator() -> MenuItem {
@@ -2587,10 +2605,149 @@ impl Wm {
         vec![
             item("New Finder Window", "", Action::NewFinderWindow),
             separator(),
+            self.background_menu(),
+            self.dock_settings_menu(),
+            self.appearance_menu(),
+            self.keyboard_menu(),
+            separator(),
             item("Clean Up", "", Action::CleanUp),
             separator(),
+            item("Edit Settings File\u{2026}", "", Action::OpenPath(config::config_path().to_string_lossy().into_owned())),
             self.scheme_menu(),
         ]
+    }
+
+    /// The imported desktop pictures, the solid colours apart, and none.
+    fn background_menu(&self) -> MenuItem {
+        let current = self.cfg.wallpaper.as_deref().map(|w| w.trim_end_matches(".jpg").to_lowercase());
+        let mut names: Vec<String> = std::fs::read_dir(self.assets.dir.join("backgrounds"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter_map(|n| match n.rsplit_once('.') {
+                Some((stem, "jpg")) => Some(stem.to_string()),
+                Some((_, "png")) => Some(n),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        let entry = |n: &String| {
+            let label = title_case(n.trim_end_matches(".png"));
+            choice(&label, current.as_deref() == Some(n.as_str()), Action::Set("wallpaper", n.clone()))
+        };
+        let (solid, pictures): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| n.starts_with("solid "));
+        let mut out = Vec::new();
+        if pictures.len() <= MENU_LIST {
+            out.extend(pictures.iter().map(entry));
+        } else {
+            for chunk in pictures.chunks(MENU_LIST) {
+                let first = |n: &String| n.chars().next().unwrap_or('?').to_ascii_uppercase();
+                let (a, b) = (first(&chunk[0]), first(chunk.last().unwrap()));
+                let label = if a == b { format!("{a}") } else { format!("{a} \u{2013} {b}") };
+                let here = chunk.iter().any(|n| current.as_deref() == Some(n.as_str()));
+                out.push(MenuItem { check: here, ..submenu(&label, chunk.iter().map(entry).collect()) });
+            }
+        }
+        if !solid.is_empty() {
+            let here = solid.iter().any(|n| current.as_deref() == Some(n.as_str()));
+            let colours = solid.iter().map(|n| MenuItem { label: title_case(n.trim_start_matches("solid ").trim_end_matches(".png")), ..entry(n) }).collect();
+            out.push(MenuItem { check: here, ..submenu("Solid Colors", colours) });
+        }
+        out.push(separator());
+        out.push(choice("No Picture", current.is_none(), Action::Set("wallpaper", "none".into())));
+        submenu("Change Desktop Background", out)
+    }
+
+    fn dock_settings_menu(&self) -> MenuItem {
+        let size = self.cfg.dock_size;
+        let mut sizes: Vec<MenuItem> = [("Small", 32), ("Medium", 48), ("Large", 64), ("Larger", 96), ("Largest", 128)]
+            .into_iter()
+            .map(|(name, px)| choice(&format!("{name} ({px})"), size == px, Action::Set("dock_size", px.to_string())))
+            .collect();
+        if ![32, 48, 64, 96, 128].contains(&size) {
+            sizes.push(separator());
+            sizes.push(MenuItem { check: true, ..disabled(&format!("Custom ({size})"), "") });
+        }
+        let glass = self.glass();
+        let (on, big) = (self.cfg.magnification, self.cfg.magnified_size);
+        let mut mag = vec![choice("Off", !on, Action::Set("magnification", "false".into()))];
+        mag.push(separator());
+        for (name, px) in [("Small", 64), ("Medium", 96), ("Large", 128)] {
+            mag.push(choice(&format!("{name} ({px})"), on && big == px, Action::Set("magnified_size", px.to_string())));
+        }
+        if on && ![64, 96, 128].contains(&big) {
+            mag.push(separator());
+            mag.push(MenuItem { check: true, ..disabled(&format!("Custom ({big})"), "") });
+        }
+        let mag = MenuItem { enabled: glass, ..submenu("Magnification", mag) };
+        let hide = choice("Hide Automatically", self.cfg.dock_autohide, Action::ToggleDockHiding);
+        submenu("Dock", vec![submenu("Icon Size", sizes), mag, hide])
+    }
+
+    fn appearance_menu(&self) -> MenuItem {
+        let flip = |key: &'static str, on: bool| Action::Set(key, (!on).to_string());
+        let translucent = self.cfg.translucent_menu_bar;
+        let bar = MenuItem { enabled: self.glass(), ..choice("Translucent Menu Bar", translucent, flip("translucent_menu_bar", translucent)) };
+        let shadows = choice("Shadows and Transparency", self.cfg.compositing, flip("compositing", self.cfg.compositing));
+        let em = self.cfg.font_size;
+        let text = [("Small", 12.0), ("Standard", 13.0), ("Large", 15.0), ("Larger", 17.0)]
+            .into_iter()
+            .map(|(name, px): (&str, f32)| choice(name, (em - px).abs() < 0.01, Action::Set("font_size", px.to_string())))
+            .collect();
+        submenu("Appearance", vec![bar, shadows, submenu("Text Size", text)])
+    }
+
+    fn keyboard_menu(&self) -> MenuItem {
+        let key = self.cfg.command_key;
+        let keys = [("Super (Windows Key)", CommandKey::Super, "super"), ("Alt", CommandKey::Alt, "alt"), ("None", CommandKey::None, "none")]
+            .into_iter()
+            .map(|(name, k, v)| choice(name, key == k, Action::Set("command_key", v.into())))
+            .collect();
+        let mac = self.cfg.mac_keys;
+        let shortcuts = MenuItem { enabled: key != CommandKey::None, ..choice("Mac Shortcuts (\u{2318}Q, \u{2318}W, \u{2318}Tab\u{2026})", mac, Action::Set("mac_keys", (!mac).to_string())) };
+        submenu("Keyboard", vec![submenu("Command Key", keys), shortcuts])
+    }
+
+    /// A setting from a menu: write it down, and show it, by starting the
+    /// desktop again in place when it cannot be changed while running.
+    fn change_setting(&mut self, key: &'static str, value: &str) -> Res<()> {
+        config::save_setting(key, value);
+        let on = value == "true";
+        match key {
+            "dock_size" | "magnified_size" => {
+                let px = value.parse::<i32>().unwrap_or(48).clamp(16, 256);
+                if key == "dock_size" {
+                    self.cfg.dock_size = px;
+                } else {
+                    self.cfg.magnified_size = px;
+                    if !self.cfg.magnification {
+                        self.cfg.magnification = true;
+                        config::save_setting("magnification", "true");
+                    }
+                }
+                self.cfg.magnified_size = self.cfg.magnified_size.max(self.cfg.dock_size);
+                self.resize_dock()?;
+                self.refit_maximized()?;
+            }
+            "magnification" => {
+                self.cfg.magnification = on;
+                self.resize_dock()?;
+            }
+            "wallpaper" => {
+                self.cfg.wallpaper = (value != "none").then(|| value.to_string());
+                self.set_wallpaper()?;
+            }
+            "translucent_menu_bar" => {
+                self.cfg.translucent_menu_bar = on;
+                self.draw_bar()?;
+            }
+            _ => {
+                self.restart = true;
+                self.running = false;
+            }
+        }
+        Ok(())
     }
 
     fn grab_menu(&self, win: Window, time: u32) -> Res<()> {
@@ -4174,6 +4331,7 @@ impl Wm {
             Action::Open(r) => self.open_object(r)?,
             Action::OpenPath(p) | Action::OpenFile(p) => open_path(&p),
             Action::Launch(k) => self.launch_app(k)?,
+            Action::Set(key, value) => self.change_setting(key, &value)?,
             Action::Scheme(id) => {
                 if crate::scheme::switch(id) {
                     self.restart = true;
