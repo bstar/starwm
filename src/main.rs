@@ -41,7 +41,7 @@ usage:
                               place (new build or config); windows stay open
   starwm help
 
-schemes: nextstep, warp
+schemes: nextstep, warp, win7
 
 files:
   config   $XDG_CONFIG_HOME/starwm/SCHEME/config

@@ -2,8 +2,10 @@
 //! Start menu.
 
 pub mod comp;
+pub mod config;
 pub mod import;
 pub mod paint;
+pub mod wm;
 
 use super::{Look, Scheme};
 use std::path::PathBuf;
@@ -16,7 +18,12 @@ pub const SCHEME: Scheme = Scheme {
     id: "win7",
     name: "Windows 7",
     nested_size: "1366x768",
-    run: || Err("the Windows 7 desktop is not ready yet; `starwm import win7` is".into()),
+    run: || {
+        let mut w = wm::Wm::new()?;
+        crate::desktop::publish(&SCHEME);
+        w.run()?;
+        Ok(w.restart)
+    },
     import: |source| {
         let dest = data_dir();
         let s = import::run(source, &dest).map_err(|e| e.to_string())?;

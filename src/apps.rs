@@ -5,6 +5,7 @@ use crate::canvas::Image;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct App {
     /// Name of its desktop entry, lower case: what Wayland calls the app id.
     pub id: String,
