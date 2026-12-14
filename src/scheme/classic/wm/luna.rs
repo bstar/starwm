@@ -36,10 +36,14 @@ pub(super) struct Luna {
     caption: Font,
     /// Start::Button: Franklin Gothic Medium 14 italic.
     start: Font,
+    /// StartPanel.UserPane: Franklin Gothic Medium 14.
+    user: Font,
+    /// The account's picture.
+    tile: Option<Image>,
 }
 
 /// The parts drawn, by the base name the importer gave each bitmap.
-const PARTS: [&str; 15] = [
+const PARTS: &[&str] = &[
     "framecaption",
     "framemaximized",
     "frameleft",
@@ -55,6 +59,17 @@ const PARTS: [&str; 15] = [
     "taskbarbackground",
     "taskbandbutton",
     "taskbartray",
+    "startuserpanel",
+    "usertilebackground",
+    "startpanelmfubackground",
+    "startpanelplacesbackground",
+    "startprogramsseparator",
+    "startplacesseparator",
+    "startpanelmoreprogarrow",
+    "startpanelmoreprogarrowhot",
+    "startpanellogoffbackground",
+    "startpanellogoffbuttons",
+    "startpanellogoffbuttonshot",
 ];
 
 /// State `k` of an image of `n` stacked top to bottom.
@@ -67,7 +82,7 @@ impl Luna {
     pub(super) fn load(dir: &Path, color: &str) -> Option<Luna> {
         let theme = dir.join("theme").join(color);
         let mut img = HashMap::new();
-        for name in PARTS {
+        for &name in PARTS {
             let Some(mut i) = apps::load_png(&theme.join(format!("{name}.png"))) else {
                 eprintln!("starwm: no {name} in {} -- run `starwm import winxp <install CD>`", theme.display());
                 return None;
@@ -89,7 +104,9 @@ impl Luna {
                 None
             })
         };
-        Some(Luna { img, caption: face("trebucbd.ttf", 10.0)?, start: face("framdit.ttf", 14.0)? })
+        let tiles = dir.join("usertiles");
+        let tile = ["chess", "duck", "airplane"].iter().find_map(|n| apps::load_png(&tiles.join(format!("{n}.png"))));
+        Some(Luna { img, caption: face("trebucbd.ttf", 10.0)?, start: face("framdit.ttf", 14.0)?, user: face("framd.ttf", 14.0)?, tile })
     }
 }
 
@@ -279,5 +296,229 @@ impl Wm {
         }
         img.text(&l.start, x, y, "start", 0xFFFF_FFFF);
         self.put(win, &img, 0, 0)
+    }
+}
+
+// ---- the Start panel ------------------------------------------------------
+
+/// What part of the Start panel an item is in, carried in its `key`: the
+/// pinned programs and those used most, All Programs, the places, and the
+/// buttons along the bottom.
+pub(super) const PIN: &str = "xp-pin";
+pub(super) const MFU: &str = "xp-mfu";
+pub(super) const MORE: &str = "xp-more";
+pub(super) const PLACE: &str = "xp-place";
+pub(super) const PLACE_B: &str = "xp-place-b";
+pub(super) const OFF: &str = "xp-off";
+
+/// StartPanel's panes: DefaultPaneSize of each.
+pub(super) const PANEL_W: i32 = 380;
+const USER_H: i32 = 64;
+const COL_W: i32 = 190;
+const PROG_H: i32 = 306;
+const MORE_H: i32 = 30;
+const LOGOFF_H: i32 = 40;
+/// A program's row, with its large icon; a place's, bold and not; a
+/// separator's.
+const ROW_PROG: i32 = 36;
+const ROW_PLACE_B: i32 = 30;
+const ROW_PLACE: i32 = 26;
+const ROW_SEP: i32 = 9;
+/// ProgList's text, and PlacesList's.
+const PROG_TEXT: u32 = 0xFF37_3738;
+const PLACE_TEXT: u32 = 0xFF0A_246A;
+const HOT: u32 = 0xFF31_6AC5;
+
+/// Whether a menu's items are the Start panel's.
+pub(super) fn is_panel(items: &[MenuItem]) -> bool {
+    items.first().is_some_and(|it| it.key.starts_with("xp-"))
+}
+
+impl Wm {
+    /// Where each item of the Start panel is, and the panel's height.
+    pub(super) fn panel_layout(&self, items: &[MenuItem]) -> (Vec<(i32, i32, i32, i32)>, i32) {
+        let (mut ly, mut ry) = (USER_H + 9, USER_H + 9);
+        let mut rects = Vec::new();
+        for it in items {
+            let sep = it.label.is_empty();
+            rects.push(match it.key {
+                PIN | MFU => {
+                    let h = if sep { ROW_SEP } else { ROW_PROG };
+                    ly += h;
+                    (6, ly - h, COL_W - 10, h)
+                }
+                PLACE | PLACE_B => {
+                    let h = if sep { ROW_SEP } else if it.key == PLACE_B { ROW_PLACE_B } else { ROW_PLACE };
+                    ry += h;
+                    (COL_W + 4, ry - h, COL_W - 10, h)
+                }
+                _ => (0, 0, 0, 0),
+            });
+        }
+        let mid = (PROG_H + MORE_H).max(ly - USER_H + 5 + MORE_H).max(ry - USER_H + 5);
+        let mut right = PANEL_W - 8;
+        for (k, it) in items.iter().enumerate().rev() {
+            if it.key == OFF {
+                let w = 24 + 5 + self.font.width(&paint::plain(&it.label)) + 6;
+                rects[k] = (right - w, USER_H + mid + (LOGOFF_H - 26) / 2, w, 26);
+                right -= w + 10;
+            }
+        }
+        for (k, it) in items.iter().enumerate() {
+            if it.key == MORE {
+                let w = 8 + self.bold.width(&paint::plain(&it.label)) + 8 + 16 + 6;
+                rects[k] = ((COL_W - w) / 2 + 20, USER_H + mid - MORE_H + 4, w, MORE_H - 7);
+            }
+        }
+        (rects, USER_H + mid + LOGOFF_H)
+    }
+
+    pub(super) fn render_panel(&mut self, items: &[MenuItem], w: i32, h: i32, hl: Option<usize>) -> Image {
+        let (rects, _) = self.panel_layout(items);
+        let mut img = Image::new(w, h, 0);
+        let mid = h - USER_H - LOGOFF_H;
+        let user = std::env::var("USER").unwrap_or_default();
+        let Some(l) = &self.luna else { return img };
+        let part = |n: &str| &l.img[n];
+        let whole = |i: &Image| (0, 0, i.w, i.h);
+
+        // The user's pane: the picture in its frame, and the name.
+        let up = part("startuserpanel");
+        nine(&mut img, up, whole(up), (59, 60, 62, 0), (0, 0, w, USER_H), 255);
+        let frame = part("usertilebackground");
+        nine(&mut img, frame, whole(frame), (6, 10, 6, 10), (5, 5, 54, 54), 255);
+        if let Some(t) = &l.tile {
+            img.blit(&fit(t, 48), 8, 8);
+        }
+        let y = paint::baseline(&l.user, 0, USER_H);
+        for d in 1..=2 {
+            img.text(&l.user, 68 + d, y + d, &user, 0xFF09_428B);
+        }
+        img.text(&l.user, 68, y, &user, 0xFFFF_FFFF);
+
+        // The two lists, and the bar along the bottom.
+        let mfu = part("startpanelmfubackground");
+        nine(&mut img, mfu, whole(mfu), (2, 153, 3, 0), (0, USER_H, COL_W, mid), 255);
+        let places = part("startpanelplacesbackground");
+        nine(&mut img, places, whole(places), (172, 7, 3, 1), (COL_W, USER_H, w - COL_W, mid), 255);
+        let sep = part("startprogramsseparator");
+        img.blit(sep, (COL_W - sep.w) / 2, USER_H + mid - MORE_H);
+        let off = part("startpanellogoffbackground");
+        nine(&mut img, off, whole(off), (49, 47, 0, 38), (0, USER_H + mid, w, LOGOFF_H), 255);
+
+        for (k, it) in items.iter().enumerate() {
+            let (x, y, rw, rh) = rects[k];
+            let Some(l) = &self.luna else { break };
+            let on = hl == Some(k) && it.enabled;
+            if it.label.is_empty() {
+                let s = if it.key == PLACE || it.key == PLACE_B { &l.img["startplacesseparator"] } else { &l.img["startprogramsseparator"] };
+                img.blit(s, x + (rw - s.w) / 2, y + (rh - s.h) / 2);
+                continue;
+            }
+            let label = paint::plain(&it.label);
+            match it.key {
+                OFF => {
+                    let b = &l.img[if on { "startpanellogoffbuttonshot" } else { "startpanellogoffbuttons" }];
+                    let n = if it.action == Some(Action::LogOff) { 1 } else { 2 };
+                    crate::scheme::win7::paint::draw(&mut img, b, (24 * n, 0, 24, 24), (x, y + 1, 24, 24), 255);
+                    img.text(&self.font, x + 29, paint::baseline(&self.font, y, rh), &label, 0xFFFF_FFFF);
+                }
+                MORE => {
+                    if on {
+                        img.fill(x, y, rw, rh, HOT);
+                    }
+                    let a = &l.img[if on { "startpanelmoreprogarrowhot" } else { "startpanelmoreprogarrow" }];
+                    let fg = if on { 0xFFFF_FFFF } else { PROG_TEXT };
+                    let tx = x + 8;
+                    let tw = img.text(&self.bold, tx, paint::baseline(&self.bold, y, rh), &label, fg);
+                    img.blit(a, tx + tw + 8, y + (rh - a.h) / 2);
+                }
+                _ => {
+                    let left = it.key == PIN || it.key == MFU;
+                    if on {
+                        img.fill(x, y, rw, rh, HOT);
+                    }
+                    let size = if left { 32 } else { 24 };
+                    let icon = self.item_icon(&it.icon, size);
+                    img.blit(&icon, x + 3 + (size - icon.w) / 2, y + (rh - icon.h) / 2);
+                    let fg = match (on, left) {
+                        (true, _) => 0xFFFF_FFFF,
+                        (false, true) => PROG_TEXT,
+                        (false, false) => PLACE_TEXT,
+                    };
+                    let font = if it.bold { &self.bold } else { &self.font };
+                    let tx = x + 3 + size + 6;
+                    let t = paint::ellipsis(font, &label, x + rw - tx - 12);
+                    img.text(font, tx, paint::baseline(font, y, rh), &t, fg);
+                    if !it.sub.is_empty() {
+                        paint::glyph(&mut img, x + rw - 9, y + (rh - 7) / 2, paint::ARROW, fg);
+                    }
+                }
+            }
+        }
+        img
+    }
+
+    /// The Start panel's items: the pinned programs and some used often,
+    /// All Programs, the places and settings, Log Off and Turn Off.
+    pub(super) fn panel_items(&mut self) -> Vec<MenuItem> {
+        let tag = |key: &'static str, it: MenuItem| MenuItem { key, ..it };
+        let mut items = Vec::new();
+        for (i, o) in self.cfg.quick.iter().enumerate() {
+            items.push(MenuItem { bold: true, ..tag(PIN, entry(&o.icon, &o.title, Some(Action::Open(ObjRef::Quick(i))), Vec::new())) });
+        }
+        let programs = self.programs_menu();
+        items.push(tag(MFU, separator()));
+        // The programs a new account has used most: a few of the kinds
+        // XP put there.
+        let kinds: [&[&str]; 6] = [&["terminalemulator"], &["filemanager"], &["texteditor"], &["calculator"], &["viewer", "graphics"], &["player", "audiovideo"]];
+        let mut used = Vec::new();
+        for want in kinds {
+            if let Some(k) = self.apps.iter().position(|a| a.extra.split_whitespace().any(|w| want.contains(&w)) && !used.contains(&a.name)) {
+                used.push(self.apps[k].name.clone());
+                items.push(tag(MFU, entry(&format!("app:{k}"), &self.apps[k].name, Some(Action::App(k)), Vec::new())));
+            }
+        }
+        items.push(MenuItem { bold: true, ..tag(MORE, entry("", "All &Programs", None, programs)) });
+
+        let home = crate::config::home();
+        let dir = |names: &[&str]| names.iter().map(|d| home.join(d)).find(|p| p.is_dir()).unwrap_or(home.clone()).display().to_string();
+        let place = |key, icon: &str, label: &str, a: Action| tag(key, entry(icon, label, Some(a), Vec::new()));
+        items.push(MenuItem { bold: true, ..place(PLACE_B, "shell32-235", "My &Documents", Action::Folder(dir(&["Documents", "documents"]))) });
+        items.push(MenuItem { bold: true, ..tag(PLACE_B, entry("shell32-21", "My &Recent Documents", None, self.documents_menu())) });
+        items.push(MenuItem { bold: true, ..place(PLACE_B, "shell32-236", "My &Pictures", Action::Folder(dir(&["Pictures", "pictures"]))) });
+        items.push(MenuItem { bold: true, ..place(PLACE_B, "shell32-237", "My &Music", Action::Folder(dir(&["Music", "music"]))) });
+        items.push(MenuItem { bold: true, ..place(PLACE_B, "explorer-100", "My &Computer", Action::Computer) });
+        items.push(tag(PLACE, separator()));
+        items.push(tag(PLACE, entry("shell32-137", "&Control Panel", None, self.settings_menu())));
+        items.push(tag(PLACE, separator()));
+        items.push(place(PLACE, "shell32-24", "&Help and Support", Action::Help));
+        items.push(place(PLACE, "shell32-23", "&Search", Action::Folder(home.display().to_string())));
+        items.push(place(PLACE, "shell32-25", "&Run...", Action::Run));
+        items.push(tag(OFF, entry("", "&Log Off", Some(Action::LogOff), Vec::new())));
+        items.push(tag(OFF, entry("", "T&urn Off Computer", Some(Action::ShutDown), Vec::new())));
+        items
+    }
+
+    /// Shape a window to the opaque pixels of the top `rows` of its image:
+    /// Luna's rounded corners.
+    pub(super) fn round_top(&self, win: Window, img: &Image, rows: i32) -> Res<()> {
+        use x11rb::protocol::shape::{self, ConnectionExt as _};
+        let mut rects = Vec::new();
+        for y in 0..rows.min(img.h) {
+            let row = &img.px[(y * img.w) as usize..((y + 1) * img.w) as usize];
+            let (Some(a), Some(b)) = (row.iter().position(|p| p >> 24 != 0), row.iter().rposition(|p| p >> 24 != 0)) else { continue };
+            rects.push(Rectangle { x: a as i16, y: y as i16, width: (b - a + 1) as u16, height: 1 });
+        }
+        rects.push(Rectangle { x: 0, y: rows as i16, width: img.w as u16, height: 30000 });
+        self.conn.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, win, 0, 0, &rects)?;
+        Ok(())
+    }
+
+    /// Take a window's shape away: its whole rectangle again.
+    pub(super) fn unround(&self, win: Window) -> Res<()> {
+        use x11rb::protocol::shape::{self, ConnectionExt as _};
+        self.conn.shape_mask(shape::SO::SET, shape::SK::BOUNDING, win, 0, 0, NONE)?;
+        Ok(())
     }
 }

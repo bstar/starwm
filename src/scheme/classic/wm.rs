@@ -2209,6 +2209,9 @@ impl Wm {
     fn draw_frame(&mut self, i: usize) -> Res<()> {
         let c = &self.clients[i];
         if !c.deco() || !c.visible() {
+            if self.era == Era::Xp && c.visible() {
+                self.unround(c.frame)?;
+            }
             return Ok(());
         }
         let active = self.is_active(c);
@@ -2219,6 +2222,13 @@ impl Wm {
         let mut strips = Vec::new();
         let mut img = Image::new(fw, top, 0);
         self.paint_frame(&mut img, 0, 0, &c, active);
+        if self.era == Era::Xp {
+            if c.maximized {
+                self.unround(frame)?;
+            } else {
+                self.round_top(frame, &img, 8)?;
+            }
+        }
         strips.push((img, 0, 0));
         let (left, right, _, bottom) = c.edges();
         if bottom > 0 {
@@ -2780,6 +2790,11 @@ impl Wm {
         }
         if self.taskbar.is_none() {
             return Ok(());
+        }
+        if self.era == Era::Xp && self.luna.is_some() {
+            let items = self.panel_items();
+            self.open_menu_kind(items, 0, self.sh - task_h(), None, CURRENT_TIME, MenuKind::Start)?;
+            return self.draw_taskbar();
         }
         let items = self.start_items();
         self.open_menu_kind(items, 2, self.sh - task_h() + 2, None, CURRENT_TIME, MenuKind::Start)?;
@@ -3691,6 +3706,9 @@ impl Wm {
         if self.era == Era::Hoary {
             return (self.gnome_menu_width(items).max(100), Self::items_h(kind, top, items) + 2 * gnome::MENU_Y);
         }
+        if self.era == Era::Xp && kind == MenuKind::Start && top && luna::is_panel(items) {
+            return (luna::PANEL_W, self.panel_layout(items).1);
+        }
         if self.era == Era::Win31 {
             let (label, key) = self.columns31(items);
             return (label + key + 16, Self::items_h(kind, top, items) + 2 * self.menu_pad());
@@ -3889,8 +3907,16 @@ impl Wm {
                 let (w, h) = self.menu_size(m.kind, false, sub);
                 let p = &m.levels[l];
                 let above = Self::items_h(m.kind, l == 0, &items_at(&m.items, &p.path)[..k]);
-                let x = if p.x + p.w - 3 + w <= self.sw { p.x + p.w - 3 } else { (p.x - w + 3).max(0) };
-                let y = (p.y + above).min(self.sh - h).max(0);
+                let mut x = if p.x + p.w - 3 + w <= self.sw { p.x + p.w - 3 } else { (p.x - w + 3).max(0) };
+                let mut y = (p.y + above).min(self.sh - h).max(0);
+                let parent = items_at(&m.items, &p.path);
+                if self.era == Era::Xp && m.kind == MenuKind::Start && l == 0 && luna::is_panel(parent) {
+                    // Beside the item: All Programs stands on the taskbar.
+                    let (rx, ry, rw, rh) = self.panel_layout(parent).0[k];
+                    x = (p.x + rx + rw).min(self.sw - w);
+                    y = if parent[k].key == luna::MORE { p.y + ry + rh - h } else { p.y + ry };
+                    y = y.min(self.work_bottom() - h).max(0);
+                }
                 let win = self.make_window(x, y, w, h, EventMask::NO_EVENT)?;
                 self.conn.map_window(win)?;
                 m.levels.push(Level { win, x, y, w, h, path, hl: None });
@@ -3963,9 +3989,18 @@ impl Wm {
         if self.era == Era::Win31 {
             return self.render_menu31(items, w, h, hl);
         }
+        let xp = self.era == Era::Xp;
+        if xp && kind == MenuKind::Start && top && luna::is_panel(items) {
+            return self.render_panel(items, w, h, hl);
+        }
         let p = self.pal;
         let mut img = Image::new(w, h, p.menu);
-        paint::raised(&mut img, &p, 0, 0, w, h);
+        if xp {
+            // Flat menus: a line of the shadow colour round them.
+            img.bevel(0, 0, w, h, p.shadow, p.shadow);
+        } else {
+            paint::raised(&mut img, &p, 0, 0, w, h);
+        }
         let banner = kind == MenuKind::Start && top;
         if banner {
             // The banner up the side: the picture at the bottom, its top
@@ -3985,7 +4020,11 @@ impl Wm {
         for (i, it) in items.iter().enumerate() {
             let rh = Self::row_h(kind, top, it);
             if it.label.is_empty() {
-                paint::etched_h(&mut img, &p, left + 1, y + rh / 2 - 1, w - 3 - left - 2);
+                if xp {
+                    img.hline(left + 1, y + rh / 2, w - 3 - left - 2, p.shadow);
+                } else {
+                    paint::etched_h(&mut img, &p, left + 1, y + rh / 2 - 1, w - 3 - left - 2);
+                }
                 y += rh;
                 continue;
             }
@@ -4018,7 +4057,7 @@ impl Wm {
             let base = paint::baseline(font, y, rh);
             if it.enabled {
                 paint::text_mnemonic(&mut img, font, text_x, base, &it.label, ink);
-            } else if on {
+            } else if on || xp {
                 paint::text_mnemonic(&mut img, font, text_x, base, &it.label, p.gray_text);
             } else {
                 paint::text_mnemonic(&mut img, font, text_x + 1, base + 1, &it.label, p.hilight);
@@ -4047,6 +4086,9 @@ impl Wm {
             .collect();
         for (l, (win, w, h, items, hl)) in levels.into_iter().enumerate() {
             let img = self.render_menu(kind, l == 0, &items, w, h, hl);
+            if self.era == Era::Xp && kind == MenuKind::Start && l == 0 && luna::is_panel(&items) {
+                self.round_top(win, &img, 8)?;
+            }
             self.put(win, &img, 0, 0)?;
         }
         Ok(())
@@ -4059,8 +4101,15 @@ impl Wm {
             if rx < lv.x || rx >= lv.x + lv.w || ry < lv.y || ry >= lv.y + lv.h {
                 return None;
             }
+            let items = items_at(&m.items, &lv.path);
+            if self.era == Era::Xp && m.kind == MenuKind::Start && l == 0 && luna::is_panel(items) {
+                let (rects, _) = self.panel_layout(items);
+                return rects.iter().position(|&(x, y, w, h)| {
+                    (lv.x + x..lv.x + x + w).contains(&rx) && (lv.y + y..lv.y + y + h).contains(&ry)
+                }).filter(|&k| !items[k].label.is_empty()).map(|k| (l, k));
+            }
             let mut y = lv.y + self.menu_pad();
-            for (k, it) in items_at(&m.items, &lv.path).iter().enumerate() {
+            for (k, it) in items.iter().enumerate() {
                 let ih = Self::row_h(m.kind, l == 0, it);
                 if ry >= y && ry < y + ih {
                     return (!it.label.is_empty()).then_some((l, k));
