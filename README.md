@@ -2,13 +2,12 @@
 
 An X11 window manager that can be any of several period desktops, written
 in Rust. It is meant to run nested: one window (or one workspace) of your
-normal Wayland compositor holds a complete NeXTSTEP, OS/2 Warp or Windows 7
-desktop,
-with ordinary Linux programs running inside it.
+normal Wayland compositor holds a complete NeXTSTEP, OS/2 Warp, Windows 7
+or Mac OS X Leopard desktop, with ordinary Linux programs running inside it.
 
 ## Schemes
 
-Each desktop is a *scheme*. Three exist:
+Each desktop is a *scheme*. Four exist:
 
 * `nextstep`: NeXTSTEP 3.3: title and resize bars, the dock, miniwindows,
   the floating main menu. Its config is
@@ -23,6 +22,13 @@ Each desktop is a *scheme*. Three exist:
   menu with search, All Programs and places, Aero snap. Its config is
   `$XDG_CONFIG_HOME/starwm/win7/config` and its data
   `$XDG_DATA_HOME/starwm/win7`.
+* `leopard`: Mac OS X 10.5 Leopard: the translucent menu bar with the
+  Apple menu, the front program's menus, Spotlight and the clock; Aqua
+  windows with traffic lights and a deep shadow under the one in front;
+  desktop icons; and the Dock, with its glass shelf, reflections, running
+  indicators, magnification and stacks. Its config is
+  `$XDG_CONFIG_HOME/starwm/leopard/config` and its data
+  `$XDG_DATA_HOME/starwm/leopard`.
 
 STAR/WM was called nextwm. On its first run it moves the old `nextwm` and
 `warpwm` config, data and state directories to the places above, and leaves
@@ -36,7 +42,7 @@ Switch the running desktop at any time; windows stay open:
 
 Or from the desktop itself: **Appearance** in NeXTSTEP's main menu, which a
 right press on the desktop brings up under the pointer, or **Desktop scheme**
-in Warp's and Windows 7's desktop menus.
+in Warp's and Windows 7's desktop menus and Leopard's Apple menu.
 
 The choice is kept in `$XDG_STATE_HOME/starwm/scheme`. A switch hands the
 windows back to the X server and starts the other scheme in place, as
@@ -159,6 +165,39 @@ draws opaque frames, as Windows 7 Basic does. The Windows key opens the
 Start menu, except under Wayland, where the outer desktop has that key
 (`super_opens_start` changes it); the default config pins the browser,
 file manager and terminal found on this system.
+
+### Mac OS X Leopard
+
+    starwm import leopard /path/to/leopard-install.iso
+    starwm icons leopard
+
+`SOURCE` is the Mac OS X 10.5 install DVD image. The importer reads its
+Apple Partition Map and HFS+ volume, and the `xar` installer packages
+inside (their gzip'd cpio payloads), and writes to
+`$XDG_DATA_HOME/starwm/leopard`:
+
+* `art/`: CoreUI's control bitmaps from `ArtFile.bin`, by their tags
+  (traffic lights, menu selection, menu bar);
+* `sart/`: the PNG images of `SArtFile.bin`;
+* `hitoolbox/`: the Apple menu's logo and other HIToolbox images;
+* `dock/`: the Dock's shelf, indicators, separator and Trash;
+* `icons/`: every application's icon and the system's (CoreTypes), at 128,
+  32 and 16 pixels, by name in lower case (`finder`, `trashicon`);
+* `fonts/` (Lucida Grande, Monaco) and `backgrounds/` (the desktop
+  pictures; `aurora` is the default).
+
+Nothing of Mac OS X is in this repository. Without an import the desktop
+still runs, with drawn stand-ins.
+
+Shadows and the see-through menu bar come from the Windows 7 scheme's
+compositor (`compositing = false` turns it off). A click on a Dock icon
+opens the program or brings all its windows forward; a right press gives
+its windows, with Hide and Quit. Minimized windows go to the right end
+of the Dock as small pictures of themselves. The Applications, Downloads and
+Documents stacks open as menus of their newest items. The Command key is
+Super by default (`command_key`): Command+Q, W, M, H, Option+H, Tab and `
+do what they do on a Mac, Command+Space opens Spotlight, and with the left
+button Command drags a window from anywhere.
 
 ## Run
 
@@ -347,6 +386,11 @@ application with no mapping shows the icon it supplies itself
       config.rs     the scheme's config file
       import.rs     importer for a Windows 7 DVD image: UDF, WIM, LZX, PE
                     resources, DIBs
+    src/scheme/leopard/
+      wm.rs         window manager, menu bar, Aqua frames, Dock, desktop icons
+      config.rs     the scheme's config file
+      import.rs     importer for a Mac OS X 10.5 DVD image: Apple Partition
+                    Map, HFS+, xar, cpio, CoreUI art files, icns, dfont
 
 ## Not done yet
 
