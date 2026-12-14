@@ -77,6 +77,10 @@ pub fn run(source: &Path, dest: &Path) -> Res<Summary> {
         Ok(n) => s.icons += n,
         Err(e) => s.skipped.push(format!("System Resources: {e}")),
     }
+    match system_icons(&mut v, &dest.join("icons")) {
+        Ok(n) => s.icons += n,
+        Err(e) => s.skipped.push(format!("System: {e}")),
+    }
     match pictures(&mut v, dest) {
         Ok(n) => s.backgrounds += n,
         Err(e) => s.skipped.push(format!("desktop pictures: {e}")),
@@ -137,6 +141,24 @@ fn icons(v: &mut hfs::Volume, dir: &Path) -> Res<usize> {
             if let Some(name) = named {
                 save_png(&dir.join(format!("{name}-{side}.png")), &img)?;
             }
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// The System file's own small icons, by the names the window manager
+/// asks for: the coloured apple of the Apple menu.
+const SYSTEM_ICONS: [(i16, &str); 1] = [(-16386, "apple-menu")];
+
+fn system_icons(v: &mut hfs::Volume, dir: &Path) -> Res<usize> {
+    let fork = v.read_rsrc("System Folder/System", 32 << 20)?;
+    let all = rsrc::parse(&fork);
+    let mut n = 0;
+    for (id, name) in SYSTEM_ICONS {
+        let find = |t: &[u8; 4]| rsrc::find(&all, t, id).map(|r| &r.data[..]);
+        if let Some(img) = icon::decode(16, find) {
+            save_png(&dir.join(format!("{name}-16.png")), &img)?;
             n += 1;
         }
     }
