@@ -152,6 +152,41 @@ pub fn flag(v: &str, to: &mut bool) -> bool {
     v == "true" || v == "false"
 }
 
+/// The text with `key = value` set: the line that sets it changed in
+/// place, or a new line after the last setting.
+pub fn with_setting(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {value}");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let setting = |l: &str| {
+        let t = l.trim_start();
+        !t.starts_with('#') && t.split_once('=').is_some_and(|(k, _)| !k.trim().is_empty() && !k.trim().contains(' '))
+    };
+    let sets = |l: &str| setting(l) && l.split_once('=').is_some_and(|(k, _)| k.trim() == key);
+    match lines.iter().position(|l| sets(l)) {
+        Some(i) => lines[i] = line,
+        None => {
+            let at = lines.iter().rposition(|l| setting(l)).map_or(lines.len(), |i| i + 1);
+            lines.insert(at, line);
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Write one setting to a config file, keeping the rest; `default` is the
+/// file's text when there is none yet.
+pub fn save_setting(path: &std::path::Path, default: impl FnOnce() -> String, key: &str, value: &str) {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|_| default());
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, with_setting(&text, key, value)).and_then(|_| std::fs::rename(&tmp, path)).is_err() {
+        eprintln!("starwm: could not save {key} to {}", path.display());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +205,12 @@ mod tests {
         move_and_link(&old, &new);
         assert!(new.join("fonts").is_dir());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_setting_is_changed_or_added_after_the_others() {
+        let t = "# wallpaper = x\nwallpaper = a\nfont = 3\n\nobject a | b\n";
+        assert_eq!(with_setting(t, "wallpaper", "b"), "# wallpaper = x\nwallpaper = b\nfont = 3\n\nobject a | b\n");
+        assert_eq!(with_setting(t, "wallpaper_style", "tile"), "# wallpaper = x\nwallpaper = a\nfont = 3\nwallpaper_style = tile\n\nobject a | b\n");
     }
 }

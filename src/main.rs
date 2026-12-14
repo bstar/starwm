@@ -3,6 +3,7 @@ mod bdf;
 mod busproxy;
 mod canvas;
 mod quartz;
+mod wallpaper;
 mod clipboard;
 mod config;
 mod desktop;

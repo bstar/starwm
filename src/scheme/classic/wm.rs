@@ -387,6 +387,8 @@ enum Action {
     Folder(String),
     /// Become another scheme.
     Scheme(&'static str),
+    /// Change a setting and save it.
+    Set(&'static str, String),
 }
 
 #[derive(Clone, PartialEq)]
@@ -2129,23 +2131,8 @@ impl Wm {
                 }
             })
             .filter(|img| img.w > 0 && img.h > 0);
-        let fit = self.cfg.fit;
-        let desktop = self.pal.desktop;
-        self.wall = pic.map(|pic| {
-            let mut img = Image::new(sw, sh, desktop);
-            match fit {
-                Fit::Tile => {
-                    for y in (0..sh).step_by(pic.h as usize) {
-                        for x in (0..sw).step_by(pic.w as usize) {
-                            img.blit(&pic, x, y);
-                        }
-                    }
-                }
-                Fit::Center => img.blit(&pic, (sw - pic.w) / 2, (sh - pic.h) / 2),
-                Fit::Stretch => img.blit(&pic.scaled(sw, sh), 0, 0),
-            }
-            img
-        });
+        let (fit, desktop) = (self.cfg.fit, self.pal.desktop);
+        self.wall = pic.map(|pic| crate::wallpaper::compose(&pic, fit, sw, sh, desktop));
         if self.wall_pix != NONE {
             self.conn.free_pixmap(self.wall_pix)?;
             self.wall_pix = NONE;
@@ -3321,6 +3308,18 @@ impl Wm {
                 }
                 self.layout_desktop()?;
             }
+            Action::Set(key, value) => {
+                config::save_setting(self.era, key, &value);
+                match key {
+                    "wallpaper" => self.cfg.wallpaper = (value != "none").then_some(value),
+                    "wallpaper_style" => self.cfg.fit = Fit::parse(&value).unwrap_or(self.cfg.fit),
+                    _ => {}
+                }
+                self.set_wallpaper()?;
+                for i in 0..self.desk.len() {
+                    self.draw_desk_icon(i)?;
+                }
+            }
             Action::Refresh => {
                 self.set_wallpaper()?;
                 for i in 0..self.desk.len() {
@@ -3450,6 +3449,8 @@ impl Wm {
             separator(),
             item("R&efresh", "", Action::Refresh),
             separator(),
+            self.wallpaper_menu(),
+            separator(),
             none("&Paste"),
             none("Paste &Shortcut"),
             separator(),
@@ -3457,6 +3458,24 @@ impl Wm {
             separator(),
             item("P&roperties", "", Action::Properties),
         ]
+    }
+
+    /// The Background page of Display Properties, as a menu: the
+    /// wallpapers by the names Windows gave them, and how one is shown.
+    fn wallpaper_menu(&self) -> MenuItem {
+        let current = self.cfg.wallpaper.as_deref().map(|w| w.trim_end_matches(".png").to_lowercase());
+        let pick = |label: &str, key: &str, on: bool| MenuItem { checked: on, ..item(label, "", Action::Set("wallpaper", key.to_string())) };
+        let mut sub = vec![pick("(None)", "none", current.is_none())];
+        for p in crate::wallpaper::pictures(&self.assets.dir) {
+            let on = current.as_deref() == Some(p.key.as_str());
+            sub.push(pick(&p.label, &p.key, on));
+        }
+        sub.push(separator());
+        let fits = [("&Tile", Fit::Tile), ("&Center", Fit::Center), ("&Stretch", Fit::Stretch)];
+        for (label, f) in fits {
+            sub.push(MenuItem { checked: self.cfg.fit == f, ..item(label, "", Action::Set("wallpaper_style", f.key().to_string())) });
+        }
+        MenuItem { sub, ..item("&Wallpaper", "", Action::Refresh) }
     }
 
     fn desk_icon_menu(&self, obj: usize) -> Vec<MenuItem> {

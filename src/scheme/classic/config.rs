@@ -20,12 +20,7 @@ pub struct Object {
     pub command: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Fit {
-    Tile,
-    Center,
-    Stretch,
-}
+pub use crate::wallpaper::Fit;
 
 pub struct Config {
     pub background: u32,
@@ -268,15 +263,7 @@ pub fn parse(era: Era, text: &str) -> Config {
                     cfg.wallpaper = (!v.is_empty() && v != "none" && v != "(None)").then(|| v.to_string());
                     true
                 }
-                "wallpaper_style" => {
-                    let f = match v {
-                        "tile" => Some(Fit::Tile),
-                        "center" | "centre" => Some(Fit::Center),
-                        "stretch" => Some(Fit::Stretch),
-                        _ => None,
-                    };
-                    f.map(|f| cfg.fit = f).is_some()
-                }
+                "wallpaper_style" => Fit::parse(v).map(|f| cfg.fit = f).is_some(),
                 "hide_portal" => flag(v, &mut cfg.hide_portal),
                 "app_font" => {
                     cfg.app_font = (!v.is_empty()).then(|| v.to_string());
@@ -295,6 +282,11 @@ pub fn parse(era: Era, text: &str) -> Config {
 }
 
 /// Load the config, writing a commented default on first run.
+/// Write one setting to the era's config file, as the desktop's menus do.
+pub fn save_setting(era: Era, key: &str, value: &str) {
+    crate::config::save_setting(&config_path(era), || default_text(era), key, value);
+}
+
 pub fn load(era: Era) -> Config {
     let path = config_path(era);
     let text = match fs::read_to_string(&path) {
