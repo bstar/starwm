@@ -33,6 +33,9 @@ pub struct Config {
     pub dock_size: i32,
     pub magnification: bool,
     pub magnified_size: i32,
+    /// The Dock slips off the bottom of the screen until the pointer
+    /// comes to the edge.
+    pub dock_autohide: bool,
     /// The em of interface text, in pixels: 13 is Lucida Grande in windows'
     /// titles; menus are a pixel larger.
     pub font_size: f32,
@@ -116,9 +119,11 @@ fn default_text() -> String {
          #                          or a JPEG or PNG, filling the screen\n\
          # compositing  = true|false window shadows and the see-through menu bar\n\
          # translucent_menu_bar = true|false\n\
-         # dock_size    = PIXELS    the Dock's icons (32 to 96)\n\
+         # dock_size    = PIXELS    the Dock's icons (16 to 256; the artwork is 128, larger is scaled)\n\
+         #                          drag the Dock's dividing line up or down to set it\n\
          # magnification = true|false the Dock's icons grow under the pointer\n\
-         # magnified_size = PIXELS  how big they grow (up to 128)\n\
+         # magnified_size = PIXELS  how big they grow (16 to 256)\n\
+         # dock_autohide = true|false the Dock hides until the pointer reaches the bottom edge\n\
          # command_key  = alt|super|none   the Command key: with F (full screen), with the left\n\
          #                          button to move a window from anywhere, with the right to size it\n\
          # mac_keys     = true|false Command+Q quit, +W close, +M minimize, +H hide, +Tab next program\n\
@@ -142,6 +147,7 @@ fn default_text() -> String {
          dock_size = 48\n\
          magnification = true\n\
          magnified_size = 80\n\
+         dock_autohide = false\n\
          command_key = super\n\
          mac_keys = true\n\
          font_size = 13\n\n",
@@ -176,6 +182,7 @@ pub fn parse(text: &str) -> Config {
         dock_size: 48,
         magnification: true,
         magnified_size: 80,
+        dock_autohide: false,
         font_size: 13.0,
         app_font: None,
         hide_portal: true,
@@ -214,9 +221,10 @@ pub fn parse(text: &str) -> Config {
                 "mac_keys" => flag(v, &mut cfg.mac_keys),
                 "compositing" => flag(v, &mut cfg.compositing),
                 "translucent_menu_bar" => flag(v, &mut cfg.translucent_menu_bar),
-                "dock_size" => px(v, 32, 96).map(|s| cfg.dock_size = s).is_some(),
+                "dock_size" => px(v, 16, 256).map(|s| cfg.dock_size = s).is_some(),
                 "magnification" => flag(v, &mut cfg.magnification),
-                "magnified_size" => px(v, 32, 128).map(|s| cfg.magnified_size = s).is_some(),
+                "magnified_size" => px(v, 16, 256).map(|s| cfg.magnified_size = s).is_some(),
+                "dock_autohide" => flag(v, &mut cfg.dock_autohide),
                 "font_size" => v.parse::<f32>().ok().filter(|s| (8.0..=40.0).contains(s)).map(|s| cfg.font_size = s).is_some(),
                 "wallpaper" => {
                     cfg.wallpaper = (!v.is_empty() && v != "none").then(|| v.to_string());
@@ -265,6 +273,40 @@ pub fn load() -> Config {
     parse(&text)
 }
 
+/// The text with `key = value` set: the line that sets it now changed in
+/// place, or a new line put before the first object, dock or icon line.
+pub fn set_setting(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {value}");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let sets = |l: &str| l.trim().split_once('=').is_some_and(|(k, _)| k.trim() == key) && !l.trim_start().starts_with('#');
+    match lines.iter().position(|l| sets(l)) {
+        Some(i) => lines[i] = line,
+        None => {
+            let listed = |l: &str| ["object ", "dock ", "icon "].iter().any(|p| l.trim_start().starts_with(p));
+            let at = lines.iter().position(|l| listed(l)).unwrap_or(lines.len());
+            // Keep it with the settings, above the blank line before the list.
+            let at = if at > 0 && at < lines.len() && lines[at - 1].trim().is_empty() { at - 1 } else { at };
+            lines.insert(at, line);
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Write one setting to the config file, as the Dock's own controls do.
+pub fn save_setting(key: &str, value: &str) {
+    let path = config_path();
+    let text = fs::read_to_string(&path).unwrap_or_else(|_| default_text());
+    let tmp = path.with_extension("tmp");
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if fs::write(&tmp, set_setting(&text, key, value)).and_then(|_| fs::rename(&tmp, &path)).is_err() {
+        eprintln!("starwm: could not save {key} to {}", path.display());
+    }
+}
+
 /// An imported icon, at `size` pixels if the original has that size.
 pub fn icon_path(data: &Path, name: &str, size: i32) -> Option<PathBuf> {
     if name.contains('/') {
@@ -305,6 +347,17 @@ mod tests {
         assert_eq!(c.objects[0].command, "@computer");
         assert_eq!((c.dock[0].title.as_str(), c.dock[0].classes[0].as_str()), ("Safari", "navigator"));
         assert_eq!(c.icons, vec![("gimp".to_string(), "preview".to_string())]);
+    }
+
+    #[test]
+    fn settings_are_written_in_place_or_with_the_others() {
+        let text = "# dock_size = 48\nwallpaper = aurora\ndock_size = 48\n\ndock finder | Finder | | @finder\n";
+        let t = set_setting(text, "dock_size", "64");
+        assert_eq!(t, "# dock_size = 48\nwallpaper = aurora\ndock_size = 64\n\ndock finder | Finder | | @finder\n");
+        let t = set_setting(&t, "dock_autohide", "true");
+        assert_eq!(t, "# dock_size = 48\nwallpaper = aurora\ndock_size = 64\ndock_autohide = true\n\ndock finder | Finder | | @finder\n");
+        assert!(parse(&t).dock_autohide);
+        assert_eq!(set_setting("", "magnification", "false"), "magnification = false\n");
     }
 
     #[test]

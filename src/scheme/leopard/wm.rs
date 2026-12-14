@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 use x11rb::connection::Connection;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
+use x11rb::protocol::render::{ConnectionExt as _, CreatePictureAux, PictType};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -55,6 +56,8 @@ const FRAME: Duration = Duration::from_millis(16);
 /// How long the Dock takes to magnify fully, and one bounce.
 const MAG_TIME: f32 = 0.12;
 const BOUNCE_TIME: f32 = 0.6;
+/// How long the Dock takes to slip away or come back when it hides.
+const HIDE_TIME: f32 = 0.25;
 /// The most menu items a list of programs or files shows at once.
 const MENU_LIST: usize = 25;
 
@@ -295,6 +298,10 @@ struct Dock {
     last_frame: Instant,
     /// The trash had something in it, when last looked.
     trash_full: bool,
+    /// How far up it is when it hides, 0 (away) to 1, as it slides.
+    shown: f32,
+    /// The pointer is on the dividing line, and the cursor says so.
+    on_line: bool,
 }
 
 /// What a title of the menu bar opens.
@@ -342,6 +349,7 @@ enum Action {
     Spotlight,
     CleanUp,
     ToggleMagnification,
+    ToggleDockHiding,
     Preferences,
     NewFinderWindow,
     LogOff,
@@ -416,6 +424,8 @@ enum Drag {
     Button { win: Window, btn: Btn },
     Icon { i: usize, dx: i32, dy: i32, sx: i32, sy: i32, moved: bool },
     Dock,
+    /// The dividing line of the Dock, dragged to size its icons.
+    DockSize { sy: i32, orig: i32 },
 }
 
 /// Imported pictures and icons by name and size, else the icon theme's.
@@ -562,6 +572,8 @@ pub struct Wm {
     menu_font: Font,
     bold: Font,
     arrow: Cursor,
+    /// Leopard's cursor for sizing the Dock.
+    dock_sizer: Cursor,
     sizers: HashMap<(i32, i32), Cursor>,
     clients: Vec<Client>,
     order: Vec<Window>,
@@ -700,6 +712,7 @@ impl Wm {
             menu_font,
             bold,
             arrow: NONE,
+            dock_sizer: NONE,
             sizers: HashMap::new(),
             clients: Vec::new(),
             order: Vec::new(),
@@ -881,7 +894,7 @@ impl Wm {
     }
     /// The bottom of it: above the Dock's icons.
     fn work_bottom(&self) -> i32 {
-        if self.dock.is_some() { self.sh - self.dock_reserved() } else { self.sh }
+        if self.dock.is_some() && !self.cfg.dock_autohide { self.sh - self.dock_reserved() } else { self.sh }
     }
 
     fn baseline(font: &Font, y: i32, h: i32) -> i32 {
@@ -911,7 +924,31 @@ impl Wm {
             self.sizers.insert(dir, c);
         }
         self.arrow = arrow;
+        self.dock_sizer = self.image_cursor("dock/resizecursorv", 11, 11)?.unwrap_or(ns);
         Ok(())
+    }
+
+    /// A cursor from imported art, where the server can show colour ones.
+    fn image_cursor(&mut self, art: &str, hx: u16, hy: u16) -> Res<Option<Cursor>> {
+        if !self.glass() {
+            return Ok(None);
+        }
+        let Some(img) = self.assets.art(art) else { return Ok(None) };
+        let formats = self.conn.render_query_pict_formats()?.reply()?.formats;
+        let Some(f) = formats.iter().find(|f| f.depth == 32 && f.type_ == PictType::DIRECT && f.direct.alpha_mask == 0xFF && f.direct.red_shift == 16)
+        else {
+            return Ok(None);
+        };
+        let pix = self.conn.generate_id()?;
+        self.conn.create_pixmap(32, pix, self.root, img.w as u16, img.h as u16)?;
+        self.put_at(pix, &img, 0, 0, 32, self.own_gc)?;
+        let pict = self.conn.generate_id()?;
+        self.conn.render_create_picture(pict, pix, f.id, &CreatePictureAux::new())?;
+        let c = self.conn.generate_id()?;
+        self.conn.render_create_cursor(c, pict, hx, hy)?;
+        self.conn.render_free_picture(pict)?;
+        self.conn.free_pixmap(pix)?;
+        Ok(Some(c))
     }
 
     fn setup_ewmh(&self) -> Res<()> {
@@ -2741,7 +2778,7 @@ impl Wm {
     /// they grow, the depth of the glass shelf and where it lies, where the
     /// icons stand, and the window's height.
     fn dock_metrics(&self) -> DockMetrics {
-        let t = self.cfg.dock_size.clamp(16, 128) as f32;
+        let t = self.cfg.dock_size.clamp(16, 256) as f32;
         let big = if self.cfg.magnification && self.glass() { (self.cfg.magnified_size as f32).max(t) } else { t };
         let fl = (0.42 * t).round() as i32;
         let stand = (0.55 * fl as f32).round() as i32;
@@ -2761,10 +2798,31 @@ impl Wm {
         d.h - d.y_ib + d.t as i32 + 4
     }
 
+    /// How far below its place the Dock is when it is `shown` of the way
+    /// up: all the way, hidden, takes its shelf and icons off the screen.
+    fn dock_drop(&self, shown: f32) -> i32 {
+        ((1.0 - shown) * (self.dock_reserved() + 2) as f32).round() as i32
+    }
+
+    /// Where the Dock window stands now.
+    fn dock_y(&self) -> i32 {
+        let shown = self.dock.as_ref().map_or(1.0, |d| d.shown);
+        self.sh - self.dock_metrics().h + self.dock_drop(shown)
+    }
+
+    /// Whether the Dock should be up: always, unless it hides, and then
+    /// while the pointer is on it or it is in use.
+    fn dock_wanted(&self) -> f32 {
+        let Some(d) = &self.dock else { return 1.0 };
+        let busy = d.pointer.is_some() || d.pressed.is_some() || matches!(self.drag, Drag::DockSize { .. }) || (self.menu.is_some() && d.shown > 0.0);
+        if !self.cfg.dock_autohide || busy { 1.0 } else { 0.0 }
+    }
+
     fn create_dock(&mut self) -> Res<()> {
         let d = self.dock_metrics();
         let mask = EventMask::POINTER_MOTION | EventMask::ENTER_WINDOW | EventMask::LEAVE_WINDOW;
-        let win = self.make_window(0, self.sh - d.h, self.sw, d.h, mask)?;
+        let shown = if self.cfg.dock_autohide { 0.0 } else { 1.0 };
+        let win = self.make_window(0, self.sh - d.h + self.dock_drop(shown), self.sw, d.h, mask)?;
         self.input_to(win, &[])?;
         self.conn.map_window(win)?;
         self.dock = Some(Dock {
@@ -2778,6 +2836,8 @@ impl Wm {
             drawn: (0, 0),
             last_frame: Instant::now(),
             trash_full: trash_dir().read_dir().is_ok_and(|mut r| r.next().is_some()),
+            shown,
+            on_line: false,
         });
         self.set_workarea()?;
         self.rebuild_dock()
@@ -3125,7 +3185,15 @@ impl Wm {
                 rects.push(rect(s.x as i32, m.y_ib - size, s.w.ceil() as i32, size));
             }
         }
-        if self.glass() || self.rootless.is_some() {
+        let hidden = self.cfg.dock_autohide && self.dock.as_ref().is_some_and(|d| d.shown <= 0.0);
+        if hidden {
+            // Away: only the screen's bottom row, under the Dock, calls it.
+            let strip = [rect(x0 as i32, self.sh - 1 - self.dock_y(), (x1 - x0) as i32, 1)];
+            self.input_to(win, &strip)?;
+            if !self.glass() && self.rootless.is_none() {
+                self.conn.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, win, 0, 0, &strip)?;
+            }
+        } else if self.glass() || self.rootless.is_some() {
             self.input_to(win, &rects)?;
         }
         let right = ((x1 + m.slant + 2.0).ceil() as i32).min(self.sw);
@@ -3150,25 +3218,40 @@ impl Wm {
     fn dock_animating(&self) -> bool {
         let Some(d) = &self.dock else { return false };
         let target = if d.pointer.is_some() && self.cfg.magnification && self.glass() { 1.0 } else { 0.0 };
-        (d.mag - target).abs() > 0.001 || self.launching.iter().any(|(r, _)| matches!(r, ObjRef::Dock(_)))
+        (d.mag - target).abs() > 0.001 || (d.shown - self.dock_wanted()).abs() > 0.001 || self.launching.iter().any(|(r, _)| matches!(r, ObjRef::Dock(_)))
     }
 
     /// One frame of the Dock's animations.
     fn dock_step(&mut self) -> Res<()> {
         let mag_on = self.cfg.magnification && self.glass();
+        let wanted = self.dock_wanted();
         let Some(d) = self.dock.as_mut() else { return Ok(()) };
         let dt = d.last_frame.elapsed().as_secs_f32().min(0.1);
         d.last_frame = Instant::now();
         let target = if d.pointer.is_some() && mag_on { 1.0 } else { 0.0 };
         let step = dt / MAG_TIME;
         d.mag = if d.mag < target { (d.mag + step).min(target) } else { (d.mag - step).max(target) };
+        if d.shown != wanted {
+            let step = dt / HIDE_TIME;
+            d.shown = if d.shown < wanted { (d.shown + step).min(wanted) } else { (d.shown - step).max(wanted) };
+            let win = d.win;
+            let y = self.dock_y();
+            self.conn.configure_window(win, &ConfigureWindowAux::new().y(y))?;
+        }
         self.draw_dock()
     }
 
     fn dock_hover(&mut self, ex: i32, ey: i32) -> Res<()> {
         let hit = self.dock_hit(ex, ey);
         let mag_on = self.cfg.magnification && self.glass();
+        let (sizer, arrow) = (self.dock_sizer, self.arrow);
         let Some(d) = self.dock.as_mut() else { return Ok(()) };
+        let on_line = hit.is_some_and(|h| d.items[h].kind == DockKind::Sep);
+        if on_line != d.on_line {
+            d.on_line = on_line;
+            let cursor = if on_line { sizer } else { arrow };
+            self.conn.change_window_attributes(d.win, &ChangeWindowAttributesAux::new().cursor(cursor))?;
+        }
         let was = (d.pointer, d.hot);
         d.pointer = Some(ex);
         d.last_x = ex;
@@ -3200,7 +3283,7 @@ impl Wm {
         let m = self.dock_metrics();
         let slots = self.dock_layout();
         let s = slots.get(k).copied().unwrap_or(Slot { x: 0.0, w: 0.0, size: m.t });
-        ((s.x + s.w / 2.0) as i32, self.sh - m.h + m.y_ib - s.size as i32 - 6)
+        ((s.x + s.w / 2.0) as i32, self.dock_y() + m.y_ib - s.size as i32 - 6)
     }
 
     /// A click on a place of the Dock.
@@ -3276,8 +3359,12 @@ impl Wm {
                 items.push(item("Open", "", Action::OpenPath(trash_dir().to_string_lossy().into_owned())));
             }
             DockKind::Sep => {
+                let hide = if self.cfg.dock_autohide { "Turn Hiding Off" } else { "Turn Hiding On" };
+                items.push(item(hide, "", Action::ToggleDockHiding));
                 let mag = if self.cfg.magnification { "Turn Magnification Off" } else { "Turn Magnification On" };
                 items.push(MenuItem { enabled: self.glass(), ..item(mag, "", Action::ToggleMagnification) });
+                items.push(separator());
+                items.push(item("Dock Preferences\u{2026}", "", Action::OpenPath(config::config_path().to_string_lossy().into_owned())));
                 items.push(separator());
                 items.push(self.scheme_menu());
             }
@@ -3519,7 +3606,18 @@ impl Wm {
             }
             Action::ToggleMagnification => {
                 self.cfg.magnification = !self.cfg.magnification;
+                config::save_setting("magnification", if self.cfg.magnification { "true" } else { "false" });
                 self.resize_dock()?;
+            }
+            Action::ToggleDockHiding => {
+                self.cfg.dock_autohide = !self.cfg.dock_autohide;
+                config::save_setting("dock_autohide", if self.cfg.dock_autohide { "true" } else { "false" });
+                if let Some(d) = self.dock.as_mut() {
+                    d.last_frame = Instant::now();
+                }
+                self.set_workarea()?;
+                self.refit_maximized()?;
+                self.draw_dock()?;
             }
             Action::Preferences => {
                 let found = ["gnome-control-center", "xfce4-settings-manager", "systemsettings", "lxqt-config"]
@@ -3564,11 +3662,25 @@ impl Wm {
         if let Some(d) = self.dock.as_mut() {
             d.drawn = (0, self.sw);
             let win = d.win;
-            self.conn.configure_window(win, &ConfigureWindowAux::new().y(self.sh - m.h).width(self.sw as u32).height(m.h as u32))?;
+            let y = self.dock_y();
+            self.conn.configure_window(win, &ConfigureWindowAux::new().y(y).width(self.sw as u32).height(m.h as u32))?;
         }
         self.dock_cache.clear();
         self.set_workarea()?;
         self.rebuild_dock()
+    }
+
+    /// Zoomed windows fill the room again, after the Dock changed it.
+    fn refit_maximized(&mut self) -> Res<()> {
+        let wins: Vec<Window> = self.clients.iter().filter(|c| c.maximized && !c.fullscreen).map(|c| c.win).collect();
+        for win in wins {
+            let i = self.idx(win).unwrap();
+            let max = self.max_geometry(self.clients[i].m);
+            let c = &mut self.clients[i];
+            (c.x, c.y, c.w, c.h) = max;
+            self.apply_geometry(win)?;
+        }
+        Ok(())
     }
 
     // ---- events ---------------------------------------------------------
@@ -3672,7 +3784,9 @@ impl Wm {
             match (e.detail, hit) {
                 (1, Some(k)) => {
                     let is_sep = self.dock.as_ref().is_some_and(|d| d.items[k].kind == DockKind::Sep);
-                    if !is_sep {
+                    if is_sep {
+                        self.drag = Drag::DockSize { sy: ry, orig: self.cfg.dock_size };
+                    } else {
                         if let Some(d) = self.dock.as_mut() {
                             d.pressed = Some(k);
                         }
@@ -3853,6 +3967,22 @@ impl Wm {
                 self.conn.configure_window(t.win, &ConfigureWindowAux::new().x(t.x).y(t.y))?;
                 self.draw_desk_icon(i)?;
             }
+            Drag::DockSize { sy, orig } => {
+                // Up makes the icons bigger, a pixel for a pixel.
+                let most = 256.min((self.sh - BAR_H) / 3).max(16);
+                let size = (orig + sy - ry).clamp(16, most);
+                if size != self.cfg.dock_size {
+                    self.cfg.dock_size = size;
+                    let m = self.dock_metrics();
+                    let y = self.dock_y();
+                    if let Some(d) = self.dock.as_mut() {
+                        d.drawn = (0, self.sw);
+                        let win = d.win;
+                        self.conn.configure_window(win, &ConfigureWindowAux::new().y(y).height(m.h as u32))?;
+                    }
+                    self.draw_dock()?;
+                }
+            }
             Drag::Dock => {
                 let on_dock = self.dock.as_ref().is_some_and(|d| d.win == e.event);
                 let hit = if on_dock { self.dock_hit(e.event_x as i32, e.event_y as i32) } else { None };
@@ -3945,6 +4075,13 @@ impl Wm {
                 self.draw_dock()?;
                 if let Some(k) = pressed.filter(|&p| Some(p) == hit) {
                     self.dock_fire(k, e.time)?;
+                }
+            }
+            Drag::DockSize { orig, .. } => {
+                if self.cfg.dock_size != orig {
+                    config::save_setting("dock_size", &self.cfg.dock_size.to_string());
+                    self.resize_dock()?;
+                    self.refit_maximized()?;
                 }
             }
             Drag::Icon { .. } | Drag::None => {}

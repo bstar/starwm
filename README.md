@@ -194,7 +194,12 @@ compositor (`compositing = false` turns it off). A click on a Dock icon
 opens the program or brings all its windows forward; a right press gives
 its windows, with Hide and Quit. Minimized windows go to the right end
 of the Dock as small pictures of themselves. The Applications, Downloads and
-Documents stacks open as menus of their newest items. The Command key is
+Documents stacks open as menus of their newest items. Drag the Dock's
+dividing line up or down to size its icons (16 to 256 pixels; the artwork
+is 128, so larger is scaled up); a right press on the line turns hiding
+and magnification on and off and opens the config. These are saved to the
+config as `dock_size`, `dock_autohide` and `magnification`; the magnified
+size is `magnified_size`. The Command key is
 Super by default (`command_key`): Command+Q, W, M, H, Option+H, Tab and `
 do what they do on a Mac, Command+Space opens Spotlight, and with the left
 button Command drags a window from anywhere.
