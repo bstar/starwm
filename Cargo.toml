@@ -15,6 +15,8 @@ png = "0.17"
 zune-jpeg = "0.5"
 # The Mac OS X installer packages: gzip-compressed cpio, zlib tables of contents.
 flate2 = "1"
+# SUSE Linux 9.3's RPMs: bzip2-compressed cpio.
+bzip2 = "0.6"
 # The 256 and 512 pixel icons of Mac OS X 10.5.
 hayro-jpeg2000 = "0.4"
 serde_json = "1"

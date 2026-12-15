@@ -12,6 +12,7 @@
 
 pub mod classic;
 pub mod gnome;
+pub mod suse;
 pub mod leopard;
 pub mod macos9;
 pub mod nextstep;
