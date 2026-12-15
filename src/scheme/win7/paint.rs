@@ -261,34 +261,83 @@ pub fn nine(img: &mut Image, src: &Image, r: (i32, i32, i32, i32), m: (i32, i32,
 /// Text with its baseline at `y`, blended with its alpha: the colour is
 /// premultiplied. Returns the advance.
 pub fn text(img: &mut Image, font: &Font, x: i32, y: i32, s: &str, c: u32) -> i32 {
+    if let Some(q) = &font.quartz {
+        return text_quartz(img, font, q, x, y, s, c);
+    }
     let mut pen = x;
     for ch in s.chars() {
         let g = font.glyph(ch);
-        let at = |i: usize| (pen + g.xoff + i as i32 % g.w.max(1), y - g.yoff - g.h + i as i32 / g.w.max(1));
-        if let Some(cover) = &g.cover {
-            for (i, &a) in cover.iter().enumerate() {
-                if a > 0 {
-                    let (xx, yy) = at(i);
-                    put(img, xx, yy, fade(c, u32::from(a)));
-                }
-            }
-        } else if let Some(colour) = &g.colour {
-            for (i, &p) in colour.iter().enumerate() {
-                let (xx, yy) = at(i);
-                put(img, xx, yy, pm(p));
-            }
-        } else {
-            for (row, bits) in g.rows.iter().enumerate() {
-                for col in 0..g.w {
-                    if bits & (1u32 << (31 - col)) != 0 {
-                        put(img, pen + g.xoff + col, y - g.yoff - g.h + row as i32, c);
-                    }
-                }
-            }
-        }
+        glyph(img, g, pen, y, c);
         pen += g.advance;
     }
     pen - x
+}
+
+/// Text as Quartz draws it: each stretch the font has as one run at its
+/// fractional places, what it lacks from the fallback glyphs.
+fn text_quartz(img: &mut Image, font: &Font, q: &crate::quartz::Quartz, x: i32, y: i32, s: &str, c: u32) -> i32 {
+    let chars: Vec<char> = s.chars().collect();
+    let mut pen = x as f32;
+    let mut i = 0;
+    while i < chars.len() {
+        let has = q.has(chars[i]);
+        let mut j = i;
+        while j < chars.len() && q.has(chars[j]) == has {
+            j += 1;
+        }
+        if has {
+            let part: String = chars[i..j].iter().collect();
+            let r = q.run(&part);
+            let n = if r.lcd { 3 } else { 1 };
+            let px = pen.round() as i32;
+            for ry in 0..r.h {
+                for rx in 0..r.w {
+                    let k = ((ry * r.w + rx) * n) as usize;
+                    // Premultiplied pixels have one alpha: the mean of
+                    // the three subpixels'.
+                    let a = r.cover[k..k + n as usize].iter().map(|&v| u32::from(v)).sum::<u32>() / n as u32;
+                    if a > 0 {
+                        put(img, px + r.x + rx, y + r.y + ry, fade(c, a));
+                    }
+                }
+            }
+            pen += q.width(&part);
+        } else {
+            for &ch in &chars[i..j] {
+                let g = font.glyph(ch);
+                glyph(img, g, pen.round() as i32, y, c);
+                pen += g.advance as f32;
+            }
+        }
+        i = j;
+    }
+    (pen - x as f32).ceil() as i32
+}
+
+/// One glyph, its origin at (`pen`, `y`).
+fn glyph(img: &mut Image, g: &crate::bdf::Glyph, pen: i32, y: i32, c: u32) {
+    let at = |i: usize| (pen + g.xoff + i as i32 % g.w.max(1), y - g.yoff - g.h + i as i32 / g.w.max(1));
+    if let Some(cover) = &g.cover {
+        for (i, &a) in cover.iter().enumerate() {
+            if a > 0 {
+                let (xx, yy) = at(i);
+                put(img, xx, yy, fade(c, u32::from(a)));
+            }
+        }
+    } else if let Some(colour) = &g.colour {
+        for (i, &p) in colour.iter().enumerate() {
+            let (xx, yy) = at(i);
+            put(img, xx, yy, pm(p));
+        }
+    } else {
+        for (row, bits) in g.rows.iter().enumerate() {
+            for col in 0..g.w {
+                if bits & (1u32 << (31 - col)) != 0 {
+                    put(img, pen + g.xoff + col, y - g.yoff - g.h + row as i32, c);
+                }
+            }
+        }
+    }
 }
 
 /// White text with the dark halo Windows gives desktop icon titles.
