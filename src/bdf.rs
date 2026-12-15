@@ -168,8 +168,8 @@ impl Font {
         Some(f)
     }
 
-    /// The outline font in `file` drawn as FreeType's autohinter drew it
-    /// on a 2005 GNOME desktop: grid-fitted, grayscale, whole pixels.
+    /// The outline font in `file` drawn as FreeType drew it on a 2005
+    /// Linux desktop: hinted by its own instructions, grayscale, whole pixels.
     pub fn freetype(file: &std::path::Path, em: f32) -> Option<Font> {
         let mut f = Font::outline(file, em)?;
         let face = f.outline.as_ref()?.face;

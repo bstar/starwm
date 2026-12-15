@@ -31,16 +31,36 @@ pub struct Quartz {
     pub face: &'static Face<'static>,
     pub em: f32,
     pub lcd: bool,
-    /// Grid-fitted as FreeType's autohinter did, instead of as Quartz drew.
+    /// Grid-fitted by the font's own instructions, as FreeType did, instead
+    /// of drawn as Quartz drew.
     hint: Option<Hinting>,
     runs: Mutex<HashMap<String, &'static Run>>,
 }
 
-/// What the autohinter needs to know of the face at this size.
+/// The font's TrueType instructions, run at this size.
 struct Hinting {
-    blues: crate::autohint::Blues,
-    /// The stretch up and down that puts the x-height on a whole pixel.
-    sy: f32,
+    outlines: skrifa::outline::OutlineGlyphCollection<'static>,
+    instance: skrifa::outline::HintingInstance,
+    /// Each glyph hinted: its outline, y down, and its advance.
+    glyphs: Mutex<HashMap<u16, (Vec<Vec<(f32, f32)>>, f32)>>,
+}
+
+impl Hinting {
+    fn glyph(&self, id: GlyphId) -> (Vec<Vec<(f32, f32)>>, f32) {
+        let mut glyphs = self.glyphs.lock().unwrap_or_else(|e| e.into_inner());
+        glyphs
+            .entry(id.0)
+            .or_insert_with(|| {
+                use skrifa::outline::DrawSettings;
+                let Some(g) = self.outlines.get(skrifa::GlyphId::new(id.0 as u32)) else { return (Vec::new(), 0.0) };
+                let mut pen = Pen { k: 1.0, x: 0.0, contours: Vec::new(), at: (0.0, 0.0) };
+                match g.draw(DrawSettings::hinted(&self.instance, false), &mut pen) {
+                    Ok(m) => (pen.contours, m.advance_width.unwrap_or(0.0).round()),
+                    Err(_) => (Vec::new(), 0.0),
+                }
+            })
+            .clone()
+    }
 }
 
 /// Quartz's thickening: per pixel of em, at most this much, in pixels on
@@ -54,24 +74,21 @@ impl Quartz {
     }
 
     /// The same face drawn as FreeType 2.1 drew it on a 2005 Linux
-    /// desktop: autohinted, whole-pixel advances, grayscale coverage.
+    /// desktop with the bytecode interpreter built in, as Ubuntu's and
+    /// SUSE's were: the font's own instructions run at the size, fully
+    /// (across as well as up and down), whole-pixel advances, grayscale
+    /// coverage.
     pub fn freetype(face: &'static Face<'static>, em: f32) -> Quartz {
-        let k = em / face.units_per_em() as f32;
-        let bbox = |c: char| face.glyph_index(c).and_then(|g| face.glyph_bounding_box(g));
-        let top = |c: char| bbox(c).map(|b| b.y_max as f32 * k);
-        let xh = top('x').unwrap_or(em * 0.53);
-        let sy = if xh >= 1.0 { xh.round().max(1.0) / xh } else { 1.0 };
-        // In pixels, y down, after that stretch.
-        let zone = |flat: Option<f32>, round: Option<f32>| {
-            flat.map(|f| (-f * sy, -round.unwrap_or(f) * sy))
-        };
-        let tops: Vec<(f32, f32)> = [zone(Some(xh), top('o')), zone(top('H'), top('O')), zone(top('d'), top('d'))]
-            .into_iter()
-            .flatten()
-            .collect();
-        let bottom = (0.0, -bbox('o').map(|b| b.y_min as f32 * k).unwrap_or(0.0) * sy);
-        let hint = Hinting { blues: crate::autohint::Blues { tops, bottom }, sy };
-        Quartz { face, em, lcd: false, hint: Some(hint), runs: Mutex::new(HashMap::new()) }
+        use skrifa::outline::{Engine, HintingInstance, HintingOptions, Target};
+        use skrifa::MetadataProvider;
+        let hint = skrifa::FontRef::new(face.raw_face().data).ok().and_then(|font| {
+            let outlines = font.outline_glyphs();
+            let options = HintingOptions { engine: Engine::Interpreter, target: Target::Mono };
+            let size = skrifa::instance::Size::new(em.round());
+            let instance = HintingInstance::new(&outlines, size, skrifa::instance::LocationRef::default(), options).ok()?;
+            Some(Hinting { outlines, instance, glyphs: Mutex::new(HashMap::new()) })
+        });
+        Quartz { face, em: em.round(), lcd: false, hint, runs: Mutex::new(HashMap::new()) }
     }
 
     pub fn has(&self, c: char) -> bool {
@@ -106,7 +123,10 @@ impl Quartz {
                 pen += px(self.kern(ids[i - 1], id) * k);
             }
             at.push(pen);
-            pen += px(self.face.glyph_hor_advance(id).unwrap_or(0) as f32 * k);
+            pen += match &self.hint {
+                Some(h) => h.glyph(id).1,
+                None => self.face.glyph_hor_advance(id).unwrap_or(0) as f32 * k,
+            };
         }
         (at, pen)
     }
@@ -138,15 +158,7 @@ impl Quartz {
         let mut contours: Vec<Vec<(f32, f32)>> = Vec::new();
         for (&id, &x) in ids.iter().zip(&at) {
             if let Some(h) = &self.hint {
-                let mut pen = Pen { k, x: 0.0, contours: Vec::new(), at: (0.0, 0.0) };
-                if self.face.outline_glyph(id, &mut pen).is_none() {
-                    continue;
-                }
-                let mut glyph = pen.contours;
-                for p in glyph.iter_mut().flatten() {
-                    p.1 *= h.sy;
-                }
-                crate::autohint::hint(&mut glyph, &h.blues, self.em);
+                let mut glyph = h.glyph(id).0;
                 for p in glyph.iter_mut().flatten() {
                     p.0 += x;
                 }
@@ -251,6 +263,24 @@ impl OutlineBuilder for Pen {
                 c.pop();
             }
         }
+    }
+}
+
+impl skrifa::outline::OutlinePen for Pen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        OutlineBuilder::move_to(self, x, y)
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        OutlineBuilder::line_to(self, x, y)
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        OutlineBuilder::quad_to(self, cx, cy, x, y)
+    }
+    fn curve_to(&mut self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        OutlineBuilder::curve_to(self, c1x, c1y, c2x, c2y, x, y)
+    }
+    fn close(&mut self) {
+        OutlineBuilder::close(self)
     }
 }
 
