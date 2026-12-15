@@ -39,10 +39,28 @@ pub(super) struct Inspector {
     fields: [String; 3],
     icon: String,
     focus: usize,
+    /// Where typing goes in the focused field, in characters, and the
+    /// first character the field shows.
+    caret: usize,
+    view: usize,
     /// The originals that fit on a tile.
     icons: Vec<String>,
     /// The grid's first row in view.
     scroll: usize,
+}
+
+impl Inspector {
+    /// Type into field `k`, at its end.
+    fn focus_field(&mut self, k: usize) {
+        self.focus = k;
+        self.caret = self.fields[k].chars().count();
+        self.view = 0;
+    }
+}
+
+/// The byte where character `c` of `s` starts.
+fn at(s: &str, c: usize) -> usize {
+    s.char_indices().nth(c).map_or(s.len(), |(b, _)| b)
 }
 
 fn rows(n: usize) -> usize {
@@ -77,6 +95,8 @@ impl Wm {
             fields: Default::default(),
             icon: String::new(),
             focus: 0,
+            caret: 0,
+            view: 0,
             icons,
             scroll: 0,
         });
@@ -127,12 +147,12 @@ impl Wm {
             Some(d) => {
                 ins.fields = [d.name.clone(), d.command.clone(), d.class_text.clone()];
                 ins.icon = d.icon.clone();
-                ins.focus = 1;
+                ins.focus_field(1);
             }
             None => {
                 ins.fields = Default::default();
                 ins.icon = "defaultAppIcon".to_string();
-                ins.focus = 0;
+                ins.focus_field(0);
             }
         }
         // The chosen icon in view.
@@ -231,7 +251,7 @@ impl Wm {
         let ok = self.inspector_apply()?;
         if !ok {
             if let Some(ins) = self.inspector.as_mut() {
-                ins.focus = 1;
+                ins.focus_field(1);
             }
         }
         self.draw_inspector()?;
@@ -270,7 +290,23 @@ impl Wm {
         for k in 0..3 {
             let fy = TOP + k as i32 * FIELD_STEP;
             if x >= FIELD_X && x < W - 8 && y >= fy && y < fy + FIELD_H {
-                ins.focus = k;
+                if ins.focus != k {
+                    ins.focus_field(k);
+                }
+                // The caret goes to the gap nearest the click.
+                let text = &ins.fields[k];
+                let view = ins.view.min(text.chars().count());
+                let shown = &text[at(text, view)..];
+                let mut caret = view;
+                for (n, (b, ch)) in shown.char_indices().enumerate() {
+                    let left = self.regular.width(&shown[..b]);
+                    let right = left + self.regular.width(&ch.to_string());
+                    if x - (FIELD_X + 6) < (left + right) / 2 {
+                        break;
+                    }
+                    caret = view + n + 1;
+                }
+                ins.caret = caret;
                 return self.draw_inspector();
             }
         }
@@ -310,13 +346,20 @@ impl Wm {
         }
         let Some(ins) = self.inspector.as_mut() else { return Ok(()) };
         let field = ins.focus;
+        let len = ins.fields[field].chars().count();
+        ins.caret = ins.caret.min(len);
         if state & 4 != 0 {
-            // Control-U empties the field.
-            if sym == 0x75 || sym == 0x55 {
-                ins.fields[field].clear();
-                return self.draw_inspector();
+            match sym | 0x20 {
+                // Control-U empties the field, -A and -E go to its ends.
+                0x75 => {
+                    ins.fields[field].clear();
+                    ins.caret = 0;
+                }
+                0x61 => ins.caret = 0,
+                0x65 => ins.caret = len,
+                _ => return Ok(()),
             }
-            return Ok(());
+            return self.draw_inspector();
         }
         let chosen = ins.icons.iter().position(|n| *n == ins.icon);
         let step = |by: i64| chosen.map_or(0, |k| (k as i64 + by).max(0) as usize);
@@ -329,21 +372,50 @@ impl Wm {
                 Ok(())
             }
             0xff09 => {
-                ins.focus = (field + 1) % 3;
+                ins.focus_field((field + 1) % 3);
                 self.draw_inspector()
             }
             0xfe20 => {
-                ins.focus = (field + 2) % 3;
+                ins.focus_field((field + 2) % 3);
                 self.draw_inspector()
             }
-            0xff51 => self.inspector_pick(step(-1)),
-            0xff53 => self.inspector_pick(step(1)),
+            // Left and right move through the text; up and down through
+            // the icons.
+            0xff51 | 0xff96 => {
+                ins.caret = ins.caret.saturating_sub(1);
+                self.draw_inspector()
+            }
+            0xff53 | 0xff98 => {
+                ins.caret = (ins.caret + 1).min(len);
+                self.draw_inspector()
+            }
+            0xff50 | 0xff95 => {
+                ins.caret = 0;
+                self.draw_inspector()
+            }
+            0xff57 | 0xff9c => {
+                ins.caret = len;
+                self.draw_inspector()
+            }
+            0xffff | 0xff9f => {
+                if ins.caret < len {
+                    let t = &mut ins.fields[field];
+                    let b = at(t, ins.caret);
+                    t.remove(b);
+                }
+                self.draw_inspector()
+            }
             0xff52 => self.inspector_pick(step(-(COLS as i64))),
             0xff54 => self.inspector_pick(step(COLS as i64)),
             0xff55 => self.inspector_scroll(-(ROWS as i64)),
             0xff56 => self.inspector_scroll(ROWS as i64),
             0xff08 => {
-                ins.fields[field].pop();
+                if ins.caret > 0 {
+                    ins.caret -= 1;
+                    let t = &mut ins.fields[field];
+                    let b = at(t, ins.caret);
+                    t.remove(b);
+                }
                 self.draw_inspector()
             }
             _ => {
@@ -361,8 +433,10 @@ impl Wm {
                 };
                 let max = if field == 1 { 400 } else { 64 };
                 match ch {
-                    Some(c) if !banned.contains(&c) && ins.fields[field].chars().count() < max => {
-                        ins.fields[field].push(c);
+                    Some(c) if !banned.contains(&c) && len < max => {
+                        let t = &mut ins.fields[field];
+                        t.insert(at(t, ins.caret), c);
+                        ins.caret += 1;
                         self.draw_inspector()
                     }
                     _ => Ok(()),
@@ -380,7 +454,7 @@ impl Wm {
     }
 
     pub(super) fn draw_inspector(&mut self) -> Res<()> {
-        let Some(ins) = self.inspector.take() else { return Ok(()) };
+        let Some(mut ins) = self.inspector.take() else { return Ok(()) };
         let mut img = Image::at(W, H, BLACK, scale());
         img.bevel(1, 1, W - 2, TITLE_H - 2, DARK, BLACK);
         let title = match ins.target {
@@ -421,15 +495,25 @@ impl Wm {
                     img.vline(FIELD_X + 5, fy + 4, 14, BLACK);
                 }
             } else if focused {
-                // Keep the end, where typing goes, in view.
-                let mut tail: &str = text;
-                while self.regular.width(tail) > fw - 16 {
-                    let mut it = tail.chars();
-                    it.next();
-                    tail = it.as_str();
+                // Scroll the text just enough to keep the caret in view.
+                let room = fw - 16;
+                let caret = ins.caret.min(text.chars().count());
+                let mut view = ins.view.min(caret);
+                while view < caret && self.regular.width(&text[at(text, view)..at(text, caret)]) > room {
+                    view += 1;
                 }
-                let tw = img.text(&self.regular, FIELD_X + 6, fy + 15, tail, BLACK);
-                img.vline(FIELD_X + 7 + tw, fy + 4, 14, BLACK);
+                while view > 0 && self.regular.width(&text[at(text, view - 1)..]) <= room {
+                    view -= 1;
+                }
+                let shown = &text[at(text, view)..];
+                let mut end = shown.len();
+                while end > 0 && self.regular.width(&shown[..end]) > room {
+                    end = shown[..end].char_indices().last().map_or(0, |(b, _)| b);
+                }
+                img.text(&self.regular, FIELD_X + 6, fy + 15, &shown[..end], BLACK);
+                let cx = self.regular.width(&text[at(text, view)..at(text, caret)]);
+                img.vline(FIELD_X + 6 + cx, fy + 4, 14, BLACK);
+                ins.view = view;
             } else {
                 img.text(&self.regular, FIELD_X + 6, fy + 15, &self.regular.fit(text, fw - 12), BLACK);
             }
