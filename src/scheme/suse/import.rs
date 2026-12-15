@@ -39,10 +39,14 @@ const MAX_ISO: u64 = 16 << 30;
 
 /// The packages the icons come from, in the order they are laid over each
 /// other: Crystal SVG, then KDE's own, then SUSE's.
-const ICON_PACKAGES: [&str; 6] = ["kdelibs3", "kdebase3", "kdemultimedia3-mixer", "kdeaddons3-kicker", "susehelp", "kdebase3-SuSE"];
+const ICON_PACKAGES: [&str; 8] = ["kdelibs3", "kdebase3", "kdemultimedia3-mixer", "kdeaddons3-kicker", "kdepim3", "MozillaFirefox", "susehelp", "kdebase3-SuSE"];
 /// Where a package keeps its icons, and where its wallpapers.
 const ICONS: &str = "opt/kde3/share/icons/crystalsvg/";
 const WALLPAPERS: [&str; 2] = ["opt/kde3/share/wallpapers/", "usr/share/wallpapers/"];
+/// Programs' own icons, outside the icon theme: Firefox's.
+const PIXMAPS: &str = "usr/share/pixmaps/";
+/// The SUSE Watcher's, in the tray.
+const WATCHER: &str = "opt/kde3/share/apps/susewatcher/icons/hicolor/22x22/actions/";
 
 #[derive(Default)]
 pub struct Summary {
@@ -164,6 +168,8 @@ pub fn run(source: &Path, dest: &Path) -> Res<Summary> {
             || p.starts_with("opt/kde3/share/config/")
             || p == "opt/kde3/share/apps/kdisplay/color-schemes/SuSE.kcsrc"
             || p == "opt/kde3/share/apps/kwin/pics/kroete.png"
+            || p == "usr/share/pixmaps/firefox.png"
+            || (p.starts_with(WATCHER) && p.ends_with(".png"))
             || p.ends_with(".ttf")
             || p.contains("/icons/crystal") && p.contains("/cursors/")
     };
@@ -212,6 +218,18 @@ pub fn run(source: &Path, dest: &Path) -> Res<Summary> {
                 // The config names a wallpaper in lower case.
                 fs::write(dest.join("backgrounds").join(name.to_lowercase()), data)?;
                 s.backgrounds += 1;
+            }
+        } else if let Some(rest) = path.strip_prefix(WATCHER) {
+            let Some(stem) = rest.strip_suffix(".png").and_then(safe) else { continue };
+            fs::write(dest.join("icons").join(format!("susewatcher_{stem}-22.png")), data)?;
+            s.icons += 1;
+        } else if path.starts_with(PIXMAPS) {
+            // A PNG's width is at bytes 16..20.
+            let w = data.get(16..20).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+            let Some(stem) = file.strip_suffix(".png").and_then(safe) else { continue };
+            if (16..=128).contains(&w) {
+                fs::write(dest.join("icons").join(format!("{stem}-{w}.png")), data)?;
+                s.icons += 1;
             }
         } else if path.ends_with("/kroete.png") || path.ends_with("/SuSE.kcsrc") {
             fs::write(dest.join("kde").join(file), data)?;
