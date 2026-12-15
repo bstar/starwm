@@ -22,6 +22,9 @@ use x11rb::{CURRENT_TIME, NONE};
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
+mod inspector;
+use inspector::Target;
+
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
         WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, WM_CHANGE_STATE,
@@ -261,6 +264,7 @@ enum Action {
     ArrangeInFront,
     LogOut,
     Launcher,
+    DockInspector,
     FullScreen,
     /// Become another scheme.
     Scheme(&'static str),
@@ -391,6 +395,9 @@ pub struct Wm {
     appmenus: Option<AppMenus>,
     panel: Option<Panel>,
     launcher: Option<Launcher>,
+    inspector: Option<inspector::Inspector>,
+    /// The name of the dock tile under the pointer: its window and face.
+    tip: Option<(Window, Image)>,
     launches: Vec<Launch>,
     launch_id: u32,
     /// Step of the launch animation last drawn.
@@ -494,6 +501,7 @@ fn main_menu(mut items: Vec<MenuItem>) -> Vec<MenuItem> {
                 .map(|(id, name, current)| MenuItem { enabled: !current, ..item(name, "", Action::Scheme(id)) })
                 .collect(),
         },
+        item("Dock Inspector...", "", Action::DockInspector),
         item("Hide", "h", Action::Hide),
     ]);
     items.extend([item("Quit", "q", Action::QuitApp), item("Log Out", "", Action::LogOut)]);
@@ -611,6 +619,8 @@ impl Wm {
             appmenus,
             panel: None,
             launcher: None,
+            inspector: None,
+            tip: None,
             launches: Vec::new(),
             launch_id: 0,
             phase: 0,
@@ -1277,7 +1287,9 @@ impl Wm {
             order.extend(self.clients.iter().filter(|c| c.transient_for == Some(w)).map(|c| c.frame));
         }
         order.extend(self.launcher.as_ref().map(|l| l.win));
+        order.extend(self.inspector.as_ref().map(|i| i.win));
         order.extend(self.panel.as_ref().map(|p| p.win));
+        order.extend(self.tip.as_ref().map(|t| t.0));
         // Raising every window in turn makes each one repaint, which shows
         // as a flicker: move only what is out of place.
         let now = self.conn.query_tree(self.root)?.reply()?.children;
@@ -1538,6 +1550,8 @@ impl Wm {
         if self.launcher.is_some() {
             return self.close_launcher();
         }
+        self.close_inspector(true)?;
+        self.hide_tip()?;
         let apps = apps::load_apps();
         // In logical pixels, as the launcher is drawn.
         let rows = ((l(self.sh) - LAUNCHER_TOP - 10) / LAUNCHER_ROW).clamp(3, 14);
@@ -1949,6 +1963,14 @@ impl Wm {
         kinds.push(DockKind::Recycler);
         for kind in kinds {
             let win = self.make_window(0, 0, d(TILE), d(TILE), LIGHT)?;
+            // Entering and leaving show and hide the tile's name.
+            let mask = EventMask::EXPOSURE
+                | EventMask::BUTTON_PRESS
+                | EventMask::BUTTON_RELEASE
+                | EventMask::BUTTON_MOTION
+                | EventMask::ENTER_WINDOW
+                | EventMask::LEAVE_WINDOW;
+            self.conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().event_mask(mask))?;
             self.dock.push(DockTile { win, kind, launching: None });
         }
         self.layout_dock()?;
@@ -2180,6 +2202,10 @@ impl Wm {
                 }
             }
             Action::Launcher => self.toggle_launcher()?,
+            Action::DockInspector => {
+                let target = if self.cfg.dock.is_empty() { Target::New(0) } else { Target::Tile(0) };
+                self.open_inspector(target)?
+            }
             Action::FullScreen => {
                 // Whatever the program itself offers: the window is given
                 // the whole screen, over the dock, and back.
@@ -2515,6 +2541,18 @@ impl Wm {
 
     fn button_press(&mut self, e: ButtonPressEvent) -> Res<()> {
         let (rx, ry, ex, ey) = (e.root_x as i32, e.root_y as i32, e.event_x as i32, e.event_y as i32);
+        self.hide_tip()?;
+
+        // So does the inspector; it stays while tiles are pressed, as it
+        // shows them, and keeps what was typed when anything else is.
+        if let Some(ins) = &self.inspector {
+            if ins.win == e.event {
+                return self.inspector_press(e.detail, ex / scale(), ey / scale());
+            }
+            if !self.dock.iter().any(|t| t.win == e.event) {
+                self.close_inspector(true)?;
+            }
+        }
 
         // The launcher takes its own clicks; one anywhere else puts it away.
         // (A click on the NeXT tile does so when the button comes up.)
@@ -2559,6 +2597,19 @@ impl Wm {
                 let win = self.clients[i].win;
                 self.focus(Some(win))?;
                 self.resize_by_key(win, u16::from(e.state), rx, ry)?;
+            }
+        }
+        if e.detail == 3 {
+            // The right button on a dock tile inspects it; on the NeXT
+            // tile the first, on the recycler a new one at the end.
+            if let Some(i) = self.dock.iter().position(|t| t.win == e.event) {
+                let n = self.cfg.dock.len();
+                let target = match self.dock[i].kind {
+                    DockKind::App(entry) => Target::Tile(entry),
+                    DockKind::Next if n > 0 => Target::Tile(0),
+                    _ => Target::New(n),
+                };
+                return self.open_inspector(target);
             }
         }
         if e.detail != 1 {
@@ -2976,6 +3027,10 @@ impl Wm {
             self.draw_frame(i)
         } else if self.launcher.as_ref().is_some_and(|l| l.win == win) {
             self.draw_launcher()
+        } else if self.inspector.as_ref().is_some_and(|i| i.win == win) {
+            self.draw_inspector()
+        } else if self.tip.as_ref().is_some_and(|t| t.0 == win) {
+            self.draw_tip()
         } else {
             self.draw_panel()
         }
@@ -3034,6 +3089,13 @@ impl Wm {
             Event::MotionNotify(e) => self.motion(e)?,
             Event::Expose(e) if e.count == 0 => self.expose(e.window)?,
             Event::KeyPress(e) if self.launcher.is_some() => self.launcher_key(e)?,
+            Event::KeyPress(e) if self.inspector.is_some() => self.inspector_key(e)?,
+            Event::EnterNotify(e) => {
+                if let Some(i) = self.dock.iter().position(|t| t.win == e.event) {
+                    self.show_tip(i)?;
+                }
+            }
+            Event::LeaveNotify(e) if self.tip.is_some() && self.dock.iter().any(|t| t.win == e.event) => self.hide_tip()?,
             Event::KeyPress(e) => {
                 let state = u16::from(e.state);
                 if self.cmd_mask != 0 && state & self.cmd_mask != 0 {
