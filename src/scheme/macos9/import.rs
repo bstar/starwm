@@ -3,6 +3,8 @@
 //! has the screen fonts and the System's icons; its CD Extras folder the
 //! desktop pictures and patterns.
 
+#[path = "import/gif.rs"]
+pub mod gif;
 #[path = "import/hfs.rs"]
 pub mod hfs;
 #[path = "import/icon.rs"]
@@ -80,6 +82,10 @@ pub fn run(source: &Path, dest: &Path) -> Res<Summary> {
     match system_icons(&mut v, &dest.join("icons")) {
         Ok(n) => s.icons += n,
         Err(e) => s.skipped.push(format!("System: {e}")),
+    }
+    match strip_icons(&mut v, &dest.join("icons")) {
+        Ok(n) => s.icons += n,
+        Err(e) => s.skipped.push(format!("Control Strip icons: {e}")),
     }
     match pictures(&mut v, dest) {
         Ok(n) => s.backgrounds += n,
@@ -165,7 +171,41 @@ fn system_icons(v: &mut hfs::Volume, dir: &Path) -> Res<usize> {
     Ok(n)
 }
 
+/// Mac Help's picture of a piece of the Control Strip: its Remote Access
+/// module whole, and the Sound Volume one's speaker, which the picture
+/// cuts through just past its last column.
+const STRIP_PICTURE: &str = "System Folder/Help/Mac Help/nt/gfx/ntrmotstrip.gif";
+
+/// The modules' icons, by where they are in that picture: the left edge,
+/// and the columns of the icon that are its own.
+const STRIP_ICONS: [(&str, usize, usize); 2] = [("strip-remote-access", 18, 16), ("strip-sound", 46, 10)];
+
+/// The Control Strip's face, which fills out the cut-off speaker.
+const STRIP_FACE: [u8; 4] = [0xCC, 0xCC, 0xCC, 0xFF];
+
+fn strip_icons(v: &mut hfs::Volume, dir: &Path) -> Res<usize> {
+    let data = v.read(STRIP_PICTURE, 1 << 20)?;
+    let pic = gif::decode(&data).ok_or("not a GIF")?;
+    if (pic.w, pic.h) != (60, 24) {
+        return Err(format!("a picture of {}x{}, not 60x24", pic.w, pic.h).into());
+    }
+    let mut n = 0;
+    for (name, x0, cols) in STRIP_ICONS {
+        let mut px = Vec::with_capacity(16 * 16 * 4);
+        for y in 4..20 {
+            for x in x0..x0 + 16 {
+                let own = x < x0 + cols && x < pic.w;
+                px.extend_from_slice(if own { &pic.px[(y * pic.w + x) * 4..][..4] } else { &STRIP_FACE });
+            }
+        }
+        save_png(&dir.join(format!("{name}-16.png")), &crate::scheme::leopard::import::art::Rgba { w: 16, h: 16, px })?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// "Bubbles Bondi" as "bubbles-bondi"; "Lake-(1024x768)" as "lake".
+
 fn stem(name: &str) -> String {
     let base = match name.rfind("-(") {
         Some(i) if name.ends_with(')') => &name[..i],
