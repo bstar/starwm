@@ -169,7 +169,15 @@ fn kind(path: &Path, dir: bool) -> Kind {
 /// The icons a kind of file wears in an era, best first; the era's plain
 /// document is the last resort.
 fn icons(era: Era, k: Kind) -> &'static [&'static str] {
+    if era == Era::Mac9 {
+        return match k {
+            Kind::Folder => &["folder"],
+            Kind::Program => &["application"],
+            _ => &["document"],
+        };
+    }
     if era == Era::Hoary {
+
         return match k {
             Kind::Folder => &["gnome-fs-directory"],
             Kind::Program => &["gnome-fs-executable", "gnome-mime-application-x-executable"],

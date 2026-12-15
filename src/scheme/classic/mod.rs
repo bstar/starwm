@@ -20,6 +20,8 @@ pub enum Era {
     Hoary,
     /// Windows XP: Luna, its taskbar and its two-column Start menu.
     Xp,
+    /// Mac OS 9.2: Platinum, the menu bar and the Finder's desktop.
+    Mac9,
 }
 
 impl Era {
@@ -30,6 +32,7 @@ impl Era {
             Era::Nt4 => "winnt4",
             Era::Hoary => "hoary",
             Era::Xp => "winxp",
+            Era::Mac9 => "macos9",
         }
     }
 
@@ -39,6 +42,7 @@ impl Era {
             Era::Win98 => crate::config::data_dir("starwm/win98", "STARWM_WIN98_DATA"),
             Era::Hoary => crate::scheme::gnome::data_dir(),
             Era::Xp => crate::config::data_dir("starwm/winxp", "STARWM_WINXP_DATA"),
+            Era::Mac9 => crate::config::data_dir("starwm/macos9", "STARWM_MACOS9_DATA"),
             // NT 4.0's shell is Windows 95's, and so is its artwork: without
             // an import of its own it takes Windows 98's.
             Era::Nt4 => {
@@ -63,6 +67,15 @@ impl Era {
 
 fn import(era: Era, source: &std::path::Path) -> Result<(), String> {
     let dest = era.import_dir();
+    if era == Era::Mac9 {
+        let s = crate::scheme::macos9::import::run(source, &dest).map_err(|e| e.to_string())?;
+        println!("starwm: {} fonts, {} icons and {} backgrounds written to {}", s.fonts, s.icons, s.backgrounds, dest.display());
+        for line in &s.skipped {
+            eprintln!("starwm: skipped {line}");
+        }
+        return Ok(());
+    }
+
     let s = import::run(era, source, &dest).map_err(|e| e.to_string())?;
     println!(
         "starwm: {} fonts, {} cursors, {} icons, {} bitmaps and {} wallpapers written to {}",
@@ -211,5 +224,37 @@ pub const WINXP: super::Scheme = super::Scheme {
         select_bg: 0x316AC5,
         select_fg: 0xFFFFFF,
         font: "Tahoma",
+    },
+};
+
+pub const MACOS9: super::Scheme = super::Scheme {
+    id: "macos9",
+    name: "Mac OS 9",
+    nested_size: "1024x768",
+    run: || {
+        let mut w = wm::Wm::new(Era::Mac9)?;
+        crate::desktop::publish(&MACOS9);
+        w.run()?;
+        Ok(w.restart)
+    },
+    import: |s| import(Era::Mac9, s),
+    wallpapers: None,
+    data_dir: || Era::Mac9.data_dir(),
+    icon_dirs: &[("icons", "png"), ("backgrounds", "jpg"), ("backgrounds", "png")],
+    look: super::Look {
+        chrome: "macos9",
+        theme: "mac-os-9",
+        desktop: 0x31427B,
+        face: 0xDEDEDE,
+        light: 0xFFFFFF,
+        shadow: 0x9C9C9C,
+        text: 0x000000,
+        title_bg: 0xCECECE,
+        title_fg: 0x000000,
+        title_inactive_bg: 0xDEDEDE,
+        title_inactive_fg: 0x8C8C8C,
+        select_bg: 0x00639C,
+        select_fg: 0xFFFFFF,
+        font: "Charcoal",
     },
 };

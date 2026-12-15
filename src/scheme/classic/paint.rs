@@ -98,7 +98,31 @@ impl Pal {
                 border_a: 0xFFEC_E9D8,
                 border_i: 0xFFEC_E9D8,
             },
+            // Platinum: greys, black outlines and the blue of selection.
+            Era::Mac9 => Pal {
+                desktop: 0xFF31_427B,
+                face: 0xFFDE_DEDE,
+                light: 0xFFDE_DEDE,
+                hilight: 0xFFFF_FFFF,
+                shadow: 0xFF9C_9C9C,
+                dark: 0xFF00_0000,
+                text: 0xFF00_0000,
+                gray_text: 0xFF8C_8C8C,
+                cap_a: (0xFFCE_CECE, 0xFFCE_CECE),
+                cap_i: (0xFFDE_DEDE, 0xFFDE_DEDE),
+                cap_text_a: 0xFF00_0000,
+                cap_text_i: 0xFF8C_8C8C,
+                menu: 0xFFDE_DEDE,
+                menu_text: 0xFF00_0000,
+                hl: 0xFF00_639C,
+                hl_text: 0xFFFF_FFFF,
+                window: 0xFFFF_FFFF,
+                frame: 0xFF00_0000,
+                border_a: 0xFFCE_CECE,
+                border_i: 0xFFDE_DEDE,
+            },
             // Human's GTK colours: Clearlooks on a warm grey.
+
             Era::Hoary => Pal {
                 desktop: 0xFF2C_160A,
                 face: 0xFFEF_EBE7,

@@ -223,12 +223,13 @@ impl Wm {
         match self.era {
             Era::Hoary => (self.top_layout().menus, 0, PANEL_H),
             Era::Win31 => self.pm_titles(),
+            Era::Mac9 => (self.mac_bar().titles, 0, platinum::MENU_H),
             _ => (Vec::new(), 0, 0),
         }
     }
 
     /// The menu bar's menu that is open.
-    fn bar_open(&self) -> Option<usize> {
+    pub(super) fn bar_open(&self) -> Option<usize> {
         match self.menu.as_ref().map(|m| m.kind) {
             Some(MenuKind::Bar(k)) => Some(k),
             _ => None,
@@ -464,13 +465,17 @@ impl Wm {
         }
         let items = match (self.era, k) {
             (Era::Win31, _) => self.pm_menu(k),
+            (Era::Mac9, _) => self.mac_menu(k),
             (_, 0) => self.applications_menu(),
             (_, 1) => self.places_menu(),
             _ => self.gnome_system_menu(),
         };
         let (titles, top, h) = self.bar_titles();
         let Some(&(x, _)) = titles.get(k) else { return Ok(()) };
-        self.open_menu_kind(items, x, top + h, None, time, MenuKind::Bar(k))?;
+        // The Mac's menus hang from the menu bar's bottom line, and act on
+        // the window in front.
+        let (y, target) = if self.era == Era::Mac9 { (top + h - 1, self.focused) } else { (top + h, None) };
+        self.open_menu_kind(items, x, y, target, time, MenuKind::Bar(k))?;
         // The pointer may already be on it: a press-drag-release picks.
         if let Some(m) = self.menu.as_mut() {
             m.armed = false;
@@ -478,7 +483,7 @@ impl Wm {
         if self.era == Era::Win31 {
             return self.draw_progman();
         }
-        self.draw_panels()
+        self.draw_taskbar()
     }
 
     /// While a menu of the bar is open, moving onto another title opens
@@ -518,7 +523,8 @@ impl Wm {
     // ---- menus ------------------------------------------------------------
 
     /// Applications: the programs installed here, in GNOME's categories.
-    fn applications_menu(&mut self) -> Vec<MenuItem> {
+    pub(super) fn applications_menu(&mut self) -> Vec<MenuItem> {
+
         self.apps = apps::load_apps();
         const CATS: [(&str, &str); 8] = [
             ("Accessories", "gnome-util"),

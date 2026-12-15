@@ -56,6 +56,7 @@ pub fn config_path(era: Era) -> PathBuf {
         Era::Nt4 => crate::config::config_path("starwm/winnt4", "STARWM_WINNT4_CONFIG"),
         Era::Hoary => crate::config::config_path("starwm/hoary", "STARWM_HOARY_CONFIG"),
         Era::Xp => crate::config::config_path("starwm/winxp", "STARWM_WINXP_CONFIG"),
+        Era::Mac9 => crate::config::config_path("starwm/macos9", "STARWM_MACOS9_CONFIG"),
     }
 }
 
@@ -117,6 +118,11 @@ fn default_lines(era: Era) -> Vec<String> {
             }
             let mail = ["thunderbird", "evolution", "geary"].into_iter().find(|p| on_path(p));
             out.push(line("quick", "msimn-2", "E-mail", "", mail.map(str::to_string)));
+        }
+        Era::Mac9 => {
+            // The startup disk at the top right, the Trash at the bottom.
+            out.push(line("object", "hard-disk", "Macintosh HD", "", fm("/")));
+            out.push(line("object", "trash", "Trash", "", fm(&trash())));
         }
         Era::Hoary => {
             // Ubuntu's Nautilus shows no icons on the desktop.
@@ -182,6 +188,7 @@ fn header(era: Era) -> &'static str {
         Era::Nt4 => "# starwm configuration for the Windows NT 4.0 scheme\n",
         Era::Hoary => "# starwm configuration for the Ubuntu 5.04 scheme\n",
         Era::Xp => "# starwm configuration for the Windows XP scheme\n",
+        Era::Mac9 => "# starwm configuration for the Mac OS 9 scheme\n",
     }
 }
 
@@ -222,6 +229,14 @@ fn default_text(era: Era) -> String {
              #     program's themed icon, or a PNG. COMMAND is a command line, or\n\
              #     @desktop (show the desktop), @run, @shutdown, @help.\n",
         ),
+        Era::Mac9 => s.push_str(
+            "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+             #     An icon on the desktop, placed down the right edge in this order;\n\
+             #     the Trash goes to the bottom corner.\n\
+             #     ICON names an imported icon (see `starwm icons macos9`), a\n\
+             #     program's themed icon, or a PNG. COMMAND is a command line, or\n\
+             #     @desktop, @run, @shutdown, @help.\n",
+        ),
         _ => s.push_str(
             if era == Era::Xp {
                 "# color        = blue|homestead|metallic  Luna's colour: Default (blue), Olive Green,\n\
@@ -239,7 +254,7 @@ fn default_text(era: Era) -> String {
         );
     }
     match era {
-        Era::Win31 | Era::Hoary => {}
+        Era::Win31 | Era::Hoary | Era::Mac9 => {}
         _ => s.push_str(
             "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
              #     An icon on the desktop, placed down the left edge in this order.\n\
@@ -260,6 +275,7 @@ fn default_text(era: Era) -> String {
     s.push_str(match era {
         Era::Hoary => "wallpaper = warty-final-ubuntu\nwallpaper_style = stretch\n\n",
         Era::Xp => "wallpaper = bliss\nwallpaper_style = stretch\n\n",
+        Era::Mac9 => "wallpaper = mac-os-background\nwallpaper_style = stretch\n\n",
         _ => "wallpaper = none\n\n",
     });
     for l in default_lines(era) {
@@ -288,6 +304,7 @@ pub fn default_background(era: Era) -> u32 {
         Era::Win98 | Era::Nt4 => 0xFF00_8080,
         Era::Hoary => 0xFF2C_160A,
         Era::Xp => 0xFF00_4E98,
+        Era::Mac9 => 0xFF31_427B,
     }
 }
 
@@ -445,7 +462,8 @@ mod tests {
 
     #[test]
     fn defaults_parse() {
-        for era in [Era::Win31, Era::Win98, Era::Nt4, Era::Hoary, Era::Xp] {
+        for era in [Era::Win31, Era::Win98, Era::Nt4, Era::Hoary, Era::Xp, Era::Mac9] {
+
             let c = parse(era, &default_text(era));
             assert_eq!(c.background, default_background(era));
             assert_eq!(c.groups.is_empty(), era != Era::Win31);

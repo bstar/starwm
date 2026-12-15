@@ -482,7 +482,7 @@ pub fn run(era: Era, source: &Path, dest: &Path) -> Res<Summary> {
             &[("SHELL32.DLL", "shell32"), ("EXPLORER.EXE", "explorer"), ("USER32.DLL", "user"), ("PIFMGR.DLL", "pifmgr")],
         ),
         Era::Hoary => return Err("Ubuntu is imported by its own importer".into()),
-        Era::Xp => unreachable!(),
+        Era::Xp | Era::Mac9 => unreachable!(),
         Era::Win31 => (
             "USER.EXE",
             &["VGASYS.FON", "SSERIFE.FON", "SSERIFB.FON", "VGAFIX.FON", "COURE.FON", "SMALLE.FON"],
