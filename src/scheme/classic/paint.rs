@@ -121,6 +121,29 @@ impl Pal {
                 border_a: 0xFFCE_CECE,
                 border_i: 0xFFDE_DEDE,
             },
+            // KDE 3.4's Plastik colours, as SUSE shipped them.
+            Era::Suse => Pal {
+                desktop: 0xFF41_5A9C,
+                face: 0xFFEF_EFEF,
+                light: 0xFFFF_FFFF,
+                hilight: 0xFFFF_FFFF,
+                shadow: 0xFFA0_A0A0,
+                dark: 0xFF55_5555,
+                text: 0xFF00_0000,
+                gray_text: 0xFF91_9191,
+                cap_a: (0xFF41_8EDC, 0xFF41_8EDC),
+                cap_i: (0xFF9D_AABA, 0xFF9D_AABA),
+                cap_text_a: 0xFFFF_FFFF,
+                cap_text_i: 0xFFDD_DDDD,
+                menu: 0xFFEF_EFEF,
+                menu_text: 0xFF00_0000,
+                hl: 0xFF67_8DB2,
+                hl_text: 0xFFFF_FFFF,
+                window: 0xFFFF_FFFF,
+                frame: 0xFF00_0000,
+                border_a: 0xFF41_8EDC,
+                border_i: 0xFF9D_AABA,
+            },
             // Human's GTK colours: Clearlooks on a warm grey.
 
             Era::Hoary => Pal {

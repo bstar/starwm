@@ -8,8 +8,10 @@ use crate::metacity::{self, Button, Frame, State};
 
 /// Both panels: 24 pixels, "small" in gnome-panel 2.10.
 pub(super) const PANEL_H: i32 = 24;
-/// Metacity's default.
-const WORKSPACES: u32 = 4;
+/// The workspaces: Metacity's default four; SUSE set KDE up with two.
+pub(super) fn workspaces() -> u32 {
+    if era() == Era::Suse { 2 } else { 4 }
+}
 /// gnome-panel's "panel-foobar" icon size, for the Applications item.
 const FOOT: i32 = 20;
 /// A launcher, the volume and the wastebasket: a square the panel's height.
@@ -125,10 +127,15 @@ impl Wm {
         self.conn.map_window(bottom)?;
         self.top_panel = Some(top);
         self.taskbar = Some(Taskbar { win: bottom, hot: None, pressed: None, clock: clock_text() });
-        let n = self.atom("_NET_NUMBER_OF_DESKTOPS")?;
-        self.conn.change_property32(PropMode::REPLACE, self.root, n, AtomEnum::CARDINAL, &[WORKSPACES])?;
-        self.publish_ws()?;
+        self.publish_desktops()?;
         self.set_workarea()
+    }
+
+    /// How many workspaces there are, and which is shown, for pagers.
+    pub(super) fn publish_desktops(&self) -> Res<()> {
+        let n = self.atom("_NET_NUMBER_OF_DESKTOPS")?;
+        self.conn.change_property32(PropMode::REPLACE, self.root, n, AtomEnum::CARDINAL, &[workspaces()])?;
+        self.publish_ws()
     }
 
     fn atom(&self, name: &str) -> Res<Atom> {
@@ -173,9 +180,9 @@ impl Wm {
         let trash = self.sw - SLOT;
         // The pager: four cells the shape of the screen, a pixel apart.
         let cell = (PAGER_H - 2) * self.sw / self.sh.max(1);
-        let pager_w = WORKSPACES as i32 * (cell + 1) + 1;
+        let pager_w = workspaces() as i32 * (cell + 1) + 1;
         let pager_x = trash - 4 - pager_w;
-        let pager = (0..WORKSPACES as i32).map(|k| (pager_x + 1 + k * (cell + 1), cell)).collect();
+        let pager = (0..workspaces() as i32).map(|k| (pager_x + 1 + k * (cell + 1), cell)).collect();
         // The window list between Show Desktop and the pager's handle.
         let x0 = show + SLOT + GRIP;
         let room = pager_x - GRIP - 4 - x0;
@@ -700,10 +707,10 @@ impl Wm {
             if ws > 0 {
                 items.push(item("Move to Workspace _Left", "", Action::MoveTo(ws - 1)));
             }
-            if ws + 1 < WORKSPACES {
+            if ws + 1 < workspaces() {
                 items.push(item("Move to Workspace R_ight", "", Action::MoveTo(ws + 1)));
             }
-            let sub = (0..WORKSPACES)
+            let sub = (0..workspaces())
                 .filter(|&k| k != ws)
                 .map(|k| item(&format!("Workspace _{}", k + 1), "", Action::MoveTo(k)))
                 .collect();
@@ -818,7 +825,7 @@ impl Wm {
     // ---- workspaces -------------------------------------------------------
 
     pub(super) fn switch_ws(&mut self, k: u32) -> Res<()> {
-        if self.era != Era::Hoary || k >= WORKSPACES || k == WS.load(std::sync::atomic::Ordering::Relaxed) {
+        if !matches!(self.era, Era::Hoary | Era::Suse) || k >= workspaces() || k == WS.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
         WS.store(k, std::sync::atomic::Ordering::Relaxed);
@@ -832,7 +839,7 @@ impl Wm {
             self.show(i, v)?;
         }
         self.focus_top()?;
-        self.draw_panels()
+        self.draw_taskbar()
     }
 
     /// Show the workspace a window is on, before it comes forward.
@@ -854,13 +861,13 @@ impl Wm {
         if !v && self.focused == Some(win) {
             self.focus_top()?;
         }
-        self.draw_panels()
+        self.draw_taskbar()
     }
 
     /// Ctrl+Alt and an arrow: the workspace beside this one.
     pub(super) fn step_ws(&mut self, by: i32) -> Res<()> {
         let ws = WS.load(std::sync::atomic::Ordering::Relaxed) as i32 + by;
-        if (0..WORKSPACES as i32).contains(&ws) {
+        if (0..workspaces() as i32).contains(&ws) {
             self.switch_ws(ws as u32)?;
         }
         Ok(())

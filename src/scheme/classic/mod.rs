@@ -22,6 +22,9 @@ pub enum Era {
     Xp,
     /// Mac OS 9.2: Platinum, the menu bar and the Finder's desktop.
     Mac9,
+    /// SUSE Linux 9.3's KDE 3.4: Plastik frames, the kicker panel and its
+    /// K menu.
+    Suse,
 }
 
 impl Era {
@@ -33,6 +36,7 @@ impl Era {
             Era::Hoary => "hoary",
             Era::Xp => "winxp",
             Era::Mac9 => "macos9",
+            Era::Suse => "suse",
         }
     }
 
@@ -41,6 +45,7 @@ impl Era {
             Era::Win31 => crate::config::data_dir("starwm/win311", "STARWM_WIN311_DATA"),
             Era::Win98 => crate::config::data_dir("starwm/win98", "STARWM_WIN98_DATA"),
             Era::Hoary => crate::scheme::gnome::data_dir(),
+            Era::Suse => crate::scheme::suse::data_dir(),
             Era::Xp => crate::config::data_dir("starwm/winxp", "STARWM_WINXP_DATA"),
             Era::Mac9 => crate::config::data_dir("starwm/macos9", "STARWM_MACOS9_DATA"),
             // NT 4.0's shell is Windows 95's, and so is its artwork: without

@@ -14,6 +14,9 @@ use crate::apps::{self, App};
 mod gnome;
 mod luna;
 mod platinum;
+mod kicker;
+mod kmenu;
+mod plastik;
 mod strip;
 use strip::Strip;
 mod transfer;
@@ -109,6 +112,7 @@ fn era() -> Era {
         3 => Era::Hoary,
         4 => Era::Xp,
         5 => Era::Mac9,
+        6 => Era::Suse,
         _ => Era::Win98,
     }
 }
@@ -200,6 +204,8 @@ impl Client {
             (0, 0, 0, 0)
         } else if era() == Era::Hoary {
             meta(self.maximized).0
+        } else if let (Era::Suse, Some(p)) = (era(), plastik::get()) {
+            p.edges(self.maximized)
         } else if era() == Era::Xp {
             (luna::EDGE, luna::EDGE, luna::TOP, luna::EDGE)
         } else if era() == Era::Mac9 {
@@ -241,6 +247,8 @@ impl Client {
         match (era(), self.panel) {
             (Era::Hoary, true) => &[Btn::Menu, Btn::Close],
             (Era::Hoary, false) => &[Btn::Menu, Btn::Min, Btn::Max, Btn::Close],
+            (Era::Suse, true) => &[Btn::Menu, Btn::Close],
+            (Era::Suse, false) => &[Btn::Menu, Btn::Min, Btn::Max, Btn::Close],
             (Era::Win31, true) => &[Btn::Menu],
             (Era::Win31, false) => &[Btn::Menu, Btn::Min, Btn::Max],
             (Era::Mac9, false) => &[Btn::Close, Btn::Max, Btn::Min],
@@ -255,6 +263,9 @@ impl Client {
         if era() == Era::Hoary {
             let fw = self.fw();
             return meta(self.maximized).1.iter().find(|m| m.0 == b).map(|&(_, right, (x, y, w, h))| (if right { fw + x } else { x }, y, w, h));
+        }
+        if let (Era::Suse, Some(p)) = (era(), plastik::get()) {
+            return p.button_rect(self.fw(), self.maximized, b, all);
         }
         if era() == Era::Xp {
             return luna::button_rect(self.fw(), b, self.panel);
@@ -292,7 +303,7 @@ impl Client {
         if era() == Era::Xp {
             return self.deco() && !self.panel && luna::on_icon(ex, ey);
         }
-        !matches!(era(), Era::Win31 | Era::Hoary | Era::Mac9) && self.deco() && ex >= BX && ex < BX + 18 && ey >= BX && ey < BX + BAR
+        !matches!(era(), Era::Win31 | Era::Hoary | Era::Mac9 | Era::Suse) && self.deco() && ex >= BX && ex < BX + 18 && ey >= BX && ey < BX + BAR
     }
     /// Which way a press at a frame position sizes the window: (0, 0) when
     /// it is not on the sizing border.
@@ -307,7 +318,7 @@ impl Client {
         let (fw, fh) = (self.fw(), self.fh());
         let (l, r, t, b) = self.edges();
         // Metacity sizes from its thin borders and a strip along the top.
-        let edge = if era() == Era::Hoary { 4 } else { 5 };
+        let edge = if matches!(era(), Era::Hoary | Era::Suse) { 4 } else { 5 };
         if ex >= edge && ex < fw - edge && ey >= edge && ey < fh - edge {
             if ex >= l && ex < fw - r && ey >= t && ey < fh - b {
                 return (0, 0);
@@ -329,6 +340,7 @@ impl Client {
         let (l, r, t, _) = self.edges();
         let (top, bar) = match era() {
             Era::Hoary => (0, t),
+            Era::Suse => (if self.maximized { 0 } else { plastik::BORDER }, plastik::get().map_or(t, |p| p.title_h)),
             Era::Xp => (luna::EDGE, t - luna::EDGE),
             Era::Mac9 => (1, 20),
             _ => (BX, BAR),
@@ -517,6 +529,8 @@ enum Action {
     MoveTo(u32),
     /// GNOME: the workspace before or after this one.
     StepWorkspace(i32),
+    /// Show a workspace, counted from 0.
+    Workspace(u32),
     /// Windows 3.1: one of Program Manager's.
     Pm(PmOp),
     /// Mac OS 9's Application menu: hide every program but the one in
@@ -983,6 +997,8 @@ pub struct Wm {
     running: bool,
     /// Set when the loop ended because `starwm restart` asked for it.
     pub restart: bool,
+    /// A small face: the date under kicker's clock.
+    small: Option<Font>,
 }
 
 /// The screen fonts: MS Sans Serif 8 point, and the bold of the captions
@@ -990,11 +1006,12 @@ pub struct Wm {
 fn fonts(era: Era) -> (Font, Font) {
     let dir = era.data_dir().join("fonts");
     let fallback = include_str!("../../../fonts/helvR12.bdf");
-    if era == Era::Hoary {
-        // Sans 10 at 96 dots an inch, drawn as FreeType drew it then.
+    if matches!(era, Era::Hoary | Era::Suse) {
+        // Sans 10 at 96 dots an inch, drawn as FreeType drew it then: both
+        // GNOME 2.10 and SUSE's KDE 3.4 had Bitstream Vera as Sans.
         let load = |file: &str| {
             Font::freetype(&dir.join(file), 13.333).unwrap_or_else(|| {
-                eprintln!("starwm: no {file} in {} -- run `starwm import hoary <install CD>`", dir.display());
+                eprintln!("starwm: no {file} in {} -- run `starwm import {} <install CD>`", dir.display(), era.id());
                 Font::parse(fallback)
             })
         };
@@ -1030,7 +1047,11 @@ fn fonts(era: Era) -> (Font, Font) {
 
 /// The taskbar's height.
 fn task_h() -> i32 {
-    if era() == Era::Xp { luna::TASK_H } else { TASK_H }
+    match era() {
+        Era::Xp => luna::TASK_H,
+        Era::Suse => kicker::PANEL_H,
+        _ => TASK_H,
+    }
 }
 
 /// The clock of the tray.
@@ -1039,6 +1060,9 @@ fn clock_text() -> String {
         // GNOME's clock, with the date, in twelve hours as en_US had it.
         let s = strftime(c"%a %b %e, %l:%M %p");
         return s.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    if era() == Era::Suse {
+        return strftime(c"%H:%M");
     }
     strftime(c"%l:%M %p")
 }
@@ -1053,6 +1077,7 @@ impl Wm {
                 Era::Hoary => 3,
                 Era::Xp => 4,
                 Era::Mac9 => 5,
+                Era::Suse => 6,
             },
             std::sync::atomic::Ordering::Relaxed,
         );
@@ -1115,7 +1140,13 @@ impl Wm {
             bold,
             theme: None,
             luna: None,
-            label: if era == Era::Mac9 { Some(Font::load(&era.data_dir().join("fonts"), "Geneva", 10, include_str!("../../../fonts/helvR12.bdf"))) } else { None },
+            label: match era {
+                Era::Mac9 => Some(Font::load(&era.data_dir().join("fonts"), "Geneva", 10, include_str!("../../../fonts/helvR12.bdf"))),
+                // kicker's clock: the time large and bold.
+                Era::Suse => Font::freetype(&era.data_dir().join("fonts/VeraBd.ttf"), 16.0),
+                _ => None,
+            },
+            small: if era == Era::Suse { Font::freetype(&era.data_dir().join("fonts/Vera.ttf"), 9.333) } else { None },
             top_panel: None,
             arrow: NONE,
             sizers: HashMap::new(),
@@ -1156,6 +1187,11 @@ impl Wm {
         if era == Era::Hoary {
             wm.load_theme();
         }
+        if era == Era::Suse {
+            let kde = wm.assets.dir.join("kde");
+            let read = |f: &str| std::fs::read_to_string(kde.join(f)).unwrap_or_default();
+            plastik::init(&read("kdeglobals"), &read("SuSE.kcsrc"), &wm.bold);
+        }
         if era == Era::Xp {
             wm.luna = luna::Luna::load(&wm.assets.dir, &wm.cfg.color);
             if let Some(l) = &wm.luna {
@@ -1169,6 +1205,8 @@ impl Wm {
         wm.set_wallpaper()?;
         if era == Era::Hoary {
             wm.create_panels()?;
+        } else if era == Era::Suse {
+            wm.create_kicker()?;
         } else if era == Era::Mac9 {
             wm.create_menubar()?;
             if wm.cfg.control_strip {
@@ -1314,7 +1352,7 @@ impl Wm {
     /// the top; Metacity keeps the frame below the top panel.
     fn lowest_y(&self) -> i32 {
         match self.era {
-            Era::Hoary | Era::Mac9 => self.work_top(),
+            Era::Hoary | Era::Mac9 | Era::Suse => self.work_top(),
             _ => -BX,
         }
     }
@@ -1372,7 +1410,7 @@ impl Wm {
             self.conn.create_glyph_cursor(c, font, font, glyph, glyph + 1, 0, 0, 0, 0xFFFF, 0xFFFF, 0xFFFF)?;
             Ok(c)
         };
-        if self.era == Era::Hoary {
+        if matches!(self.era, Era::Hoary | Era::Suse) {
             // X's own cursor names, one for each side and corner.
             let mut made = Vec::new();
             for (dir, name, glyph) in [
@@ -1552,7 +1590,26 @@ impl Wm {
                 (0xff53, ca, Action::StepWorkspace(1)),  // Right
             ]);
         }
-        if self.cfg.win_keys && self.era != Era::Hoary {
+        if self.era == Era::Suse {
+            // KWin's and kicker's keys, as KDE 3.4 set them.
+            let ca = ctrl | alt;
+            wanted.extend([
+                (0xffbe, alt, Action::Start),            // F1: the K menu
+                (0xffbf, alt, Action::Run),              // F2
+                (0xffc0, alt, Action::SystemMenu),       // F3: Window Operations
+                (0xffc1, alt, Action::Close),            // F4
+                (0xff09, alt, Action::NextWindow),       // Tab
+                (0xff09, alt | u16::from(ModMask::SHIFT), Action::SwitchBack),
+                (0xfe20, alt | u16::from(ModMask::SHIFT), Action::SwitchBack),
+                ('d' as u32, ca, Action::ShowDesktop),
+                (0xff09, ctrl, Action::StepWorkspace(1)), // Ctrl+Tab
+                (0xff09, ctrl | u16::from(ModMask::SHIFT), Action::StepWorkspace(-1)),
+                (0xfe20, ctrl | u16::from(ModMask::SHIFT), Action::StepWorkspace(-1)),
+                (0xffbe, ctrl, Action::Workspace(0)),    // Ctrl+F1
+                (0xffbf, ctrl, Action::Workspace(1)),    // Ctrl+F2
+            ]);
+        }
+        if self.cfg.win_keys && !matches!(self.era, Era::Hoary | Era::Suse) {
             wanted.extend([
                 (0xffc1, alt, Action::Close),          // F4
                 (0xff09, alt, Action::NextWindow),     // Tab
@@ -1964,6 +2021,12 @@ impl Wm {
             let top = self.work_top();
             return (0, top, self.sw - l - r, self.work_bottom() - top - t - b);
         }
+        if let (Era::Suse, Some(p)) = (self.era, plastik::get()) {
+            // KWin: the frame's sides off the screen, its title bar along
+            // the top.
+            let (l, r, t, b) = p.edges(true);
+            return (0, 0, self.sw - l - r, self.work_bottom() - t - b);
+        }
         if self.era == Era::Mac9 {
             // The Zoom box: the whole screen under the menu bar, a little
             // in from its edges.
@@ -2179,6 +2242,9 @@ impl Wm {
         if self.era == Era::Mac9 {
             return self.paint_platinum(img, ox, oy, c, active);
         }
+        if self.era == Era::Suse {
+            return self.paint_plastik(img, ox, oy, c, active);
+        }
         let p = self.pal;
         let (fw, fh) = (c.fw(), c.fh());
         if self.era == Era::Win31 {
@@ -2328,7 +2394,7 @@ impl Wm {
     fn draw_frame(&mut self, i: usize) -> Res<()> {
         let c = &self.clients[i];
         if !c.deco() || !c.visible() {
-            if matches!(self.era, Era::Xp | Era::Mac9) && c.visible() {
+            if matches!(self.era, Era::Xp | Era::Mac9 | Era::Suse) && c.visible() {
                 self.unround(c.frame)?;
             }
             return Ok(());
@@ -2350,6 +2416,9 @@ impl Wm {
         }
         if self.era == Era::Mac9 {
             self.shadow_shape(frame, fw, fh)?;
+        }
+        if self.era == Era::Suse {
+            self.plastik_shape(frame, fw, fh, c.maximized)?;
         }
         strips.push((img, 0, 0));
         let (left, right, _, bottom) = c.edges();
@@ -2423,6 +2492,7 @@ impl Wm {
             // The window Program Manager shows for a program with no icon.
             Era::Win31 => "progman-2",
             Era::Hoary => "gnome-mime-application-x-executable",
+            Era::Suse => "exec",
             Era::Mac9 => "application",
             _ => "shell32-3",
 
@@ -2835,6 +2905,9 @@ impl Wm {
         if self.era == Era::Xp {
             return luna::hit(&self.tb_layout(), ex, ey);
         }
+        if self.era == Era::Suse {
+            return self.kicker_hit(ex, ey);
+        }
         if !(4..4 + TB_BTN_H).contains(&ey) && !(ey >= 2 && ex < 2 + START_W) {
             return None;
         }
@@ -2858,6 +2931,9 @@ impl Wm {
     fn draw_taskbar(&mut self) -> Res<()> {
         if self.era == Era::Hoary {
             return self.draw_panels();
+        }
+        if self.era == Era::Suse {
+            return self.draw_kicker();
         }
         if self.era == Era::Mac9 {
             return self.draw_menubar();
@@ -2941,6 +3017,9 @@ impl Wm {
         if self.era == Era::Hoary {
             return self.panel_fire(hit);
         }
+        if self.era == Era::Suse {
+            return self.kicker_fire(hit);
+        }
         if self.era == Era::Mac9 {
             // Its menus open on the press.
             return Ok(());
@@ -2996,6 +3075,11 @@ impl Wm {
         }
         if self.taskbar.is_none() {
             return Ok(());
+        }
+        if self.era == Era::Suse {
+            let items = self.k_menu_items();
+            self.open_menu_kind(items, 0, self.sh - task_h(), None, CURRENT_TIME, MenuKind::Start)?;
+            return self.draw_taskbar();
         }
         if self.era == Era::Xp && self.luna.is_some() {
             let items = self.panel_items();
@@ -3942,6 +4026,7 @@ impl Wm {
                 }
             }
             Action::StepWorkspace(by) => self.step_ws(by)?,
+            Action::Workspace(k) => self.switch_ws(k)?,
         }
         Ok(())
     }
@@ -3952,6 +4037,8 @@ impl Wm {
         match kind {
             _ if era() == Era::Hoary && it.label.is_empty() => gnome::SEP,
             _ if era() == Era::Hoary => gnome::ROW.load(std::sync::atomic::Ordering::Relaxed),
+            _ if era() == Era::Suse && it.label.is_empty() => kmenu::SEP,
+            _ if era() == Era::Suse => kmenu::ROW,
             _ if era() == Era::Mac9 && it.label.is_empty() => platinum::SEP,
             _ if era() == Era::Mac9 => platinum::ROW,
             _ if era() == Era::Win31 && it.label.is_empty() => MENU_SEP31,
@@ -3980,6 +4067,9 @@ impl Wm {
     fn menu_size(&self, kind: MenuKind, top: bool, items: &[MenuItem]) -> (i32, i32) {
         if self.era == Era::Hoary {
             return (self.gnome_menu_width(items).max(100), Self::items_h(kind, top, items) + 2 * gnome::MENU_Y);
+        }
+        if self.era == Era::Suse {
+            return self.k_menu_size(kind, top, items);
         }
         if self.era == Era::Xp && kind == MenuKind::Start && top && luna::is_panel(items) {
             return (luna::PANEL_W, self.panel_layout(items).1);
@@ -4014,6 +4104,9 @@ impl Wm {
     fn system_menu(&self, win: Window) -> Vec<MenuItem> {
         if self.era == Era::Hoary {
             return self.gnome_window_menu(win);
+        }
+        if self.era == Era::Suse {
+            return self.kde_window_menu(win);
         }
         if self.era == Era::Mac9 {
             return self.mac_window_menu(win);
@@ -4054,6 +4147,9 @@ impl Wm {
     fn desktop_menu(&self) -> Vec<MenuItem> {
         if self.era == Era::Hoary {
             return self.gnome_desktop_menu();
+        }
+        if self.era == Era::Suse {
+            return self.kde_desktop_menu();
         }
         if self.era == Era::Win31 {
             return vec![self.wallpaper_menu(), MenuItem { icon: String::new(), ..self.scheme_menu() }];
@@ -4311,6 +4407,7 @@ impl Wm {
     fn menu_pad(&self) -> i32 {
         match self.era {
             Era::Hoary => gnome::MENU_Y,
+            Era::Suse => kmenu::PAD,
             Era::Win31 | Era::Mac9 => 1,
             _ => 3,
         }
@@ -4366,6 +4463,9 @@ impl Wm {
     fn render_menu(&mut self, kind: MenuKind, top: bool, items: &[MenuItem], w: i32, h: i32, hl: Option<usize>) -> Image {
         if self.era == Era::Hoary {
             return self.render_gnome_menu(items, w, h, hl);
+        }
+        if self.era == Era::Suse {
+            return self.render_k_menu(kind, top, items, w, h, hl);
         }
         if self.era == Era::Win31 {
             return self.render_menu31(items, w, h, hl);

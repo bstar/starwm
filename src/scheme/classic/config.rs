@@ -59,6 +59,7 @@ pub fn config_path(era: Era) -> PathBuf {
         Era::Hoary => crate::config::config_path("starwm/hoary", "STARWM_HOARY_CONFIG"),
         Era::Xp => crate::config::config_path("starwm/winxp", "STARWM_WINXP_CONFIG"),
         Era::Mac9 => crate::config::config_path("starwm/macos9", "STARWM_MACOS9_CONFIG"),
+        Era::Suse => crate::config::config_path("starwm/suse", "STARWM_SUSE_CONFIG"),
     }
 }
 
@@ -138,6 +139,29 @@ fn default_lines(era: Era) -> Vec<String> {
             out.push(line("quick", "evolution", "Evolution Mail", "", mail.map(str::to_string)));
             out.push(line("quick", "gnome-help", "Help", "", Some("@help".into())));
         }
+        Era::Suse => {
+            // SUSE's desktop: the Trash, SUSE's web site, Firefox, the
+            // office suite and My Computer, along the top.
+            out.push(line("object", "trashcan_empty", "Trash", "", fm(&trash())));
+            out.push(line("object", "suse", "SUSE", "", browser.map(|(b, _)| format!("{b} https://www.opensuse.org"))));
+            if let Some((cmd, classes)) = browser {
+                out.push(line("object", "firefox", "Firefox", classes, Some(cmd.to_string())));
+            }
+            let office = ["libreoffice", "soffice", "ooffice"].into_iter().find(|p| on_path(p));
+            out.push(line("object", "openoffice", "Office", "libreoffice,soffice", office.map(str::to_string)));
+            out.push(line("object", "mycomp", "My Computer", "", fm("/")));
+            // The panel's launchers, after the K menu.
+            out.push(line("quick", "kfm_home", "Home", "", fm(&home.display().to_string())));
+            if let Some((cmd, classes)) = term {
+                out.push(line("quick", "konsole", "Terminal", classes, Some(cmd.to_string())));
+            }
+            out.push(line("quick", "susehelpcenter", "SUSE Help Center", "", Some("@help".into())));
+            if let Some((cmd, classes)) = browser {
+                out.push(line("quick", "konqueror", "Web Browser", classes, Some(cmd.to_string())));
+            }
+            let mail = ["thunderbird", "evolution", "geary"].into_iter().find(|p| on_path(p));
+            out.push(line("quick", "kontact", "Kontact", "", mail.map(str::to_string)));
+        }
         Era::Win31 => {
             // SETUP.INF's groups, with what of each there is here.
             out.push("group Main".into());
@@ -191,6 +215,7 @@ fn header(era: Era) -> &'static str {
         Era::Hoary => "# starwm configuration for the Ubuntu 5.04 scheme\n",
         Era::Xp => "# starwm configuration for the Windows XP scheme\n",
         Era::Mac9 => "# starwm configuration for the Mac OS 9 scheme\n",
+        Era::Suse => "# starwm configuration for the SUSE Linux 9.3 scheme\n",
     }
 }
 
@@ -221,6 +246,15 @@ fn default_text(era: Era) -> String {
              #     a program's themed icon, or a PNG. COMMAND is a command line, or\n\
              #     @tasks (the Task List), @run, @shutdown, @properties (this\n\
              #     file), @none.\n",
+        ),
+        Era::Suse => s.push_str(
+            "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+             #     An icon on the desktop, placed along the top in this order.\n\
+             # quick ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+             #     A launcher on the panel, after the K menu.\n\
+             #     ICON names an imported icon (see `starwm icons suse`), a\n\
+             #     program's themed icon, or a PNG. COMMAND is a command line, or\n\
+             #     @desktop (show the desktop), @run, @shutdown, @help.\n",
         ),
         Era::Hoary => s.push_str(
             "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
@@ -257,7 +291,7 @@ fn default_text(era: Era) -> String {
         );
     }
     match era {
-        Era::Win31 | Era::Hoary | Era::Mac9 => {}
+        Era::Win31 | Era::Hoary | Era::Mac9 | Era::Suse => {}
         _ => s.push_str(
             "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
              #     An icon on the desktop, placed down the left edge in this order.\n\
@@ -279,6 +313,7 @@ fn default_text(era: Era) -> String {
         Era::Hoary => "wallpaper = warty-final-ubuntu\nwallpaper_style = stretch\n\n",
         Era::Xp => "wallpaper = bliss\nwallpaper_style = stretch\n\n",
         Era::Mac9 => "wallpaper = mac-os-background\nwallpaper_style = stretch\n\n",
+        Era::Suse => "wallpaper = suse-1600x1200\nwallpaper_style = stretch\n\n",
         _ => "wallpaper = none\n\n",
     });
     for l in default_lines(era) {
@@ -308,6 +343,7 @@ pub fn default_background(era: Era) -> u32 {
         Era::Hoary => 0xFF2C_160A,
         Era::Xp => 0xFF00_4E98,
         Era::Mac9 => 0xFF31_427B,
+        Era::Suse => 0xFF41_5A9C,
     }
 }
 
