@@ -170,7 +170,7 @@ fn default_dock() -> Vec<(&'static str, Option<(String, String)>)> {
     ]
 }
 
-fn default_text() -> String {
+pub fn default_text() -> String {
     let mut s = String::from(
         "# starwm configuration\n\
          #\n\

@@ -409,6 +409,8 @@ enum Action {
     Activate(Window),
     CloseAll(Vec<Window>),
     Open(ObjRef),
+    /// Open the settings window.
+    Settings,
     /// Become another scheme.
     Scheme(&'static str),
     /// Change a setting and save it.
@@ -609,6 +611,12 @@ pub(crate) fn spawn(cmd: &str) {
         }
         Err(e) => eprintln!("starwm: cannot run `{cmd}`: {e}"),
     }
+}
+
+/// The face of its dialogs, regular and for headings, for `starwm settings`.
+pub(crate) fn ui_fonts() -> (Font, Font) {
+    let cfg = config::load();
+    (fonts(&cfg), fonts(&cfg))
 }
 
 fn fonts(cfg: &Config) -> Font {
@@ -3205,6 +3213,7 @@ impl Wm {
                 }
             }
             Action::Start => self.toggle_start()?,
+            Action::Settings => spawn(&crate::scheme::settings_command(super::SCHEME.id)),
             Action::ShowDesktop => {
                 let up = self.showing();
                 if up.is_empty() && !self.shown_desktop.is_empty() {
@@ -3356,6 +3365,7 @@ impl Wm {
             separator(),
             self.background_menu(),
             self.scheme_menu(),
+            item("Personalize", "", Action::Settings),
             separator(),
             item("Shut down", "", Action::LogOff),
         ]);

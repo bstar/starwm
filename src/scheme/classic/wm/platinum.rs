@@ -547,6 +547,8 @@ impl Wm {
             self.mac_pictures("Change Desktop Background"),
             self.desk_dir_menu(),
             MenuItem { icon: String::new(), ..self.scheme_menu() },
+            separator(),
+            item("Preferences...", "", Action::Properties),
         ]
     }
 

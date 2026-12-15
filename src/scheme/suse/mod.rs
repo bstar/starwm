@@ -41,6 +41,7 @@ pub const SUSE: super::Scheme = super::Scheme {
     wallpapers: None,
     data_dir,
     icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
+    settings: || { use super::classic::{config, wm, Era}; super::Settings { path: config::config_path(Era::Suse), template: config::default_text(Era::Suse), fonts: wm::ui_fonts(Era::Suse) } },
     // SuSE.kcsrc, SUSE's KDE colours.
     look: super::Look {
         chrome: "suse",

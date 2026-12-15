@@ -314,6 +314,8 @@ enum Action {
     Cascade,
     ShutDown,
     Open(ObjRef),
+    /// Open the settings window.
+    Settings,
     /// Become another scheme.
     Scheme(&'static str),
     /// Write a setting to the config file and apply it.
@@ -517,6 +519,12 @@ fn spawn(cmd: &str) {
 }
 
 /// The date and time the WarpCenter shows.
+/// The regular and the bold face of its dialogs, for `starwm settings`.
+pub(crate) fn ui_fonts() -> (Font, Font) {
+    let (bold, regular) = fonts(&config::load());
+    (regular, bold)
+}
+
 /// The bold and the regular font: the outlines when `smooth_fonts` asks for
 /// them and they are there, else the screen fonts.
 fn fonts(cfg: &Config) -> (Font, Font) {
@@ -2441,6 +2449,7 @@ impl Wm {
                 }
             }
             Action::Open(r) => self.open_object(r)?,
+            Action::Settings => spawn(&crate::scheme::settings_command(super::SCHEME.id)),
             Action::Set(key, value) => {
                 config::save_setting(key, &value);
                 match key {
@@ -2538,6 +2547,7 @@ impl Wm {
                     .map(|(id, name, current)| MenuItem { enabled: !current, ..item(name, "", Action::Scheme(id)) })
                     .collect(),
             },
+            item("Settings...", "", Action::Settings),
             separator(),
             item("Shut down...", "", Action::ShutDown),
         ]);

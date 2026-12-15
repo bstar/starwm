@@ -221,7 +221,7 @@ fn header(era: Era) -> &'static str {
     }
 }
 
-fn default_text(era: Era) -> String {
+pub fn default_text(era: Era) -> String {
     let mut s = String::from(header(era));
     s.push_str(
         "#\n\

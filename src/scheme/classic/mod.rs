@@ -118,6 +118,7 @@ pub const WIN311: super::Scheme = super::Scheme {
     wallpapers: Some(|s| wallpapers(Era::Win31, s)),
     data_dir: || Era::Win31.data_dir(),
     icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
+    settings: || super::Settings { path: config::config_path(Era::Win31), template: config::default_text(Era::Win31), fonts: wm::ui_fonts(Era::Win31) },
     look: super::Look {
         chrome: "win311",
         theme: "windows-311",
@@ -150,6 +151,7 @@ pub const WIN98: super::Scheme = super::Scheme {
     wallpapers: Some(|s| wallpapers(Era::Win98, s)),
     data_dir: || Era::Win98.data_dir(),
     icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
+    settings: || super::Settings { path: config::config_path(Era::Win98), template: config::default_text(Era::Win98), fonts: wm::ui_fonts(Era::Win98) },
     look: super::Look {
         chrome: "win98",
         theme: "windows-98",
@@ -182,6 +184,7 @@ pub const WINNT4: super::Scheme = super::Scheme {
     wallpapers: Some(|s| wallpapers(Era::Nt4, s)),
     data_dir: || Era::Nt4.data_dir(),
     icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
+    settings: || super::Settings { path: config::config_path(Era::Nt4), template: config::default_text(Era::Nt4), fonts: wm::ui_fonts(Era::Nt4) },
     look: super::Look {
         chrome: "winnt4",
         theme: "windows-nt4",
@@ -214,6 +217,7 @@ pub const WINXP: super::Scheme = super::Scheme {
     wallpapers: None,
     data_dir: || Era::Xp.data_dir(),
     icon_dirs: &[("icons", "png"), ("backgrounds", "jpg"), ("backgrounds", "png"), ("usertiles", "png")],
+    settings: || super::Settings { path: config::config_path(Era::Xp), template: config::default_text(Era::Xp), fonts: wm::ui_fonts(Era::Xp) },
     look: super::Look {
         chrome: "winxp",
         theme: "windows-xp",
@@ -246,6 +250,7 @@ pub const MACOS9: super::Scheme = super::Scheme {
     wallpapers: None,
     data_dir: || Era::Mac9.data_dir(),
     icon_dirs: &[("icons", "png"), ("backgrounds", "jpg"), ("backgrounds", "png")],
+    settings: || super::Settings { path: config::config_path(Era::Mac9), template: config::default_text(Era::Mac9), fonts: wm::ui_fonts(Era::Mac9) },
     look: super::Look {
         chrome: "macos9",
         theme: "mac-os-9",

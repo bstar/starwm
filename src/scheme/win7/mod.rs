@@ -44,6 +44,7 @@ pub const SCHEME: Scheme = Scheme {
     wallpapers: None,
     data_dir,
     icon_dirs: &[("icons", "png"), ("backgrounds", "jpg")],
+    settings: || super::Settings { path: config::config_path(), template: config::default_text(), fonts: wm::ui_fonts() },
     look: Look {
         chrome: "win7",
         theme: "windows-7",

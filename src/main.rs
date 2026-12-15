@@ -13,6 +13,7 @@ mod metacity;
 mod hostenv;
 mod refresh;
 mod scheme;
+mod settings;
 mod wl;
 
 use scheme::{Scheme, SCHEMES};
@@ -45,6 +46,8 @@ usage:
                               automatically)
   starwm bus-proxy SOCKET     serve the session bus without the desktop portal
                               (started automatically)
+  starwm settings [SCHEME]    edit the running scheme's settings in a window of
+                              its own look (the desktop's menu opens it)
   starwm restart              restart the window manager on $DISPLAY in
                               place (new build or config); windows stay open
   starwm help
@@ -246,6 +249,10 @@ fn main() -> ExitCode {
         Some("clipboard") => match clipboard::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("clipboard: {e}")),
+        },
+        Some("settings") => match settings::run(args.get(1).map(String::as_str)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(format!("settings: {e}")),
         },
         Some("restart") => match request_restart() {
             Ok(()) => ExitCode::SUCCESS,

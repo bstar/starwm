@@ -80,7 +80,7 @@ fn default_objects() -> Vec<(&'static str, &'static str, &'static str, Option<(S
     ]
 }
 
-fn default_text() -> String {
+pub fn default_text() -> String {
     let mut s = String::from(
         "# starwm configuration for the OS/2 Warp scheme\n\
          #\n\

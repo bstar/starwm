@@ -359,6 +359,8 @@ enum Action {
     KeepInDock(String),
     RemoveFromDock(usize),
     Preferences,
+    /// Open the settings window.
+    Settings,
     NewFinderWindow,
     LogOff,
     RestartDesktop,
@@ -512,6 +514,16 @@ fn clock_text() -> String {
 /// quarter of a pixel above.
 fn load_font(name: &str, em: f32, lcd: bool, rise: f32) -> Option<Font> {
     Font::quartz(&config::data_dir().join("fonts").join(name), em, lcd, rise)
+}
+
+/// Lucida Grande and its bold, for `starwm settings`.
+pub(crate) fn ui_fonts() -> (Font, Font) {
+    let cfg = config::load();
+    let em = cfg.font_size;
+    (
+        load_font("LucidaGrande.ttf", em, cfg.lcd_smoothing, 0.0).unwrap_or_else(fallback_font),
+        load_font("LucidaGrande-Bold.ttf", em, cfg.lcd_smoothing, 0.0).unwrap_or_else(fallback_font),
+    )
 }
 
 fn fallback_font() -> Font {
@@ -2619,7 +2631,7 @@ impl Wm {
             separator(),
             item("Clean Up", "", Action::CleanUp),
             separator(),
-            item("Edit Settings File\u{2026}", "", Action::OpenPath(config::config_path().to_string_lossy().into_owned())),
+            item("Desktop Settings\u{2026}", "", Action::Settings),
             self.scheme_menu(),
         ]
     }
@@ -3744,7 +3756,7 @@ impl Wm {
                 let mag = if self.cfg.magnification { "Turn Magnification Off" } else { "Turn Magnification On" };
                 items.push(MenuItem { enabled: self.glass(), ..item(mag, "", Action::ToggleMagnification) });
                 items.push(separator());
-                items.push(item("Dock Preferences\u{2026}", "", Action::OpenPath(config::config_path().to_string_lossy().into_owned())));
+                items.push(item("Dock Preferences\u{2026}", "", Action::Settings));
                 items.push(separator());
                 items.push(self.scheme_menu());
             }
@@ -4412,9 +4424,10 @@ impl Wm {
                     .find(|p| crate::config::on_path(p));
                 match found {
                     Some(p) => spawn(p),
-                    None => open_path(&config::config_path().to_string_lossy()),
+                    None => spawn(&crate::scheme::settings_command(super::SCHEME.id)),
                 }
             }
+            Action::Settings => spawn(&crate::scheme::settings_command(super::SCHEME.id)),
             Action::NewFinderWindow => open_path(&crate::config::home().to_string_lossy()),
             Action::LogOff => self.running = false,
             Action::RestartDesktop => {

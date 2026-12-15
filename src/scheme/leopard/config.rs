@@ -216,7 +216,7 @@ fn default_lines() -> Vec<String> {
     out
 }
 
-fn default_text() -> String {
+pub fn default_text() -> String {
     let mut s = String::from(
         "# starwm configuration for the Mac OS X Leopard scheme\n\
          #\n\

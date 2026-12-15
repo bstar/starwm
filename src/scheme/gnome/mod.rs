@@ -41,6 +41,7 @@ pub const HOARY: super::Scheme = super::Scheme {
     wallpapers: None,
     data_dir,
     icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
+    settings: || { use super::classic::{config, wm, Era}; super::Settings { path: config::config_path(Era::Hoary), template: config::default_text(Era::Hoary), fonts: wm::ui_fonts(Era::Hoary) } },
     look: super::Look {
         chrome: "hoary",
         theme: "ubuntu-human",

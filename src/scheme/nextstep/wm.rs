@@ -265,6 +265,8 @@ enum Action {
     LogOut,
     Launcher,
     DockInspector,
+    /// Open the settings window.
+    Preferences,
     FullScreen,
     /// Become another scheme.
     Scheme(&'static str),
@@ -501,6 +503,7 @@ fn main_menu(mut items: Vec<MenuItem>) -> Vec<MenuItem> {
                 .map(|(id, name, current)| MenuItem { enabled: !current, ..item(name, "", Action::Scheme(id)) })
                 .collect(),
         },
+        item("Preferences...", "", Action::Preferences),
         item("Dock Inspector...", "", Action::DockInspector),
         item("Hide", "h", Action::Hide),
     ]);
@@ -2202,6 +2205,7 @@ impl Wm {
                 }
             }
             Action::Launcher => self.toggle_launcher()?,
+            Action::Preferences => spawn(&crate::scheme::settings_command(super::SCHEME.id)),
             Action::DockInspector => {
                 let target = if self.cfg.dock.is_empty() { Target::New(0) } else { Target::Tile(0) };
                 self.open_inspector(target)?
@@ -3251,6 +3255,17 @@ fn xsettings(strings: &[(&str, &str)]) -> Vec<u8> {
         pad(&mut b);
     }
     b
+}
+
+/// The regular and the bold face of its panels, for `starwm settings`.
+pub(crate) fn ui_fonts() -> (Font, Font) {
+    let cfg = config::load();
+    let fonts = config::data_dir().join("fonts");
+    let bold = smooth_font(&cfg, &fonts, "Helvetica-Bold", "Helvetica:bold")
+        .unwrap_or_else(|| Font::load(&fonts, "Helvetica-Bold", 12, include_str!("../../../fonts/helvB12.bdf")));
+    let regular = smooth_font(&cfg, &fonts, "Helvetica", "Helvetica")
+        .unwrap_or_else(|| Font::load(&fonts, "Helvetica", 12, include_str!("../../../fonts/helvR12.bdf")));
+    (regular, bold)
 }
 
 /// The outline font `name` for the window manager's own text when

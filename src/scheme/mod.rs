@@ -45,6 +45,16 @@ pub struct Scheme {
     /// `starwm icons`.
     pub icon_dirs: &'static [(&'static str, &'static str)],
     pub look: Look,
+    /// What `starwm settings` needs to edit it, read only when asked for.
+    pub settings: fn() -> Settings,
+}
+
+/// A scheme's config file, the template that documents it, and the regular
+/// and the bold face of its dialogs.
+pub struct Settings {
+    pub path: PathBuf,
+    pub template: String,
+    pub fonts: (crate::bdf::Font, crate::bdf::Font),
 }
 
 /// The scheme's colours and face in terms any program can use, published to
@@ -117,6 +127,13 @@ pub fn choose(s: &Scheme) -> std::io::Result<()> {
 /// one running).
 pub fn menu(running: &str) -> impl Iterator<Item = (&'static str, &'static str, bool)> + '_ {
     SCHEMES.iter().map(move |s| (s.id, s.name, s.id == running))
+}
+
+/// The shell command that opens the settings window for scheme `id`,
+/// for a desktop's menu to run.
+pub fn settings_command(id: &str) -> String {
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "starwm".into());
+    format!("'{}' settings {id}", exe.replace('\'', "'\\''"))
 }
 
 /// Remember `id` as the scheme to run, so that the restart that follows

@@ -24,6 +24,7 @@ pub const SCHEME: Scheme = Scheme {
     wallpapers: None,
     data_dir: config::data_dir,
     icon_dirs: &[("apps", "tiff"), ("system", "tiff")],
+    settings: || super::Settings { path: config::config_path(), template: config::default_text(), fonts: wm::ui_fonts() },
     look: Look {
         chrome: "nextstep",
         theme: "nextstep",

@@ -179,6 +179,7 @@ impl Wm {
             MenuItem { icon: "background".into(), ..self.wallpaper_menu() },
             self.desk_dir_menu(),
             MenuItem { icon: "colorize".into(), ..self.scheme_menu() },
+            entry("configure", "Configure Desktop...", Some(Action::Properties), Vec::new()),
             separator(),
             entry("lock", "Lock Session", Some(Action::Command("loginctl lock-session".into())), Vec::new()),
             entry("exit", &format!("Log Out \"{user}\"..."), Some(Action::LogOff), Vec::new()),

@@ -507,7 +507,7 @@ enum Action {
     Run,
     Tasks,
     Help,
-    /// Taskbar properties: the configuration file.
+    /// Properties: the settings window.
     Properties,
     /// Alt+Shift+Tab.
     SwitchBack,
@@ -999,6 +999,11 @@ pub struct Wm {
     pub restart: bool,
     /// A small face: the date under kicker's clock.
     small: Option<Font>,
+}
+
+/// The regular and the bold face of its dialogs, for `starwm settings`.
+pub(crate) fn ui_fonts(era: Era) -> (Font, Font) {
+    fonts(era, config::load(era).smooth_fonts)
 }
 
 /// The screen fonts: MS Sans Serif 8 point, and the bold of the captions
@@ -4011,7 +4016,8 @@ impl Wm {
                 self.running = false;
             }
             Action::Tasks => self.switch_step(false)?,
-            Action::Help | Action::Properties => {
+            Action::Properties => spawn(&crate::scheme::settings_command(self.era.id())),
+            Action::Help => {
                 let path = config::config_path(self.era);
                 open_path(&path.display().to_string());
             }
@@ -4162,7 +4168,7 @@ impl Wm {
             return self.kde_desktop_menu();
         }
         if self.era == Era::Win31 {
-            return vec![self.wallpaper_menu(), MenuItem { icon: String::new(), ..self.scheme_menu() }];
+            return vec![self.wallpaper_menu(), MenuItem { icon: String::new(), ..self.scheme_menu() }, separator(), item("&Settings...", "", Action::Properties)];
         }
         if self.era == Era::Mac9 {
             return self.mac_desktop_menu();
