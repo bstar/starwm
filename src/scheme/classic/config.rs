@@ -47,6 +47,8 @@ pub struct Config {
     pub groups: Vec<(String, Vec<Object>)>,
     /// WM_CLASS -> icon name, for programs that have no object.
     pub icons: Vec<(String, String)>,
+    /// Mac OS 9: the Control Strip along the bottom left.
+    pub control_strip: bool,
 }
 
 pub fn config_path(era: Era) -> PathBuf {
@@ -230,7 +232,8 @@ fn default_text(era: Era) -> String {
              #     @desktop (show the desktop), @run, @shutdown, @help.\n",
         ),
         Era::Mac9 => s.push_str(
-            "# object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+            "# control_strip = true|false  the Control Strip along the bottom left\n\
+             # object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
              #     An icon on the desktop, placed down the right edge in this order;\n\
              #     the Trash goes to the bottom corner.\n\
              #     ICON names an imported icon (see `starwm icons macos9`), a\n\
@@ -324,6 +327,7 @@ pub fn parse(era: Era, text: &str) -> Config {
         quick: Vec::new(),
         groups: Vec::new(),
         icons: Vec::new(),
+        control_strip: true,
     };
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim();
@@ -368,6 +372,7 @@ pub fn parse(era: Era, text: &str) -> Config {
                     ok
                 }
                 "hide_portal" => flag(v, &mut cfg.hide_portal),
+                "control_strip" if era == Era::Mac9 => flag(v, &mut cfg.control_strip),
                 "app_font" => {
                     cfg.app_font = (!v.is_empty()).then(|| v.to_string());
                     true

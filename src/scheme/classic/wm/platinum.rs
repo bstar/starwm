@@ -140,7 +140,7 @@ pub(super) fn button_rect(fw: i32, b: Btn) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// An icon darkened as the Finder shows a selected one.
-fn darken(icon: &Image) -> Image {
+pub(super) fn darken(icon: &Image) -> Image {
     let mut out = icon.clone();
     for px in out.px.iter_mut() {
         let a = *px & 0xFF00_0000;
@@ -379,7 +379,19 @@ impl Wm {
         MenuItem { sub: self.wallpaper_items("None", &fits), ..item(label, "", Action::Refresh) }
     }
 
+    /// The Control Strip control panel: show or hide the strip.
+    fn strip_panel(&self) -> MenuItem {
+        let on = self.cfg.control_strip;
+        let choice = |label: &str, v: bool| MenuItem { checked: on == v, ..item(label, "", Action::Set("control_strip", v.to_string())) };
+        MenuItem {
+            icon: "control-panels-folder".into(),
+            sub: vec![choice("Show Control Strip", true), choice("Hide Control Strip", false)],
+            ..item("Control Strip", "", Action::Refresh)
+        }
+    }
+
     pub(super) fn mac_menu(&mut self, k: usize) -> Vec<MenuItem> {
+
 
         let off = |label: &str, key: &'static str| MenuItem { enabled: false, ..item(label, key, Action::Refresh) };
         let home = crate::config::home();
@@ -403,6 +415,7 @@ impl Wm {
                     MenuItem { icon: "control-panels-folder".into(), ..self.scheme_menu() },
                     MenuItem { icon: "desktop".into(), ..wall },
                     MenuItem { icon: "folder".into(), ..self.desk_dir_menu() },
+                    self.strip_panel(),
                     MenuItem { icon: "preferences".into(), ..item("STAR/WM Settings…", "", Action::Properties) },
                 ];
                 let find = self.find_action();

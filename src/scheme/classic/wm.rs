@@ -14,6 +14,8 @@ use crate::apps::{self, App};
 mod gnome;
 mod luna;
 mod platinum;
+mod strip;
+use strip::Strip;
 
 mod progman;
 use progman::{PmOp, Progman};
@@ -946,6 +948,8 @@ pub struct Wm {
     wall: Option<Image>,
     wall_pix: Pixmap,
     taskbar: Option<Taskbar>,
+    /// Mac OS 9: the Control Strip.
+    strip: Option<Strip>,
     menu: Option<Menu>,
     /// The programs installed here, for the Start menu's Programs.
     apps: Vec<App>,
@@ -1123,6 +1127,7 @@ impl Wm {
             wall: None,
             wall_pix: NONE,
             taskbar: None,
+            strip: None,
             menu: None,
             apps: Vec::new(),
             shown_desktop: Vec::new(),
@@ -1160,6 +1165,9 @@ impl Wm {
             wm.create_panels()?;
         } else if era == Era::Mac9 {
             wm.create_menubar()?;
+            if wm.cfg.control_strip {
+                wm.create_strip()?;
+            }
         } else if era != Era::Win31 {
 
             wm.create_taskbar()?;
@@ -2108,6 +2116,7 @@ impl Wm {
             .map(|i| self.clients[i].frame);
         order.extend(self.clients.iter().map(|c| c.frame).filter(|&f| Some(f) != fs));
         order.extend(self.taskbar.as_ref().map(|t| t.win));
+        order.extend(self.strip.as_ref().map(|s| s.win));
         order.extend(self.top_panel);
         order.extend(fs);
         // Dialogs of a fullscreen window stay above it.
@@ -3858,6 +3867,11 @@ impl Wm {
                     "wallpaper" => self.cfg.wallpaper = (value != "none").then_some(value),
                     "wallpaper_style" => self.cfg.fit = Fit::parse(&value).unwrap_or(self.cfg.fit),
                     "color" => return self.set_luna(value),
+                    "control_strip" => {
+                        self.cfg.control_strip = value == "true";
+                        return if self.cfg.control_strip { self.create_strip() } else { self.destroy_strip() };
+                    }
+
                     "desktop_dir" => {
                         self.cfg.desktop_dir = DeskDir::parse(&value).unwrap_or(DeskDir::Starwm);
                         return self.load_files();
@@ -4223,6 +4237,7 @@ impl Wm {
             if matches!(m.kind, MenuKind::Start | MenuKind::Bar(_)) {
                 self.draw_taskbar()?;
             }
+            self.strip_unpress()?;
             if self.era == Era::Win31 && self.progman.is_some() {
                 self.draw_progman()?;
             }
@@ -4711,6 +4726,9 @@ impl Wm {
         if self.is_progman(e.event) {
             return self.pm_press(e);
         }
+        if self.is_strip(e.event) {
+            return if e.detail == 1 { self.strip_press(ex, e.time) } else { Ok(()) };
+        }
         if let Some(k) = self.minis.iter().position(|m| m.win == e.event) {
             return self.mini_press(k, &e);
         }
@@ -5000,6 +5018,9 @@ impl Wm {
         if self.is_progman(e.event) && e.detail == 1 && matches!(self.drag, Drag::None) {
             return self.pm_release();
         }
+        if self.is_strip(e.event) {
+            return if e.detail == 1 { self.strip_release(e.event_x as i32) } else { Ok(()) };
+        }
         // The right button ends only the resize it can begin.
         let keyboard = std::mem::take(&mut self.kbd_drag);
         if !keyboard && e.detail != 1 && !(e.detail == 3 && matches!(self.drag, Drag::Resize { .. })) {
@@ -5222,6 +5243,8 @@ impl Wm {
             self.draw_mini(k)
         } else if self.is_progman(win) {
             self.draw_progman()
+        } else if self.is_strip(win) {
+            self.draw_strip()
         } else if let Some(i) = self.idx_frame(win) {
             self.draw_frame(i)
         } else if self.taskbar.as_ref().is_some_and(|t| t.win == win) || self.top_panel == Some(win) {
@@ -5257,6 +5280,7 @@ impl Wm {
         if let Some(t) = self.top_panel {
             self.conn.configure_window(t, &ConfigureWindowAux::new().width(w as u32))?;
         }
+        self.place_strip()?;
         self.set_workarea()?;
         let bottom = self.work_bottom();
         let low = self.lowest_y();
