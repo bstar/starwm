@@ -2006,6 +2006,15 @@ impl Wm {
 
     // ---- focus and stacking ---------------------------------------------
 
+    /// Mac OS 9: a click on the desktop brings the Finder to the front, and
+    /// its menus with it.
+    fn finder_forward(&mut self) -> Res<()> {
+        if self.era == Era::Mac9 && self.focused.is_some() {
+            self.focus(None)?;
+        }
+        Ok(())
+    }
+
     fn focus(&mut self, win: Option<Window>) -> Res<()> {
         let old = self.focused;
         self.focused = win;
@@ -4805,6 +4814,7 @@ impl Wm {
         }
 
         if let Some(i) = self.desk.iter().position(|t| t.win == e.event) {
+            self.finder_forward()?;
             self.select_icon(Some(i))?;
             let obj = self.desk[i].obj;
             if e.detail == 3 {
@@ -4825,6 +4835,7 @@ impl Wm {
         if e.event == self.root {
             // The desktop itself. Windows 3.1's had no menu; ours has the
             // wallpaper and the schemes, which it otherwise has no place for.
+            self.finder_forward()?;
             self.select_icon(None)?;
             if e.detail == 3 {
                 let items = self.desktop_menu();
