@@ -161,10 +161,12 @@ impl Font {
     /// The outline font in `file` drawn as Mac OS X draws it: unhinted,
     /// at fractional places, a little emboldened; its red, green and blue
     /// covered apart when `lcd`.
-    pub fn quartz(file: &std::path::Path, em: f32, lcd: bool) -> Option<Font> {
+    pub fn quartz(file: &std::path::Path, em: f32, lcd: bool, rise: f32) -> Option<Font> {
         let mut f = Font::outline(file, em)?;
         let face = f.outline.as_ref()?.face;
-        f.quartz = Some(crate::quartz::Quartz::new(face, em, lcd));
+        let mut q = crate::quartz::Quartz::new(face, em, lcd);
+        q.rise = rise;
+        f.quartz = Some(q);
         Some(f)
     }
 

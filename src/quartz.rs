@@ -31,6 +31,9 @@ pub struct Quartz {
     pub face: &'static Face<'static>,
     pub em: f32,
     pub lcd: bool,
+    /// How far below its whole-pixel baseline the text sits, in pixels:
+    /// Quartz centred text in its box without rounding.
+    pub rise: f32,
     /// Grid-fitted by the font's own instructions, as FreeType did, instead
     /// of drawn as Quartz drew.
     hint: Option<Hinting>,
@@ -63,14 +66,14 @@ impl Hinting {
     }
 }
 
-/// Quartz's thickening: per pixel of em, at most this much, in pixels on
-/// each side of a stem.
-const DILATE: f32 = 0.0121;
-const DILATE_MAX: f32 = 0.3;
+/// Quartz's thickening, in pixels on each side of a stroke: none across,
+/// a little up and down, as Leopard's own screenshots measure.
+const DILATE_X: f32 = 0.0;
+const DILATE_Y: f32 = 0.08;
 
 impl Quartz {
     pub fn new(face: &'static Face<'static>, em: f32, lcd: bool) -> Quartz {
-        Quartz { face, em, lcd, hint: None, runs: Mutex::new(HashMap::new()) }
+        Quartz { face, em, lcd, rise: 0.0, hint: None, runs: Mutex::new(HashMap::new()) }
     }
 
     /// The same face drawn as FreeType 2.1 drew it on a 2005 Linux
@@ -88,7 +91,7 @@ impl Quartz {
             let instance = HintingInstance::new(&outlines, size, skrifa::instance::LocationRef::default(), options).ok()?;
             Some(Hinting { outlines, instance, glyphs: Mutex::new(HashMap::new()) })
         });
-        Quartz { face, em: em.round(), lcd: false, hint, runs: Mutex::new(HashMap::new()) }
+        Quartz { face, em: em.round(), lcd: false, rise: 0.0, hint, runs: Mutex::new(HashMap::new()) }
     }
 
     pub fn has(&self, c: char) -> bool {
@@ -154,7 +157,6 @@ impl Quartz {
         let ids = self.ids(s);
         let (at, _) = self.layout(&ids);
         let k = self.em / self.face.units_per_em() as f32;
-        let (dx, dy) = ((self.em * DILATE).min(DILATE_MAX), (self.em * DILATE * 1.25).min(DILATE_MAX));
         let mut contours: Vec<Vec<(f32, f32)>> = Vec::new();
         for (&id, &x) in ids.iter().zip(&at) {
             if let Some(h) = &self.hint {
@@ -169,7 +171,11 @@ impl Quartz {
             if self.face.outline_glyph(id, &mut pen).is_none() {
                 continue;
             }
-            contours.extend(dilate(pen.contours, dx, dy));
+            let mut glyph = dilate(pen.contours, DILATE_X, DILATE_Y);
+            for p in glyph.iter_mut().flatten() {
+                p.1 += self.rise;
+            }
+            contours.extend(glyph);
         }
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for p in contours.iter().flatten() {

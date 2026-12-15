@@ -507,8 +507,11 @@ fn clock_text() -> String {
     strftime(c"%a %-l:%M %p")
 }
 
-fn load_font(name: &str, em: f32, lcd: bool) -> Option<Font> {
-    Font::quartz(&config::data_dir().join("fonts").join(name), em, lcd)
+/// `rise`: how far below the whole pixel Quartz put the baseline, as
+/// measured on Leopard's screenshots: titles on it, the menu bar's a
+/// quarter of a pixel above.
+fn load_font(name: &str, em: f32, lcd: bool, rise: f32) -> Option<Font> {
+    Font::quartz(&config::data_dir().join("fonts").join(name), em, lcd, rise)
 }
 
 fn fallback_font() -> Font {
@@ -797,12 +800,12 @@ impl Wm {
             crate::busproxy::start();
         }
         let em = cfg.font_size;
-        let font = load_font("LucidaGrande.ttf", em, cfg.lcd_smoothing).unwrap_or_else(|| {
+        let font = load_font("LucidaGrande.ttf", em, cfg.lcd_smoothing, 0.0).unwrap_or_else(|| {
             eprintln!("starwm: no Lucida Grande -- run `starwm import leopard`");
             fallback_font()
         });
-        let menu_font = load_font("LucidaGrande.ttf", em + 1.0, cfg.lcd_smoothing).unwrap_or_else(fallback_font);
-        let bold = load_font("LucidaGrande-Bold.ttf", em + 1.0, cfg.lcd_smoothing).unwrap_or_else(fallback_font);
+        let menu_font = load_font("LucidaGrande.ttf", em + 1.0, cfg.lcd_smoothing, -0.25).unwrap_or_else(fallback_font);
+        let bold = load_font("LucidaGrande-Bold.ttf", em + 1.0, cfg.lcd_smoothing, -0.25).unwrap_or_else(fallback_font);
         let mut wm = Wm {
             conn,
             root,
@@ -1795,7 +1798,7 @@ impl Wm {
             let x = tx + (w - tw) / 2;
             let base = Self::baseline(&self.font, ty, CAP);
             paint::text(img, &self.font, x, base + 1, &title, pm(0x80FF_FFFF));
-            paint::text(img, &self.font, x, base, &title, if active { 0xFF00_0000 } else { 0xFF7A_7A7A });
+            paint::text(img, &self.font, x, base, &title, if active { 0xFF00_0000 } else { 0xFF4D_4D4D });
         }
         let (hot, pressed) = (c.hot, c.pressed);
         let lights: Vec<(Btn, (i32, i32), bool)> = BUTTONS.iter().map(|&b| (b, c.button_pos(b), c.enabled(b))).collect();
