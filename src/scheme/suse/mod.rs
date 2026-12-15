@@ -10,7 +10,7 @@ pub fn data_dir() -> PathBuf {
     crate::config::data_dir("starwm/suse", "STARWM_SUSE_DATA")
 }
 
-pub fn import(source: &std::path::Path) -> Result<(), String> {
+fn import(source: &std::path::Path) -> Result<(), String> {
     let dest = data_dir();
     let s = import::run(source, &dest).map_err(|e| e.to_string())?;
     println!(
@@ -26,6 +26,39 @@ pub fn import(source: &std::path::Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+pub const SUSE: super::Scheme = super::Scheme {
+    id: "suse",
+    name: "SUSE Linux 9.3",
+    nested_size: "1024x768",
+    run: || {
+        let mut w = super::classic::wm::Wm::new(super::classic::Era::Suse)?;
+        crate::desktop::publish(&SUSE);
+        w.run()?;
+        Ok(w.restart)
+    },
+    import,
+    wallpapers: None,
+    data_dir,
+    icon_dirs: &[("icons", "png"), ("backgrounds", "png")],
+    // SuSE.kcsrc, SUSE's KDE colours.
+    look: super::Look {
+        chrome: "suse",
+        theme: "suse-kde",
+        desktop: 0x415A9C,
+        face: 0xEEEEEE,
+        light: 0xFFFFFF,
+        shadow: 0x848484,
+        text: 0x000000,
+        title_bg: 0x5281CD,
+        title_fg: 0xFFFFFF,
+        title_inactive_bg: 0xEEEEEE,
+        title_inactive_fg: 0x000000,
+        select_bg: 0x447BCD,
+        select_fg: 0xFFFFFF,
+        font: "Bitstream Vera Sans",
+    },
+};
 
 #[cfg(test)]
 mod tests {

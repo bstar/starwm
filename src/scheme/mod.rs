@@ -72,7 +72,7 @@ pub struct Look {
     pub font: &'static str,
 }
 
-pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME, win7::SCHEME, leopard::SCHEME, classic::WIN311, classic::WIN98, classic::WINNT4, classic::WINXP, classic::MACOS9, gnome::HOARY];
+pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME, win7::SCHEME, leopard::SCHEME, classic::WIN311, classic::WIN98, classic::WINNT4, classic::WINXP, classic::MACOS9, gnome::HOARY, suse::SUSE];
 
 pub const DEFAULT: &str = "nextstep";
 
@@ -86,6 +86,7 @@ pub fn find(id: &str) -> Option<&'static Scheme> {
         "macosx" | "mac-os-x" | "osx" | "mac" | "aqua" | "10.5" => "leopard",
         "win31" | "win3" | "windows-3.11" | "3.11" | "wfw" | "wfw311" => "win311",
         "ubuntu" | "gnome" | "human" | "5.04" | "ubuntu-5.04" => "hoary",
+        "kde" | "kde3" | "9.3" | "suse-9.3" | "suse93" | "plastik" => "suse",
         "os9" | "mac9" | "macos-9" | "9.2" | "platinum" => "macos9",
 
         other => other,
