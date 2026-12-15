@@ -65,13 +65,7 @@ fn default_dock() -> Vec<(&'static str, Option<(String, String)>)> {
     vec![
         ("Terminal", plain(term)),
         // The File Viewer: STAR/FOLD, in a terminal, else a graphical one.
-        (
-            "openFolder",
-            on_path("starfold")
-                .then(|| in_terminal(term?.0, "starfold", "starfold").map(|c| ("starfold".to_string(), c)))
-                .flatten()
-                .or_else(|| FILE_MANAGERS.iter().find(|f| on_path(f)).map(|f| (f.to_string(), f.to_string()))),
-        ),
+        ("openFolder", crate::config::file_manager()),
         ("Edit", plain(first(GUI_EDITORS)).or_else(|| wrapped("Edit", ""))),
         ("Mail", plain(first(MAILERS))),
         ("Librarian", plain(first(BROWSERS))),

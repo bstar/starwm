@@ -127,6 +127,16 @@ pub const BROWSERS: &[(&str, &str)] = &[
 ];
 pub const FILE_MANAGERS: &[&str] = &["nautilus", "thunar", "dolphin", "pcmanfm", "nemo"];
 
+/// The file manager: its window's class, and the command a folder's path
+/// follows. STAR/FOLD in a terminal where both are here, else the first
+/// graphical one.
+pub fn file_manager() -> Option<(String, String)> {
+    let starfold = on_path("starfold").then(|| first(TERMINALS).and_then(|(t, _)| in_terminal(t, "starfold", "starfold"))).flatten();
+    starfold
+        .map(|cmd| ("starfold".to_string(), cmd))
+        .or_else(|| FILE_MANAGERS.iter().find(|f| on_path(f)).map(|f| (f.to_string(), f.to_string())))
+}
+
 pub fn first(list: &[(&'static str, &'static str)]) -> Option<(&'static str, &'static str)> {
     // Entries are command lines; the program is the first word.
     list.iter().copied().find(|(cmd, _)| on_path(cmd.split(' ').next().unwrap_or(cmd)))

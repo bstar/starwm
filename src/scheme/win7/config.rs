@@ -1,7 +1,7 @@
 //! The Windows 7 scheme's line-based configuration file.
 
 pub use crate::config::{in_default_terminal, CommandKey};
-use crate::config::{first, flag, on_path, parse_color, BROWSERS, FILE_MANAGERS, TERMINALS};
+use crate::config::{first, flag, parse_color, BROWSERS, TERMINALS};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -74,7 +74,8 @@ fn prog(cmd: &str) -> String {
 /// A fresh Windows 7 desktop's icons and pinned programs, each pointed at
 /// the closest Linux program installed here.
 fn default_lines() -> Vec<String> {
-    let files = FILE_MANAGERS.iter().find(|f| on_path(f)).copied();
+    let fm = crate::config::file_manager();
+    let files = fm.as_ref().map(|(_, cmd)| cmd.as_str());
     let home = crate::config::home();
     let trash = home.join(".local/share/Trash/files");
     let mut out = Vec::new();
@@ -88,7 +89,7 @@ fn default_lines() -> Vec<String> {
     if let Some((cmd, classes)) = first(BROWSERS) {
         push("pin", &prog(cmd), "Web browser", classes, Some(cmd.to_string()));
     }
-    push("pin", "imageres-1023", "Windows Explorer", &files.unwrap_or("").to_string(), files.map(str::to_string));
+    push("pin", "imageres-1023", "Windows Explorer", fm.as_ref().map_or("", |(class, _)| class.as_str()), files.map(str::to_string));
     if let Some((cmd, classes)) = first(TERMINALS) {
         push("pin", &prog(cmd), "Command Prompt", classes, Some(cmd.to_string()));
     }

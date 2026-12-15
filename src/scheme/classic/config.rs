@@ -2,7 +2,7 @@
 
 use super::Era;
 pub use crate::config::{in_default_terminal, CommandKey};
-use crate::config::{first, flag, on_path, parse_color, BROWSERS, FILE_MANAGERS, GUI_EDITORS, TERMINALS};
+use crate::config::{first, flag, on_path, parse_color, BROWSERS, GUI_EDITORS, TERMINALS};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -75,7 +75,7 @@ fn trash() -> String {
 /// The desktop of a fresh install, each icon pointed at the closest
 /// program installed here.
 fn default_lines(era: Era) -> Vec<String> {
-    let files = FILE_MANAGERS.iter().find(|f| on_path(f)).copied();
+    let files = crate::config::file_manager().map(|(_, cmd)| cmd);
     let home = crate::config::home();
     let docs = ["Documents", "documents"].iter().map(|d| home.join(d)).find(|p| p.is_dir()).unwrap_or(home.clone());
     let mut out = Vec::new();
@@ -86,7 +86,7 @@ fn default_lines(era: Era) -> Vec<String> {
         None if kind == "item" => format!("{kind} {icon} | {title} | | @none"),
         None => format!("# {kind} {icon} | {title} | WM_CLASS | command"),
     };
-    let fm = |p: &str| files.map(|f| format!("{f} {p}"));
+    let fm = |p: &str| files.as_ref().map(|f| format!("{f} {p}"));
     let term = first(TERMINALS);
     let browser = first(BROWSERS);
     let editor = first(GUI_EDITORS);
@@ -141,7 +141,7 @@ fn default_lines(era: Era) -> Vec<String> {
         Era::Win31 => {
             // SETUP.INF's groups, with what of each there is here.
             out.push("group Main".into());
-            out.push(line("item", "winfile-200", "File Manager", "", files.map(str::to_string)));
+            out.push(line("item", "winfile-200", "File Manager", "", files.clone()));
             out.push(line("item", "control-1001", "Control Panel", "", Some("@properties".into())));
             out.push(line("item", "printman-1", "Print Manager", "", None));
             out.push(line("item", "clipbrd-2", "ClipBook Viewer", "", None));

@@ -1,7 +1,7 @@
 //! The Leopard scheme's line-based configuration file.
 
 pub use crate::config::{in_default_terminal, CommandKey};
-use crate::config::{first, flag, in_terminal, on_path, parse_color, BROWSERS, FILE_MANAGERS, TERMINALS};
+use crate::config::{first, flag, in_terminal, on_path, parse_color, BROWSERS, TERMINALS};
 use crate::apps;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -177,7 +177,8 @@ pub fn terminal_object(icon: &str, title: &str, program: &str) -> Option<Object>
 /// iTunes, GarageBand and System Preferences, then the Applications, Documents and
 /// Downloads stacks.
 pub fn leopard_dock() -> Vec<Object> {
-    let files = FILE_MANAGERS.iter().find(|f| on_path(f)).copied().unwrap_or("");
+    let fm = crate::config::file_manager().map(|(class, _)| class).unwrap_or_default();
+    let files = fm.as_str();
     let place = |icon: &str, title: &str, classes: &str, command: &str| Object {
         icon: icon.into(),
         title: title.into(),

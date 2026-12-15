@@ -1,7 +1,7 @@
 //! The OS/2 Warp scheme's line-based configuration file.
 
 pub use crate::config::{in_default_terminal, CommandKey};
-use crate::config::{first, flag, in_terminal, on_path, parse_color, BROWSERS, FILE_MANAGERS, GUI_EDITORS, TERMINALS, TERMINAL_EDITORS};
+use crate::config::{first, flag, in_terminal, on_path, parse_color, BROWSERS, GUI_EDITORS, TERMINALS, TERMINAL_EDITORS};
 use std::fs;
 use std::path::{Path, PathBuf};
 pub use crate::wallpaper::Fit;
@@ -71,12 +71,12 @@ fn default_objects() -> Vec<(&'static str, &'static str, &'static str, Option<(S
         ("object", "OS2Window", "OS/2 Window", plain(term)),
         ("object", "DataFile", "OS/2 System Editor", plain(first(GUI_EDITORS)).or_else(|| wrapped("Editor", ""))),
         ("object", "Connections", "WebExplorer", plain(first(BROWSERS))),
-        ("object", "Drives", "Drives", FILE_MANAGERS.iter().find(|f| on_path(f)).map(|f| (String::new(), f.to_string()))),
+        ("object", "Drives", "Drives", crate::config::file_manager().map(|(_, cmd)| (String::new(), cmd))),
         ("object", "WindowList", "Window List", own("@windows")),
         ("object", "Shredder", "Shredder", own("@shredder")),
         ("tray", "OS2Window", "OS/2 Window", plain(term)),
         ("tray", "Connections", "WebExplorer", plain(first(BROWSERS))),
-        ("tray", "Drives", "Drives", FILE_MANAGERS.iter().find(|f| on_path(f)).map(|f| (String::new(), f.to_string()))),
+        ("tray", "Drives", "Drives", crate::config::file_manager().map(|(_, cmd)| (String::new(), cmd))),
     ]
 }
 

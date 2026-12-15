@@ -665,8 +665,8 @@ fn frame_glass(fw: i32, fh: i32, top: i32, side: i32, bottom: i32) -> Vec<Rectan
 /// Where a file manager is, to open places with.
 pub(crate) fn open_path(path: &str) {
     let q = format!("'{}'", path.replace('\'', "'\\''"));
-    match crate::config::FILE_MANAGERS.iter().find(|f| crate::config::on_path(f)) {
-        Some(f) => spawn(&format!("{f} {q}")),
+    match crate::config::file_manager() {
+        Some((_, f)) => spawn(&format!("{f} {q}")),
         None => spawn(&format!("xdg-open {q}")),
     }
 }
