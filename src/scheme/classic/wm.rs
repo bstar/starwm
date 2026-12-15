@@ -4103,19 +4103,64 @@ impl Wm {
     /// The Background page of Display Properties, as a menu: the
     /// wallpapers by the names Windows gave them, and how one is shown.
     fn wallpaper_menu(&self) -> MenuItem {
+        let fits = [("&Tile", Fit::Tile), ("&Center", Fit::Center), ("&Stretch", Fit::Stretch)];
+        MenuItem { sub: self.wallpaper_items("(None)", &fits), ..item("&Wallpaper", "", Action::Refresh) }
+    }
+
+    /// A wallpaper menu: how the picture is shown first, then no picture
+    /// and the pictures. A list too long for the screen goes in submenus,
+    /// the patterns in one of their own and the rest by their initials,
+    /// as no menu here scrolls.
+    pub(super) fn wallpaper_items(&self, none: &str, fits: &[(&str, Fit)]) -> Vec<MenuItem> {
         let current = self.cfg.wallpaper.as_deref().map(|w| w.trim_end_matches(".png").to_lowercase());
         let pick = |label: &str, key: &str, on: bool| MenuItem { checked: on, ..item(label, "", Action::Set("wallpaper", key.to_string())) };
-        let mut sub = vec![pick("(None)", "none", current.is_none())];
-        for p in crate::wallpaper::pictures(&self.assets.dir) {
-            let on = current.as_deref() == Some(p.key.as_str());
-            sub.push(pick(&p.label, &p.key, on));
-        }
+        let mut sub: Vec<MenuItem> = fits
+            .iter()
+            .map(|&(label, f)| MenuItem { checked: self.cfg.fit == f, ..item(label, "", Action::Set("wallpaper_style", f.key().to_string())) })
+            .collect();
         sub.push(separator());
-        let fits = [("&Tile", Fit::Tile), ("&Center", Fit::Center), ("&Stretch", Fit::Stretch)];
-        for (label, f) in fits {
-            sub.push(MenuItem { checked: self.cfg.fit == f, ..item(label, "", Action::Set("wallpaper_style", f.key().to_string())) });
+        sub.push(pick(none, "none", current.is_none()));
+        let all = crate::wallpaper::pictures(&self.assets.dir);
+        let picks = |ps: &[&crate::wallpaper::Picture]| -> Vec<MenuItem> {
+            let esc = era() == Era::Hoary;
+            ps.iter().map(|p| pick(&if esc { p.label.replace('&', "&&") } else { p.label.clone() }, &p.key, current.as_deref() == Some(p.key.as_str()))).collect()
+        };
+        let row = Self::row_h(MenuKind::Popup, false, &item("x", "", Action::Refresh)).max(1);
+        let room = ((self.sh - 48) / row - sub.len() as i32 - 2).max(8) as usize;
+        if all.len() <= room {
+            sub.extend(picks(&all.iter().collect::<Vec<_>>()));
+            return sub;
         }
-        MenuItem { sub, ..item("&Wallpaper", "", Action::Refresh) }
+        let (patterns, pictures): (Vec<_>, Vec<_>) = all.iter().partition(|p| p.key.starts_with("pattern-"));
+        // Even groups, each no longer than the screen allows.
+        let groups = |ps: &[&crate::wallpaper::Picture]| -> Vec<MenuItem> {
+            if ps.len() <= room {
+                return picks(ps);
+            }
+            let n = ps.len().div_ceil(room);
+            let size = ps.len().div_ceil(n);
+            let initial = |p: &crate::wallpaper::Picture| p.label.chars().find(|c| c.is_alphanumeric()).map_or('?', |c| c.to_ascii_uppercase());
+            ps.chunks(size)
+                .map(|c| {
+                    let (a, b) = (initial(c[0]), initial(c[c.len() - 1]));
+                    let label = if a != b {
+                        format!("{a} \u{2013} {b}")
+                    } else if c.len() > 1 {
+                        format!("{} \u{2013} {}", c[0].label, c[c.len() - 1].label)
+                    } else {
+                        c[0].label.clone()
+                    };
+
+                    MenuItem { sub: picks(c), ..item(&label, "", Action::Refresh) }
+                })
+                .collect()
+        };
+        sub.extend(groups(&pictures));
+        if !patterns.is_empty() {
+            sub.push(separator());
+            sub.push(MenuItem { sub: groups(&patterns), ..item("Patterns", "", Action::Refresh) });
+        }
+        sub
     }
 
     fn desk_icon_menu(&self, obj: usize) -> Vec<MenuItem> {

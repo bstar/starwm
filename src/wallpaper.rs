@@ -119,12 +119,35 @@ pub fn pictures(data: &Path) -> Vec<Picture> {
             Picture { key, label }
         })
         .collect();
-    out.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    out.sort_by(|a, b| natural(&a.label).cmp(&natural(&b.label)));
     out.dedup_by(|a, b| a.key == b.key);
     out
 }
 
+/// A label as it sorts: case ignored, and a run of digits by its value,
+/// so "Pattern 2" comes before "Pattern 10".
+fn natural(s: &str) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            let mut n = c.to_digit(10).unwrap_or(0) as u64;
+            while let Some(d) = chars.peek().and_then(|d| d.to_digit(10)) {
+                n = n.saturating_mul(10).saturating_add(d as u64);
+                chars.next();
+            }
+            out.push((std::mem::take(&mut text), n));
+        } else {
+            text.extend(c.to_lowercase());
+        }
+    }
+    out.push((text, 0));
+    out
+}
+
 /// "black-thatch" as "Black Thatch".
+
 pub fn label_of(key: &str) -> String {
     key.split(['-', '_', ' '])
         .filter(|w| !w.is_empty())

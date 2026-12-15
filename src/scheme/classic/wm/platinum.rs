@@ -372,7 +372,15 @@ impl Wm {
 
     // ---- the menus ------------------------------------------------------
 
+    /// The Desktop Pictures control panel, as a menu: its ways of showing
+    /// a picture, then the pictures.
+    fn mac_pictures(&self, label: &str) -> MenuItem {
+        let fits = [("Tile on Screen", Fit::Tile), ("Center on Screen", Fit::Center), ("Scale to Screen", Fit::Fit), ("Fill Screen", Fit::Stretch)];
+        MenuItem { sub: self.wallpaper_items("None", &fits), ..item(label, "", Action::Refresh) }
+    }
+
     pub(super) fn mac_menu(&mut self, k: usize) -> Vec<MenuItem> {
+
         let off = |label: &str, key: &'static str| MenuItem { enabled: false, ..item(label, key, Action::Refresh) };
         let home = crate::config::home();
         match k {
@@ -389,7 +397,8 @@ impl Wm {
                         it.icon = if it.label == "My Documents" { "folder".into() } else { "document".into() };
                     }
                 }
-                let wall = MenuItem { label: "Desktop Pictures".into(), ..self.wallpaper_menu() };
+                let wall = self.mac_pictures("Desktop Pictures");
+
                 let panels = vec![
                     MenuItem { icon: "control-panels-folder".into(), ..self.scheme_menu() },
                     MenuItem { icon: "desktop".into(), ..wall },
@@ -522,7 +531,7 @@ impl Wm {
             separator(),
             item("Clean Up", "", Action::ArrangeIcons),
             separator(),
-            MenuItem { label: "Change Desktop Background".into(), ..self.wallpaper_menu() },
+            self.mac_pictures("Change Desktop Background"),
             self.desk_dir_menu(),
             MenuItem { icon: String::new(), ..self.scheme_menu() },
         ]

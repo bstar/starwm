@@ -717,20 +717,10 @@ impl Wm {
     /// Nautilus's menu for the desktop.
     /// The wallpapers to pick from, and how to lay them out.
     fn wallpaper_picks(&self) -> Vec<MenuItem> {
-        let current = self.cfg.wallpaper.as_deref().map(|w| w.trim_end_matches(".png").to_lowercase());
-        let pick = |label: &str, key: &str, on: bool| MenuItem { checked: on, ..item(label, "", Action::Set("wallpaper", key.to_string())) };
-        let mut sub = vec![pick("No Wallpaper", "none", current.is_none())];
-        for p in crate::wallpaper::pictures(&self.assets.dir) {
-            let on = current.as_deref() == Some(p.key.as_str());
-            sub.push(pick(&p.label.replace('&', "&&"), &p.key, on));
-        }
-        sub.push(separator());
         let fits = [("Wallpaper", Fit::Tile), ("Centered", Fit::Center), ("Scaled", Fit::Fit), ("Stretched", Fit::Stretch), ("Zoom", Fit::Fill)];
-        for (label, f) in fits {
-            sub.push(MenuItem { checked: self.cfg.fit == f, ..item(label, "", Action::Set("wallpaper_style", f.key().to_string())) });
-        }
-        sub
+        self.wallpaper_items("No Wallpaper", &fits)
     }
+
 
     pub(super) fn gnome_desktop_menu(&self) -> Vec<MenuItem> {
         let none = |label: &str| MenuItem { enabled: false, ..item(label, "", Action::Refresh) };
