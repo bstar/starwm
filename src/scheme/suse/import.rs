@@ -9,8 +9,8 @@
 //! - `icons/NAME-SIZE.png` at 16, 22, 32 and 48 pixels: Crystal SVG, with
 //!   SUSE's own icons (the Geeko K button among them) over it;
 //! - `kicker/`: the K menu's side picture and the panel's background;
-//! - `kde/`: SUSE's KDE defaults (`kdeglobals`, `kwinrc`, `kickerrc`), for
-//!   the record;
+//! - `kde/`: SUSE's KDE defaults (`kdeglobals`, `kwinrc`, `kickerrc`), its
+//!   colour scheme (`SuSE.kcsrc`) and the title bar's Geeko (`kroete.png`);
 //! - `fonts/`: Bitstream Vera and SUSE's own faces;
 //! - `cursors/NAME.png` and `cursors/hotspots`: the Crystal cursors;
 //! - `backgrounds/NAME.EXT` and `backgrounds/names`: the wallpapers, by the
@@ -117,6 +117,9 @@ fn resolve<'a>(files: &'a BTreeMap<String, Item>, path: &str) -> Option<&'a [u8]
             Item::Link(to) => {
                 let dir = p.rsplit_once('/').map_or("", |(d, _)| d).to_string();
                 p = normalize(&if to.starts_with('/') { to.clone() } else { format!("{dir}/{to}") })?;
+                if let Some(q) = p.strip_prefix("etc/").filter(|q| q.starts_with("opt/kde3/share/")) {
+                    p = q.to_string();
+                }
             }
         }
     }
@@ -153,12 +156,14 @@ pub fn run(source: &Path, dest: &Path) -> Res<Summary> {
     // Every file wanted from every package, the later laid over the earlier.
     let mut files: BTreeMap<String, Item> = BTreeMap::new();
     let want = |p: &str| {
+        let p = p.strip_prefix("etc/").filter(|q| q.starts_with("opt/kde3/share/")).unwrap_or(p);
         (p.starts_with(ICONS) && p.ends_with(".png"))
             || WALLPAPERS.iter().any(|w| p.starts_with(w))
             || p.starts_with("opt/kde3/share/apps/kicker/pics/kside")
             || p.starts_with("opt/kde3/share/apps/kicker/wallpapers/")
             || p.starts_with("opt/kde3/share/config/")
-            || p.starts_with("etc/opt/kde3/share/config/")
+            || p == "opt/kde3/share/apps/kdisplay/color-schemes/SuSE.kcsrc"
+            || p == "opt/kde3/share/apps/kwin/pics/kroete.png"
             || p.ends_with(".ttf")
             || p.contains("/icons/crystal") && p.contains("/cursors/")
     };
@@ -174,6 +179,9 @@ pub fn run(source: &Path, dest: &Path) -> Res<Summary> {
         };
         found += 1;
         rpm::files(&pkg, MAX_FILE, want, |p, item| {
+            // SUSE keeps what it lays over KDE's under /etc/opt/kde3, which
+            // KDE reads first: file it where KDE's own would be, over it.
+            let p = p.strip_prefix("etc/").filter(|q| q.starts_with("opt/kde3/share/")).unwrap_or(p);
             files.insert(p.to_string(), item);
         })?;
     }
@@ -205,6 +213,8 @@ pub fn run(source: &Path, dest: &Path) -> Res<Summary> {
                 fs::write(dest.join("backgrounds").join(name.to_lowercase()), data)?;
                 s.backgrounds += 1;
             }
+        } else if path.ends_with("/kroete.png") || path.ends_with("/SuSE.kcsrc") {
+            fs::write(dest.join("kde").join(file), data)?;
         } else if path.contains("/kicker/") {
             if let Some(name) = safe(file) {
                 fs::write(dest.join("kicker").join(name), data)?;
