@@ -49,6 +49,8 @@ pub struct Config {
     pub icons: Vec<(String, String)>,
     /// Mac OS 9: the Control Strip along the bottom left.
     pub control_strip: bool,
+    /// Mac OS 9: the Appearance control panel's "Smooth all fonts on screen".
+    pub smooth_fonts: bool,
 }
 
 pub fn config_path(era: Era) -> PathBuf {
@@ -267,6 +269,8 @@ fn default_text(era: Era) -> String {
         ),
         Era::Mac9 => s.push_str(
             "# control_strip = true|false  the Control Strip along the bottom left\n\
+             # smooth_fonts = true|false   \"Smooth all fonts on screen\": antialiased\n\
+             #     Charcoal and Geneva from their outlines, instead of the bitmaps\n\
              # object ICON | TITLE | WM_CLASS[,WM_CLASS...] | COMMAND\n\
              #     An icon on the desktop, placed down the right edge in this order;\n\
              #     the Trash goes to the bottom corner.\n\
@@ -364,6 +368,7 @@ pub fn parse(era: Era, text: &str) -> Config {
         groups: Vec::new(),
         icons: Vec::new(),
         control_strip: true,
+        smooth_fonts: true,
     };
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim();
@@ -409,6 +414,7 @@ pub fn parse(era: Era, text: &str) -> Config {
                 }
                 "hide_portal" => flag(v, &mut cfg.hide_portal),
                 "control_strip" if era == Era::Mac9 => flag(v, &mut cfg.control_strip),
+                "smooth_fonts" if era == Era::Mac9 => flag(v, &mut cfg.smooth_fonts),
                 "app_font" => {
                     cfg.app_font = (!v.is_empty()).then(|| v.to_string());
                     true

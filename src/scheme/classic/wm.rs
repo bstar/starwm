@@ -1003,7 +1003,7 @@ pub struct Wm {
 
 /// The screen fonts: MS Sans Serif 8 point, and the bold of the captions
 /// (System on Windows 3.1, whose captions and menus are in it).
-fn fonts(era: Era) -> (Font, Font) {
+fn fonts(era: Era, smooth: bool) -> (Font, Font) {
     let dir = era.data_dir().join("fonts");
     let fallback = include_str!("../../../fonts/helvR12.bdf");
     if matches!(era, Era::Hoary | Era::Suse) {
@@ -1018,8 +1018,12 @@ fn fonts(era: Era) -> (Font, Font) {
         return (load("Vera.ttf"), load("VeraBd.ttf"));
     }
     if era == Era::Mac9 {
-        // Charcoal 12, the system font of the menus and the title bars.
-        let load = || gdi::font(&dir.join("Charcoal.ttf"), 12, false);
+        // Charcoal 12, the system font of the menus and the title bars;
+        // its outline hinted and smoothed when fonts are.
+        let load = || {
+            let file = dir.join("Charcoal.ttf");
+            if smooth { gdi::font_smooth(&file, 12) } else { gdi::font(&file, 12, false) }
+        };
         if let (Some(a), Some(b)) = (load(), load()) {
             return (a, b);
         }
@@ -1120,7 +1124,8 @@ impl Wm {
         if cfg.hide_portal {
             crate::busproxy::start();
         }
-        let (font, bold) = fonts(era);
+        let (font, bold) = fonts(era, cfg.smooth_fonts);
+        let smooth = cfg.smooth_fonts;
         let mut pal = Pal::of(era);
         pal.desktop = cfg.background | 0xFF00_0000;
         let mut wm = Wm {
@@ -1141,7 +1146,12 @@ impl Wm {
             theme: None,
             luna: None,
             label: match era {
-                Era::Mac9 => Some(Font::load(&era.data_dir().join("fonts"), "Geneva", 10, include_str!("../../../fonts/helvR12.bdf"))),
+                // The icons' labels: Geneva 10.
+                Era::Mac9 => {
+                    let dir = era.data_dir().join("fonts");
+                    let smoothed = smooth.then(|| gdi::font_smooth(&dir.join("Geneva.ttf"), 10)).flatten();
+                    Some(smoothed.unwrap_or_else(|| Font::load(&dir, "Geneva", 10, include_str!("../../../fonts/helvR12.bdf"))))
+                }
                 // kicker's clock: the time large and bold.
                 Era::Suse => Font::freetype(&era.data_dir().join("fonts/VeraBd.ttf"), 16.0),
                 _ => None,

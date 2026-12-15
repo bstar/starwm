@@ -63,6 +63,17 @@ fn chars() -> impl Iterator<Item = char> {
 /// The TrueType font in `file` at `ppem` pixels to the em, drawn as GDI drew
 /// it with Standard smoothing; with no smoothing at all when `aliased`.
 pub fn font(file: &Path, ppem: u32, aliased: bool) -> Option<Font> {
+    font_with(file, ppem, if aliased { Some(false) } else { None })
+}
+
+/// The same hinted glyphs smoothed at every size, whatever the `gasp`
+/// table says: Mac OS 9 with "Smooth all fonts on screen" checked.
+pub fn font_smooth(file: &Path, ppem: u32) -> Option<Font> {
+    font_with(file, ppem, Some(true))
+}
+
+/// `smooth`: always, never, or (None) as the `gasp` table has it.
+fn font_with(file: &Path, ppem: u32, smooth: Option<bool>) -> Option<Font> {
     let data = std::fs::read(file).ok()?;
     let font = FontRef::new(&data).ok()?;
     let upem = be16(table(&data, b"head")?, 18)? as f32;
@@ -71,7 +82,7 @@ pub fn font(file: &Path, ppem: u32, aliased: bool) -> Option<Font> {
     // tmAscent and tmDescent: the Windows metrics, rounded.
     let ascent = (be16(os2, 74)? as f32 * scale).round() as i32;
     let descent = (be16(os2, 76)? as f32 * scale).round() as i32;
-    let smooth = !aliased && smoothed(&data, ppem);
+    let smooth = smooth.unwrap_or_else(|| smoothed(&data, ppem));
     let outlines = font.outline_glyphs();
     let size = Size::new(ppem as f32);
     let instance = |target: Target| {
