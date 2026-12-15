@@ -6,14 +6,111 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DockEntry {
+    /// What the tile is called, shown beside it under the pointer.
+    pub name: String,
     /// Icon name (looked up among the imported originals) or a path to a TIFF.
     pub icon: String,
     /// WM_CLASS names (instance or class, case-insensitive) that mean "this
     /// tile's application is running".
     pub classes: Vec<String>,
+    /// The classes as written, empty when they come from the command.
+    pub class_text: String,
     pub command: String,
+}
+
+impl DockEntry {
+    /// A tile from its fields as the configuration and the inspector have
+    /// them; an empty name is the icon's, empty classes the program's.
+    pub fn new(name: &str, icon: &str, class_text: &str, command: &str) -> DockEntry {
+        let mut classes: Vec<String> =
+            class_text.split(',').map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
+        if classes.is_empty() {
+            let prog = command.split_whitespace().next().unwrap_or("");
+            classes.push(prog.rsplit('/').next().unwrap_or(prog).to_lowercase());
+        }
+        let name = match name.trim() {
+            "" => default_name(icon),
+            n => n.to_string(),
+        };
+        DockEntry {
+            name,
+            icon: icon.trim().to_string(),
+            classes,
+            class_text: class_text.trim().to_string(),
+            command: command.trim().to_string(),
+        }
+    }
+
+    /// The tile as one `dock` line, naming it only when its name is not
+    /// its icon's.
+    pub fn line(&self) -> String {
+        let named = if self.name == default_name(&self.icon) { String::new() } else { format!("{} = ", self.name) };
+        let classes = if self.class_text.is_empty() { String::new() } else { format!(" {}", self.class_text) };
+        format!("dock {named}{} |{classes} | {}", self.icon, self.command)
+    }
+}
+
+/// A tile's name when none is given: its icon's, as the originals are
+/// named after their programs.
+pub fn default_name(icon: &str) -> String {
+    let file = icon.rsplit('/').next().unwrap_or(icon);
+    file.trim_end_matches(".tiff").trim_end_matches(".tif").to_string()
+}
+
+/// Every imported original that fits on a tile, by name: the
+/// applications' first, then the system's.
+pub fn icon_names(data: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for dir in ["apps", "system"] {
+        let mut names: Vec<String> = fs::read_dir(data.join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.strip_suffix(".tiff").map(str::to_string))
+            .filter(|n| !out.contains(n))
+            .collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        out.extend(names);
+    }
+    out
+}
+
+/// Write `dock` lines for these tiles in place of the configuration's,
+/// keeping everything else in it as it is.
+pub fn save_dock(dock: &[DockEntry]) -> std::io::Result<()> {
+    let path = config_path();
+    let text = fs::read_to_string(&path).unwrap_or_else(|_| default_text());
+    let out = replace_dock(&text, dock);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, out)?;
+    fs::rename(&tmp, &path)
+}
+
+fn replace_dock(text: &str, dock: &[DockEntry]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut at = None;
+    for line in text.lines() {
+        if line.trim_start().starts_with("dock ") {
+            at.get_or_insert(lines.len());
+            continue;
+        }
+        lines.push(line.to_string());
+    }
+    let at = at.unwrap_or_else(|| {
+        if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+            lines.push(String::new());
+        }
+        lines.len()
+    });
+    lines.splice(at..at, dock.iter().map(DockEntry::line));
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 pub struct Config {
@@ -90,9 +187,11 @@ fn default_text() -> String {
          # hide_portal = true|false  hide the outer desktop's portal, so file panels open in here\n\
          # workspace   = COMMAND     run from the NeXT tile instead of the built-in launcher\n\
          #\n\
-         # dock ICON | WM_CLASS[,WM_CLASS...] | COMMAND\n\
+         # dock [NAME =] ICON | WM_CLASS[,WM_CLASS...] | COMMAND\n\
          #     One dock tile, top to bottom. ICON names an imported original\n\
-         #     (see `starwm icons nextstep`) or is a path to a TIFF.\n\
+         #     (see `starwm icons nextstep`) or is a path to a TIFF; NAME is\n\
+         #     shown beside the tile and defaults to ICON. Right-click a tile\n\
+         #     to change it in the Dock Inspector, which rewrites these lines.\n\
          # icon WM_CLASS = ICON\n\
          #     Original icon to use for an application that is not in the dock.\n\
          \n\
@@ -140,14 +239,10 @@ pub fn parse(text: &str) -> Config {
         }
         if let Some(rest) = line.strip_prefix("dock ") {
             let f: Vec<&str> = rest.splitn(3, '|').map(str::trim).collect();
-            if f.len() == 3 && !f[0].is_empty() && !f[2].is_empty() {
-                let mut classes: Vec<String> =
-                    f[1].split(',').map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
-                if classes.is_empty() {
-                    let prog = f[2].split_whitespace().next().unwrap_or("");
-                    classes.push(prog.rsplit('/').next().unwrap_or(prog).to_lowercase());
-                }
-                cfg.dock.push(DockEntry { icon: f[0].to_string(), classes, command: f[2].to_string() });
+            // "NAME = ICON" names the tile; a bare ICON names it after that.
+            let (name, icon) = f[0].split_once('=').map_or(("", f[0]), |(n, i)| (n.trim(), i.trim()));
+            if f.len() == 3 && !icon.is_empty() && !f[2].is_empty() {
+                cfg.dock.push(DockEntry::new(name, icon, f[1], f[2]));
                 continue;
             }
         } else if let Some(rest) = line.strip_prefix("icon ") {
@@ -258,6 +353,34 @@ mod tests {
         assert_eq!(c.dock[0].command, "alacritty -e sh");
         assert_eq!(c.dock[1].classes, vec!["gedit"]);
         assert_eq!(c.icons, vec![("firefox".to_string(), "Librarian".to_string())]);
+    }
+
+    #[test]
+    fn names_tiles_and_rewrites_only_their_lines() {
+        let text = "# top\nmono = false\n\ndock Terminal | kitty | kitty\n\
+                    dock Web = Librarian | Chromium | chromium --app=x | y\n# tail\ndock_click = single\n";
+        let c = parse(text);
+        assert_eq!(c.dock[0].name, "Terminal");
+        assert_eq!(c.dock[1].name, "Web");
+        assert_eq!(c.dock[1].icon, "Librarian");
+        assert_eq!(c.dock[1].command, "chromium --app=x | y");
+        assert!(c.single_click);
+        // Unchanged tiles come back as they were written.
+        assert_eq!(replace_dock(text, &c.dock), text);
+        let mut dock = c.dock.clone();
+        dock.remove(0);
+        dock.push(DockEntry::new("", "/x/Mail.tiff", "", "/usr/bin/tortuga-mail --new"));
+        let out = replace_dock(text, &dock);
+        assert_eq!(
+            out,
+            "# top\nmono = false\n\ndock Web = Librarian | Chromium | chromium --app=x | y\n\
+             dock /x/Mail.tiff | | /usr/bin/tortuga-mail --new\n# tail\ndock_click = single\n"
+        );
+        let back = parse(&out);
+        assert_eq!(back.dock[1].name, "Mail");
+        assert_eq!(back.dock[1].classes, vec!["tortuga-mail"]);
+        // With no dock lines, the tiles go at the end.
+        assert!(replace_dock("mono = true\n", &dock).ends_with("mono = true\n\ndock Web = Librarian | Chromium | chromium --app=x | y\ndock /x/Mail.tiff | | /usr/bin/tortuga-mail --new\n"));
     }
 }
 
