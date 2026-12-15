@@ -16,6 +16,7 @@ mod luna;
 mod platinum;
 mod strip;
 use strip::Strip;
+mod transfer;
 
 mod progman;
 use progman::{PmOp, Progman};
@@ -522,6 +523,8 @@ enum Action {
     /// front, or show them all again.
     HideOthers,
     ShowAll,
+    /// Put the files on the clipboard on the desktop.
+    Paste,
     /// Mac OS 9: collapse a window to its title bar, or open it again.
     Shade,
 }
@@ -950,6 +953,8 @@ pub struct Wm {
     taskbar: Option<Taskbar>,
     /// Mac OS 9: the Control Strip.
     strip: Option<Strip>,
+    /// Where files dropped on the desktop go.
+    dnd: Option<transfer::Dnd>,
     menu: Option<Menu>,
     /// The programs installed here, for the Start menu's Programs.
     apps: Vec<App>,
@@ -1128,6 +1133,7 @@ impl Wm {
             wall_pix: NONE,
             taskbar: None,
             strip: None,
+            dnd: None,
             menu: None,
             apps: Vec::new(),
             shown_desktop: Vec::new(),
@@ -2553,8 +2559,10 @@ impl Wm {
         if self.era == Era::Win31 {
             return Ok(());
         }
+        self.create_dnd()?;
         for obj in 0..self.cfg.objects.len() {
             let win = self.make_window(0, self.sh, cell_w(), cell_h(), EventMask::NO_EVENT)?;
+            self.dnd_mark(win)?;
             self.desk.push(DeskIcon { win, obj, x: 0, y: 0, placed: false, selected: false, hot: false });
             self.conn.map_window(win)?;
         }
@@ -2582,6 +2590,7 @@ impl Wm {
         self.files = self.desk_dir.as_deref().map(|d| desk::scan(d, self.era)).unwrap_or_default();
         for k in 0..self.files.len() {
             let win = self.make_window(0, self.sh, cell_w(), cell_h(), EventMask::NO_EVENT)?;
+            self.dnd_mark(win)?;
             let (x, y, placed) = match kept.get(&self.files[k].path) {
                 Some(&(x, y)) => (x, y, true),
                 None => (0, 0, false),
@@ -3883,6 +3892,7 @@ impl Wm {
                     self.draw_desk_icon(i)?;
                 }
             }
+            Action::Paste => self.paste()?,
             Action::Refresh => {
                 self.set_wallpaper()?;
                 for i in 0..self.desk.len() {
@@ -4059,7 +4069,7 @@ impl Wm {
         .chain([self.desk_dir_menu()])
         .chain([
             separator(),
-            none("&Paste"),
+            MenuItem { enabled: self.can_paste(), ..item("&Paste", "", Action::Paste) },
             none("Paste &Shortcut"),
             separator(),
             MenuItem { icon: String::new(), ..self.scheme_menu() },
@@ -5196,6 +5206,9 @@ impl Wm {
                 return Ok(());
             }
         }
+        if self.dnd_message(&e)? {
+            return Ok(());
+        }
         let a = self.atoms;
         let d = e.data.as_data32();
         if e.type_ == a._STARWM_RESTART {
@@ -5388,6 +5401,7 @@ impl Wm {
             Event::DestroyNotify(e) => self.unmanage(e.window, true)?,
             Event::PropertyNotify(e) => self.property(e)?,
             Event::ClientMessage(e) => self.client_message(e)?,
+            Event::SelectionNotify(e) => self.selection_notify(e)?,
             Event::ButtonPress(e) => self.button_press(e)?,
             Event::ButtonRelease(e) => self.button_release(e)?,
             Event::MotionNotify(e) => self.motion(e)?,

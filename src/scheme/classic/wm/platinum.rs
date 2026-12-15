@@ -446,7 +446,7 @@ impl Wm {
                 separator(),
                 off("Cut", "⌘X"),
                 off("Copy", "⌘C"),
-                off("Paste", "⌘V"),
+                MenuItem { enabled: self.front_app().is_none() && self.can_paste(), ..item("Paste", "⌘V", Action::Paste) },
                 off("Clear", ""),
                 off("Select All", "⌘A"),
                 separator(),

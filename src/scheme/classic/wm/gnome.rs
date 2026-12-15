@@ -736,7 +736,7 @@ impl Wm {
             separator(),
             none("Cu_t"),
             none("_Copy"),
-            none("_Paste"),
+            MenuItem { enabled: self.can_paste(), ..item("_Paste", "", Action::Paste) },
             separator(),
             MenuItem { sub, ..item("Change Desktop _Background", "", Action::Refresh) },
             self.desk_dir_menu(),
