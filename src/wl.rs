@@ -74,6 +74,9 @@ mod xwl;
 
 type Res<T> = Result<T, String>;
 
+const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+
 fn log(line: impl FnOnce() -> String) {
     if std::env::var_os("STARWM_WL_DEBUG").is_some() {
         eprintln!("starwm-wl: {}", line());
@@ -143,6 +146,25 @@ struct Window {
     saved: Option<(i32, i32)>,
 }
 
+/// A window following the pointer: the X desktop's window manager moves
+/// its own, and cannot see these.
+struct Drag {
+    surface: WlSurface,
+    /// How far the pointer has gone since.
+    dx: f64,
+    dy: f64,
+    /// Where the window was, and its size.
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    /// For a resize, which way each edge goes with the pointer: -1 the
+    /// left or top, 1 the right or bottom, 0 neither.
+    edges: Option<(i32, i32)>,
+    /// Whether the client had the press, and so gets its release.
+    client_pressed: bool,
+}
+
 struct Host {
     conn: Connection,
     qh: QueueHandle<State>,
@@ -165,6 +187,8 @@ struct Host {
     /// The host surface under the pointer, and the serial of its enter.
     pointer_over: Option<(HSurface, u32)>,
     pointer_at: (f64, f64),
+    /// Where the last button went down, in the same coordinates.
+    pressed_at: (f64, f64),
     /// Each host output's refresh rate, in mHz.
     refresh: HashMap<wayland_client::backend::ObjectId, i32>,
     /// The refresh rate of the output the desktop is on.
@@ -199,6 +223,8 @@ pub struct State {
     passed: HashMap<ObjectId, HBuffer>,
     /// Bottom to top.
     windows: Vec<Window>,
+    /// A Wayland window being moved or resized with the pointer.
+    drag: Option<Drag>,
     cursor: CursorImageStatus,
     /// The X desktop, when there is one.
     xwl: Option<xwl::Xwl>,
@@ -254,6 +280,7 @@ impl CompositorHandler for State {
     fn commit(&mut self, surface: &WlSurface) {
         self.x_commit(surface);
         self.forward(surface);
+        self.drag_commit(surface);
         // An xdg surface's first commit asks for its first configure.
         if let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) {
             if !w.toplevel.is_initial_configure_sent() {
@@ -548,6 +575,59 @@ impl XdgShellHandler for State {
 
     fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
 
+    fn move_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, _: Serial) {
+        if self.pointer.is_grabbed() {
+            self.start_drag(toplevel.wl_surface(), None, true);
+        }
+    }
+
+    fn resize_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, _: Serial, edges: sxdg_toplevel::ResizeEdge) {
+        use sxdg_toplevel::ResizeEdge as E;
+        let e = match edges {
+            E::Top => (0, -1),
+            E::Bottom => (0, 1),
+            E::Left => (-1, 0),
+            E::Right => (1, 0),
+            E::TopLeft => (-1, -1),
+            E::TopRight => (1, -1),
+            E::BottomLeft => (-1, 1),
+            E::BottomRight => (1, 1),
+            _ => return,
+        };
+        if self.pointer.is_grabbed() {
+            self.start_drag(toplevel.wl_surface(), Some(e), true);
+        }
+    }
+
+    fn maximize_request(&mut self, toplevel: ToplevelSurface) {
+        let surface = toplevel.wl_surface().clone();
+        let (w, h) = self.host.size;
+        toplevel.with_pending_state(|s| {
+            s.states.set(xdg_toplevel_state::Maximized);
+            s.size = Some((w, h).into());
+        });
+        toplevel.send_configure();
+        if let Some(win) = self.windows.iter_mut().find(|win| win.toplevel.wl_surface() == &surface) {
+            win.saved.get_or_insert((win.x, win.y));
+        }
+        let (gx, gy) = geometry(&surface).map(|g| (g.loc.x, g.loc.y)).unwrap_or_default();
+        self.place(&surface, -gx, -gy);
+        self.window_at_top(&surface);
+    }
+
+    fn unmaximize_request(&mut self, toplevel: ToplevelSurface) {
+        let surface = toplevel.wl_surface().clone();
+        toplevel.with_pending_state(|s| {
+            s.states.unset(xdg_toplevel_state::Maximized);
+            s.size = None;
+        });
+        toplevel.send_configure();
+        let saved = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &surface).and_then(|w| w.saved.take());
+        if let Some((x, y)) = saved {
+            self.place(&surface, x, y);
+        }
+    }
+
     fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
         let geometry = positioner.get_geometry();
         if let Some(sub) = self.mirrors.get(&popup.wl_surface().id()).and_then(|m| m.sub.as_ref()) {
@@ -600,7 +680,98 @@ impl XdgShellHandler for State {
     }
 }
 
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel as sxdg_toplevel;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as xdg_toplevel_state;
+
+/// A window's own idea of its bounds within its surface, if it gave one.
+fn geometry(surface: &WlSurface) -> Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>> {
+    use smithay::wayland::shell::xdg::SurfaceCachedState;
+    compositor::with_states(surface, |s| s.cached_state.get::<SurfaceCachedState>().current().geometry)
+}
+
+impl State {
+    fn start_drag(&mut self, surface: &WlSurface, edges: Option<(i32, i32)>, client_pressed: bool) {
+        let Some(win) = self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) else { return };
+        let fixed = win.toplevel.with_pending_state(|s| {
+            s.states.contains(xdg_toplevel_state::Fullscreen) || s.states.contains(xdg_toplevel_state::Maximized)
+        });
+        if fixed {
+            return;
+        }
+        let (w, h) = geometry(surface).map(|g| (g.size.w, g.size.h)).unwrap_or((0, 0));
+        if edges.is_some() && (w <= 0 || h <= 0) {
+            return;
+        }
+        let (x, y) = (win.x, win.y);
+        if edges.is_some() {
+            win.toplevel.with_pending_state(|s| {
+                s.states.set(xdg_toplevel_state::Resizing);
+            });
+        }
+        // From where the button went down: the client asks a moment later,
+        // and the pointer has moved on since over a window that has not.
+        let (dx, dy) = if client_pressed {
+            (self.host.pointer_at.0 - self.host.pressed_at.0, self.host.pointer_at.1 - self.host.pressed_at.1)
+        } else {
+            (0.0, 0.0)
+        };
+        self.drag = Some(Drag { surface: surface.clone(), dx: 0.0, dy: 0.0, x, y, w, h, edges, client_pressed });
+        self.drag_by(dx, dy);
+        log(|| format!("drag {edges:?} from {x},{y} {w}x{h}"));
+    }
+
+    fn drag_by(&mut self, dx: f64, dy: f64) {
+        let Some(d) = &mut self.drag else { return };
+        d.dx += dx;
+        d.dy += dy;
+        let (surface, mx, my) = (d.surface.clone(), d.dx.round() as i32, d.dy.round() as i32);
+        match d.edges {
+            None => {
+                let (x, y) = (d.x + mx, d.y + my);
+                self.place(&surface, x, y);
+            }
+            Some((ex, ey)) => {
+                let (w, h) = (d.w + ex * mx, d.h + ey * my);
+                let Some(win) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &surface) else { return };
+                let min = compositor::with_states(&surface, |s| {
+                    s.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>().current().min_size
+                });
+                let size = (w.max(min.w).max(64), h.max(min.h).max(32));
+                win.toplevel.with_pending_state(|s| s.size = Some(size.into()));
+                win.toplevel.send_pending_configure();
+            }
+        }
+    }
+
+    /// A window being resized from its left or top keeps its other edges
+    /// where they were, once it has taken its new size.
+    fn drag_commit(&mut self, surface: &WlSurface) {
+        let Some(d) = &self.drag else { return };
+        let Some((ex, ey)) = d.edges else { return };
+        if &d.surface != surface || (ex >= 0 && ey >= 0) {
+            return;
+        }
+        let Some(g) = geometry(surface) else { return };
+        let x = if ex < 0 { d.x + d.w - g.size.w } else { d.x };
+        let y = if ey < 0 { d.y + d.h - g.size.h } else { d.y };
+        let surface = surface.clone();
+        self.place(&surface, x, y);
+    }
+
+    /// Let go of a dragged window: whether the client is owed the release.
+    fn end_drag(&mut self) -> bool {
+        let Some(d) = self.drag.take() else { return true };
+        if d.edges.is_some() {
+            if let Some(win) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &d.surface) {
+                win.toplevel.with_pending_state(|s| {
+                    s.states.unset(xdg_toplevel_state::Resizing);
+                });
+                win.toplevel.send_pending_configure();
+            }
+        }
+        d.client_pressed
+    }
+}
 
 impl SeatHandler for State {
     type KeyboardFocus = WlSurface;
@@ -715,6 +886,10 @@ impl Dispatch<hconfined::ZwpConfinedPointerV1, WlSurface> for State {
 impl Dispatch<hrel::ZwpRelativePointerV1, ()> for State {
     fn event(state: &mut Self, _: &hrel::ZwpRelativePointerV1, event: hrel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let hrel::Event::RelativeMotion { utime_hi, utime_lo, dx, dy, dx_unaccel, dy_unaccel } = event {
+            if state.drag.is_some() {
+                state.drag_by(dx, dy);
+                return;
+            }
             let pointer = state.pointer.clone();
             let focus = state.pointer_focus();
             let utime = ((utime_hi as u64) << 32) | utime_lo as u64;
@@ -952,12 +1127,44 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 pointer.frame(state);
             }
             wl_pointer::Event::Motion { time, surface_x, surface_y } => {
-                state.host.pointer_at = (surface_x, surface_y);
+                let (ox, oy) = std::mem::replace(&mut state.host.pointer_at, (surface_x, surface_y));
+                if state.drag.is_some() {
+                    // The host's relative motion moves it when there is any.
+                    if state.host.relative.is_none() {
+                        state.drag_by(surface_x - ox, surface_y - oy);
+                    }
+                    return;
+                }
                 state.pointer_motion(time);
             }
             wl_pointer::Event::Button { time, button, state: WEnum::Value(b), .. } => {
                 let pressed = b == wl_pointer::ButtonState::Pressed;
+                if !pressed && state.drag.is_some() && !state.end_drag() {
+                    return;
+                }
+                if pressed && state.drag.is_none() && state.keyboard.modifier_state().alt && (button == BTN_LEFT || button == BTN_RIGHT) {
+                    // Alt and drag moves a window, and with the right button
+                    // sizes it from the corner nearest, as the X desktop's
+                    // window manager does its own.
+                    let over = state.pointer_focus().map(|(s, _)| s);
+                    if let Some(top) = over.as_ref().and_then(|s| state.toplevel_of(s)) {
+                        state.window_at_top(&top);
+                        state.focus(Some(top.clone()));
+                        let edges = (button == BTN_RIGHT).then(|| {
+                            let g = geometry(&top).unwrap_or_default();
+                            let (px, py) = state.host.pointer_at;
+                            let ex = if px - (g.loc.x as f64) < g.size.w as f64 / 2.0 { -1 } else { 1 };
+                            let ey = if py - (g.loc.y as f64) < g.size.h as f64 / 2.0 { -1 } else { 1 };
+                            (ex, ey)
+                        });
+                        state.start_drag(&top, edges, false);
+                        if state.drag.is_some() {
+                            return;
+                        }
+                    }
+                }
                 if pressed {
+                    state.host.pressed_at = state.host.pointer_at;
                     // Click to focus and raise.
                     let over = state.pointer_focus().map(|(s, _)| s);
                     if let Some(top) = over.as_ref().and_then(|s| state.toplevel_of(s)) {
@@ -1196,6 +1403,7 @@ pub fn run(command: &[String]) -> Res<()> {
             relative,
             keyboard: None,
             pointer_over: None,
+            pressed_at: (0.0, 0.0),
             pointer_at: (0.0, 0.0),
             refresh: HashMap::new(),
             hz: 60_000,
@@ -1205,6 +1413,7 @@ pub fn run(command: &[String]) -> Res<()> {
         reverse: HashMap::new(),
         passed: HashMap::new(),
         windows: Vec::new(),
+        drag: None,
         cursor: CursorImageStatus::default_named(),
         xwl: None,
         running: true,
