@@ -56,7 +56,7 @@ use smithay::{
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
     wl_buffer::WlBuffer as HBuffer, wl_callback::WlCallback as HCallback, wl_compositor::WlCompositor,
-    wl_keyboard, wl_output as houtput, wl_pointer, wl_registry, wl_seat as hseat, wl_shm, wl_shm_pool, wl_subcompositor::WlSubcompositor,
+    wl_keyboard, wl_output as houtput, wl_pointer, wl_region, wl_registry, wl_seat as hseat, wl_shm, wl_shm_pool, wl_subcompositor::WlSubcompositor,
     wl_subsurface::WlSubsurface as HSub, wl_surface::WlSurface as HSurface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
@@ -153,7 +153,7 @@ struct Host {
     viewporter: Option<WpViewporter>,
     root: HSurface,
     toplevel: xdg_toplevel::XdgToplevel,
-    _xdg_surface: xdg_surface::XdgSurface,
+    xdg_surface: xdg_surface::XdgSurface,
     size: (i32, i32),
     configured: bool,
     background: Option<ShmBuf>,
@@ -642,16 +642,19 @@ impl PointerConstraintsHandler for State {
         // lifetime rules are kept on this side.
         let lifetime = hconstraints::Lifetime::Persistent;
         let qh = &self.host.qh;
+        // X's surfaces take no pointer on the host: the desktop under them
+        // does, so it is the one held.
+        let on = if self.is_x_surface(surface) { &self.host.root } else { &m.host };
         let held = if locked {
-            HostConstraint::Locked(hc.lock_pointer(&m.host, hp, None, lifetime, qh, surface.clone()))
+            HostConstraint::Locked(hc.lock_pointer(on, hp, None, lifetime, qh, surface.clone()))
         } else {
-            HostConstraint::Confined(hc.confine_pointer(&m.host, hp, None, lifetime, qh, surface.clone()))
+            HostConstraint::Confined(hc.confine_pointer(on, hp, None, lifetime, qh, surface.clone()))
         };
         log(|| format!("pointer {} for a client", if locked { "lock" } else { "confinement" }));
         if let Some((_, old)) = self.held.insert(surface.id(), (surface.clone(), held)) {
             old.destroy();
         }
-        m.host.commit();
+        on.commit();
     }
 
     fn cursor_position_hint(&mut self, _: &WlSurface, _: &PointerHandle<Self>, _: smithay::utils::Point<f64, smithay::utils::Logical>) {}
@@ -713,7 +716,7 @@ impl Dispatch<hrel::ZwpRelativePointerV1, ()> for State {
     fn event(state: &mut Self, _: &hrel::ZwpRelativePointerV1, event: hrel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let hrel::Event::RelativeMotion { utime_hi, utime_lo, dx, dy, dx_unaccel, dy_unaccel } = event {
             let pointer = state.pointer.clone();
-            let focus = state.host.pointer_over.as_ref().and_then(|(h, _)| state.client_of(h)).map(|s| (s, (0.0, 0.0).into()));
+            let focus = state.pointer_focus();
             let utime = ((utime_hi as u64) << 32) | utime_lo as u64;
             pointer.relative_motion(
                 state,
@@ -851,6 +854,10 @@ impl Dispatch<houtput::WlOutput, ()> for State {
     }
 }
 
+impl Dispatch<wl_region::WlRegion, ()> for State {
+    fn event(_: &mut Self, _: &wl_region::WlRegion, _: wl_region::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
 impl Dispatch<HSurface, ()> for State {
     fn event(state: &mut Self, surface: &HSurface, event: wayland_client::protocol::wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wayland_client::protocol::wl_surface::Event::Enter { output } = event {
@@ -952,7 +959,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 let pressed = b == wl_pointer::ButtonState::Pressed;
                 if pressed {
                     // Click to focus and raise.
-                    let over = state.host.pointer_over.as_ref().and_then(|(h, _)| state.client_of(h));
+                    let over = state.pointer_focus().map(|(s, _)| s);
                     if let Some(top) = over.as_ref().and_then(|s| state.toplevel_of(s)) {
                         state.window_at_top(&top);
                         state.focus(Some(top));
@@ -970,7 +977,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 } else {
                     smithay::backend::input::ButtonState::Released
                 };
-                log(|| format!("button {button} {pressed} over {:?} at {:?}", state.host.pointer_over.as_ref().and_then(|(h, _)| state.client_of(h)).map(|s| s.id()), state.host.pointer_at));
+                log(|| format!("button {button} {pressed} over {:?} at {:?}", state.pointer_focus().map(|(s, _)| s.id()), state.host.pointer_at));
                 pointer.button(state, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time, button, state: st });
             }
             wl_pointer::Event::Axis { time, axis: WEnum::Value(axis), value } => {
@@ -995,10 +1002,27 @@ impl State {
             }
         }
         let (x, y) = self.host.pointer_at;
-        // Coordinates are the host surface's own; a focus origin of zero
-        // makes them the client surface's too.
-        let focus = self.host.pointer_over.as_ref().and_then(|(h, _)| self.client_of(h)).map(|s| (s, (0.0, 0.0).into()));
+        let focus = self.pointer_focus();
         pointer.motion(self, focus, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
+    }
+
+    /// The surface the pointer is on for the programs in here, and its
+    /// origin in the host surface's coordinates the pointer comes in.
+    ///
+    /// Over a Wayland window those are the window's own, so the origin is
+    /// zero. X's windows take no pointer on the host, so it comes in on the
+    /// desktop, in the screen's coordinates: it goes to a surface of X's
+    /// that never moves, and X finds the window under it. A window's own
+    /// surface would not do: X adds where it has just moved the window to
+    /// coordinates the host gave from where it was, and a dragged window
+    /// runs away from the pointer.
+    fn pointer_focus(&self) -> Option<(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)> {
+        let (host, _) = self.host.pointer_over.as_ref()?;
+        if *host == self.host.root {
+            let (s, x, y) = self.x_pointer_surface()?;
+            return Some((s, (x as f64, y as f64).into()));
+        }
+        self.client_of(host).map(|s| (s, (0.0, 0.0).into()))
     }
 
     fn paint_background(&mut self) {
@@ -1160,7 +1184,7 @@ pub fn run(command: &[String]) -> Res<()> {
             viewporter,
             root,
             toplevel,
-            _xdg_surface: xdg_surface,
+            xdg_surface,
             size: (1920, 1080),
             configured: false,
             background: None,

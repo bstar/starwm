@@ -262,6 +262,10 @@ impl State {
         if m.sub.is_none() {
             let sub = self.host.subcompositor.get_subsurface(&m.host, &self.host.root, &self.host.qh, ());
             sub.set_desync();
+            // The pointer passes through to the desktop: see pointer_focus.
+            let none = self.host.compositor.create_region(&self.host.qh, ());
+            m.host.set_input_region(Some(&none));
+            none.destroy();
             m.sub = Some(sub);
         }
         log(|| format!("X window {window:#x} shown"));
@@ -297,6 +301,16 @@ impl State {
     pub(super) fn x_any_surface(&self) -> Option<WlSurface> {
         let x = self.xwl.as_ref()?;
         x.layout.iter().rev().find_map(|(w, _, _)| x.surfaces.get(w).filter(|s| s.is_alive()).cloned())
+    }
+
+    /// The surface of X's the pointer goes to, and where it is: the lowest
+    /// at the screen's origin, the desktop's backdrop, which never moves.
+    pub(super) fn x_pointer_surface(&self) -> Option<(WlSurface, i32, i32)> {
+        let x = self.xwl.as_ref()?;
+        let alive = |w: &Window| x.surfaces.get(w).filter(|s| s.is_alive()).cloned();
+        let at_origin = x.layout.iter().find(|(w, px, py)| (*px, *py) == (0, 0) && alive(w).is_some());
+        let (w, px, py) = at_origin.or_else(|| x.layout.iter().find(|(w, _, _)| alive(w).is_some()))?;
+        Some((alive(w)?, *px, *py))
     }
 
     pub(super) fn is_x_surface(&self, surface: &WlSurface) -> bool {
