@@ -1038,6 +1038,8 @@ impl State {
         let px = unsafe { std::slice::from_raw_parts_mut(buf.ptr.cast::<u32>(), (bw * bh) as usize) };
         px.fill(0xff2f_4f4f);
         self.host.root.attach(Some(&buf.buffer), 0, 0);
+        // The desktop is the screen, whatever is partly off it.
+        self.host.xdg_surface.set_window_geometry(0, 0, w, h);
         if let Some(v) = &self.host.viewporter {
             let vp = v.get_viewport(&self.host.root, &self.host.qh, ());
             vp.set_destination(w, h);
