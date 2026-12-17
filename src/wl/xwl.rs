@@ -9,7 +9,7 @@
 //! it on as a property of the root (`_STARWM_WL_SERIALS`, window and serial
 //! in threes) for the thread here that watches X.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -34,8 +34,11 @@ use super::{log, ClientState, Res, State};
 const RESTART: i32 = 75;
 
 pub(super) enum XMsg {
-    /// The top-level X windows, bottom to top, and where each is.
-    Layout(Vec<(Window, i32, i32)>),
+    /// The top-level X windows, bottom to top, and where each is and how
+    /// big.
+    Layout(Vec<(Window, i32, i32, i32, i32)>),
+    /// This top-level window is a frame around a program's window.
+    Frame(Window),
     /// The surface with this serial shows this window.
     Serial(Window, u64),
     /// The window manager has ended for good.
@@ -52,7 +55,12 @@ pub(super) struct Xwl {
     pub pending: HashMap<ObjectId, u64>,
     /// Each shown window's surface.
     pub surfaces: HashMap<Window, WlSurface>,
-    layout: Vec<(Window, i32, i32)>,
+    layout: Vec<(Window, i32, i32, i32, i32)>,
+    /// The window manager's frames around programs' windows.
+    frames: HashSet<Window>,
+    /// When each window was last brought forward, by the desktop's count:
+    /// what places the desktop's Wayland windows among X's.
+    raised: HashMap<Window, u64>,
     /// The stacking last given to the host, bottom to top.
     stacked: Vec<ObjectId>,
     /// A layout come in while the host was still drawing the last one.
@@ -108,6 +116,8 @@ pub(super) fn start(state: &mut State, handle: &LoopHandle<'static, State>, wayl
         pending: HashMap::new(),
         surfaces: HashMap::new(),
         layout: Vec::new(),
+        frames: HashSet::new(),
+        raised: HashMap::new(),
         stacked: Vec::new(),
         layout_waiting: false,
     });
@@ -137,10 +147,10 @@ fn watch(display: &str, wayland_display: &str, tx: &Sender<XMsg>) -> Result<(), 
         root,
         &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE),
     )?;
-    let mut at: HashMap<Window, (i32, i32)> = HashMap::new();
+    let mut at: HashMap<Window, (i32, i32, i32, i32)> = HashMap::new();
     for w in conn.query_tree(root)?.reply()?.children {
         if let Ok(g) = conn.get_geometry(w)?.reply() {
-            at.insert(w, (g.x as i32, g.y as i32));
+            at.insert(w, (g.x as i32, g.y as i32, g.width as i32, g.height as i32));
         }
     }
     conn.flush()?;
@@ -150,7 +160,7 @@ fn watch(display: &str, wayland_display: &str, tx: &Sender<XMsg>) -> Result<(), 
     loop {
         if dirty {
             let order = conn.query_tree(root)?.reply()?.children;
-            let layout = order.iter().filter_map(|w| at.get(w).map(|&(x, y)| (*w, x, y))).collect();
+            let layout = order.iter().filter_map(|w| at.get(w).map(|&(x, y, wd, ht)| (*w, x, y, wd, ht))).collect();
             if tx.send(XMsg::Layout(layout)).is_err() {
                 return Ok(());
             }
@@ -160,19 +170,23 @@ fn watch(display: &str, wayland_display: &str, tx: &Sender<XMsg>) -> Result<(), 
         while let Some(ev) = event {
             match ev {
                 Event::CreateNotify(e) if e.parent == root => {
-                    at.insert(e.window, (e.x as i32, e.y as i32));
+                    at.insert(e.window, (e.x as i32, e.y as i32, e.width as i32, e.height as i32));
                     dirty = true;
                 }
                 Event::ConfigureNotify(e) if e.event == root && e.window != root => {
-                    at.insert(e.window, (e.x as i32, e.y as i32));
+                    at.insert(e.window, (e.x as i32, e.y as i32, e.width as i32, e.height as i32));
                     dirty = true;
                 }
                 Event::DestroyNotify(e) => dirty |= at.remove(&e.window).is_some(),
                 Event::ReparentNotify(e) => {
                     if e.parent == root {
-                        at.insert(e.window, (e.x as i32, e.y as i32));
+                        let size = conn.get_geometry(e.window)?.reply().map(|g| (g.width as i32, g.height as i32)).unwrap_or((0, 0));
+                        at.insert(e.window, (e.x as i32, e.y as i32, size.0, size.1));
                     } else {
                         at.remove(&e.window);
+                        if tx.send(XMsg::Frame(e.parent)).is_err() {
+                            return Ok(());
+                        }
                     }
                     dirty = true;
                 }
@@ -235,6 +249,9 @@ impl State {
                 // pointer event; the host draws once a frame.
                 x.layout_waiting = true;
                 self.show_soon();
+            }
+            XMsg::Frame(window) => {
+                x.frames.insert(window);
             }
             XMsg::Serial(window, serial) => {
                 log(|| format!("X names window {window:#x} serial {serial}"));
@@ -307,7 +324,7 @@ impl State {
     /// sends keys on to the window it has focused.
     pub(super) fn x_any_surface(&self) -> Option<WlSurface> {
         let x = self.xwl.as_ref()?;
-        x.layout.iter().rev().find_map(|(w, _, _)| x.surfaces.get(w).filter(|s| s.is_alive()).cloned())
+        x.layout.iter().rev().find_map(|(w, ..)| x.surfaces.get(w).filter(|s| s.is_alive()).cloned())
     }
 
     /// The surface of X's the pointer goes to, and where it is: the lowest
@@ -315,8 +332,8 @@ impl State {
     pub(super) fn x_pointer_surface(&self) -> Option<(WlSurface, i32, i32)> {
         let x = self.xwl.as_ref()?;
         let alive = |w: &Window| x.surfaces.get(w).filter(|s| s.is_alive()).cloned();
-        let at_origin = x.layout.iter().find(|(w, px, py)| (*px, *py) == (0, 0) && alive(w).is_some());
-        let (w, px, py) = at_origin.or_else(|| x.layout.iter().find(|(w, _, _)| alive(w).is_some()))?;
+        let at_origin = x.layout.iter().find(|(w, px, py, ..)| (*px, *py) == (0, 0) && alive(w).is_some());
+        let (w, px, py, ..) = at_origin.or_else(|| x.layout.iter().find(|(w, ..)| alive(w).is_some()))?;
         Some((alive(w)?, *px, *py))
     }
 
@@ -325,19 +342,56 @@ impl State {
         surface.client().is_some_and(|c| c.id() == x.client)
     }
 
+    /// A press on X's desktop at this place: a program's window there
+    /// comes forward of the Wayland windows, as X's window manager brings
+    /// it forward of X's.
+    pub(super) fn x_pressed(&mut self, px: f64, py: f64) {
+        let Some(x) = &mut self.xwl else { return };
+        let (px, py) = (px as i32, py as i32);
+        let hit = x.layout.iter().rev().find(|(w, wx, wy, ww, wh)| {
+            x.surfaces.get(w).is_some_and(|s| s.is_alive()) && px >= *wx && py >= *wy && px < wx + ww && py < wy + wh
+        });
+        let Some((w, ..)) = hit else { return };
+        if !x.frames.contains(w) {
+            return;
+        }
+        self.clock += 1;
+        x.raised.insert(*w, self.clock);
+        self.x_layout();
+    }
+
     /// Place the X windows' surfaces where X has them, stacked as X has
-    /// them, with the desktop's Wayland windows above them all.
+    /// them, with the desktop's Wayland windows among them: each under
+    /// the X windows brought forward since it was.
     pub(super) fn x_layout(&mut self) {
         let Some(x) = &mut self.xwl else { return };
         x.layout_waiting = false;
         let mut order = Vec::new();
-        for (w, wx, wy) in &x.layout {
+        x.raised.retain(|w, _| x.layout.iter().any(|l| l.0 == *w));
+        x.frames.retain(|w| x.layout.iter().any(|l| l.0 == *w));
+        let fresh = x.layout.iter().filter(|l| !x.raised.contains_key(&l.0) && x.surfaces.contains_key(&l.0)).count();
+        for (w, wx, wy, ..) in &x.layout {
             let Some(s) = x.surfaces.get(w) else { continue };
             let Some(m) = self.mirrors.get_mut(&s.id()).filter(|m| m.sub.is_some()) else { continue };
             m.put(*wx, *wy);
-            order.push(s.id());
+            // A window new to the screen is in front: a menu, a dialog.
+            // Many at once are a window manager starting, in front of
+            // nothing.
+            let clock = &mut self.clock;
+            let at = *x.raised.entry(*w).or_insert_with(|| {
+                if fresh > 3 {
+                    return 0;
+                }
+                *clock += 1;
+                *clock
+            });
+            order.push((s.id(), at));
         }
-        order.extend(self.windows.iter().map(|w| w.toplevel.wl_surface().id()));
+        for w in &self.windows {
+            let i = order.iter().position(|(_, at)| *at > w.raised).unwrap_or(order.len());
+            order.insert(i, (w.toplevel.wl_surface().id(), w.raised));
+        }
+        let order: Vec<ObjectId> = order.into_iter().map(|(id, _)| id).collect();
         if order != x.stacked {
             let mut below = self.host.root.clone();
             for id in &order {

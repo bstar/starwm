@@ -170,6 +170,8 @@ struct Window {
     y: i32,
     /// Where it was before it went fullscreen.
     saved: Option<(i32, i32)>,
+    /// When it was last brought forward, by the desktop's count.
+    raised: u64,
 }
 
 /// What went through in the last second, written out with
@@ -329,6 +331,8 @@ pub struct State {
     /// Host buffers whose client buffer is gone while a surface still
     /// shows them: kept until that surface shows something else.
     doomed: Vec<HBuffer>,
+    /// Counts the times a window is brought forward.
+    clock: u64,
     /// A mirror holds a picture its client took away.
     holding: bool,
     /// When the last resize ended.
@@ -666,7 +670,14 @@ impl State {
 
     fn window_at_top(&mut self, surface: &WlSurface) {
         let Some(i) = self.windows.iter().position(|w| w.toplevel.wl_surface() == surface) else { return };
-        let w = self.windows.remove(i);
+        let mut w = self.windows.remove(i);
+        self.clock += 1;
+        w.raised = self.clock;
+        if self.xwl.is_some() {
+            self.windows.push(w);
+            self.x_layout();
+            return;
+        }
         if let (Some(top), Some(m)) =
             (self.windows.last().and_then(|t| self.mirrors.get(&t.toplevel.wl_surface().id())), self.mirrors.get(&surface.id()))
         {
@@ -778,8 +789,12 @@ impl XdgShellHandler for State {
         m.sub = Some(sub);
         let n = self.windows.len() as i32;
         let (x, y) = (48 + 32 * (n % 8), 48 + 32 * (n % 8));
-        self.windows.push(Window { toplevel, x, y, saved: None });
+        self.clock += 1;
+        self.windows.push(Window { toplevel, x, y, saved: None, raised: self.clock });
         self.place(&surface, x, y);
+        if self.xwl.is_some() {
+            self.x_layout();
+        }
         self.focus(Some(surface));
     }
 
@@ -1527,6 +1542,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         if !on_x {
                             state.focus(Some(s));
                         }
+                        let (px, py) = state.host.pointer_at;
+                        state.x_pressed(px, py);
                     }
                 }
                 let st = if pressed {
@@ -1766,6 +1783,7 @@ pub fn run(command: &[String]) -> Res<()> {
         reverse: HashMap::new(),
         passed: HashMap::new(),
         doomed: Vec::new(),
+        clock: 0,
         holding: false,
         resized_at: None,
         shm_fds: HashMap::new(),
