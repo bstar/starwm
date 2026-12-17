@@ -269,6 +269,9 @@ struct Host {
     pointer: Option<wl_pointer::WlPointer>,
     constraints: Option<hconstraints::ZwpPointerConstraintsV1>,
     relative: Option<hrelmgr::ZwpRelativePointerManagerV1>,
+    /// Whether the host has ever sent relative motion: one nested in a
+    /// window of its own has the protocol and sends none.
+    relative_seen: bool,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     /// The host surface under the pointer, and the serial of its enter.
     pointer_over: Option<(HSurface, u32)>,
@@ -1071,6 +1074,7 @@ impl Dispatch<hrel::ZwpRelativePointerV1, ()> for State {
             state.stats.relative += 1;
             if state.stats.since.is_some() {
                 state.stats_relative(((utime_hi as u64) << 32) | utime_lo as u64);
+                state.host.relative_seen = true;
             }
             state.stats_pointer();
             if state.drag.is_some() {
@@ -1363,7 +1367,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 let (ox, oy) = std::mem::replace(&mut state.host.pointer_at, (surface_x, surface_y));
                 if state.drag.is_some() {
                     // The host's relative motion moves it when there is any.
-                    if state.host.relative.is_none() {
+                    if !state.host.relative_seen {
                         state.drag_by(surface_x - ox, surface_y - oy);
                     }
                     return;
@@ -1637,6 +1641,7 @@ pub fn run(command: &[String]) -> Res<()> {
             keyboard: None,
             pointer_over: None,
             pressed_at: (0.0, 0.0),
+            relative_seen: false,
             shown_at: Instant::now(),
             show_waiting: false,
             pointer_at: (0.0, 0.0),
