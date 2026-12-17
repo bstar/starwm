@@ -249,6 +249,10 @@ struct Drag {
     client_pressed: bool,
     /// The pointer's way so far that the window has been shown at.
     shown: (i32, i32),
+    /// The size asked of a window being resized that it has yet to draw,
+    /// and when: it is asked for one size at a time, so a slow one is not
+    /// left drawing sizes the pointer has long since left.
+    asked: Option<(Serial, Instant)>,
 }
 
 struct Host {
@@ -854,7 +858,7 @@ impl State {
         } else {
             (0.0, 0.0)
         };
-        self.drag = Some(Drag { surface: surface.clone(), dx: 0.0, dy: 0.0, x, y, w, h, edges, client_pressed, shown: (0, 0) });
+        self.drag = Some(Drag { surface: surface.clone(), dx: 0.0, dy: 0.0, x, y, w, h, edges, client_pressed, shown: (0, 0), asked: None });
         self.drag_by(dx, dy);
         log(|| format!("drag {edges:?} from {x},{y} {w}x{h}"));
     }
@@ -904,6 +908,9 @@ impl State {
         if d.shown == (mx, my) {
             return;
         }
+        if d.edges.is_some() && d.asked.is_some_and(|(_, at)| at.elapsed() < std::time::Duration::from_millis(100)) {
+            return;
+        }
         d.shown = (mx, my);
         self.stats.shown += 1;
         let (edges, dx0, dy0, w0, h0) = (d.edges, d.x, d.y, d.w, d.h);
@@ -920,8 +927,10 @@ impl State {
                 });
                 let size = (w.max(min.w).max(64), h.max(min.h).max(32));
                 win.toplevel.with_pending_state(|s| s.size = Some(size.into()));
-                win.toplevel.send_pending_configure();
-                self.host.root.commit();
+                let asked = win.toplevel.send_pending_configure().map(|s| (s, Instant::now()));
+                if let Some(d) = &mut self.drag {
+                    d.asked = asked;
+                }
             }
         }
     }
@@ -929,9 +938,22 @@ impl State {
     /// A window being resized from its left or top keeps its other edges
     /// where they were, once it has taken its new size.
     fn drag_commit(&mut self, surface: &WlSurface) {
-        let Some(d) = &self.drag else { return };
+        let Some(d) = &mut self.drag else { return };
         let Some((ex, ey)) = d.edges else { return };
-        if &d.surface != surface || (ex >= 0 && ey >= 0) {
+        if &d.surface != surface {
+            return;
+        }
+        if let Some((asked, _)) = d.asked {
+            let drawn = compositor::with_states(surface, |s| {
+                s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().current_serial)
+            });
+            if drawn.is_some_and(|s| s.is_no_older_than(&asked)) {
+                d.asked = None;
+                self.show_soon();
+            }
+        }
+        let Some(d) = &self.drag else { return };
+        if ex >= 0 && ey >= 0 {
             return;
         }
         let Some(g) = geometry(surface) else { return };
@@ -943,6 +965,9 @@ impl State {
 
     /// Let go of a dragged window: whether the client is owed the release.
     fn end_drag(&mut self) -> bool {
+        if let Some(d) = &mut self.drag {
+            d.asked = None;
+        }
         self.drag_show();
         let Some(d) = self.drag.take() else { return true };
         log(|| format!("drag ends at {:.0},{:.0}", d.dx, d.dy));
