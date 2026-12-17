@@ -210,6 +210,8 @@ struct Drag {
     edges: Option<(i32, i32)>,
     /// Whether the client had the press, and so gets its release.
     client_pressed: bool,
+    /// The pointer's way so far that the window has been shown at.
+    shown: (i32, i32),
 }
 
 struct Host {
@@ -236,6 +238,9 @@ struct Host {
     pointer_at: (f64, f64),
     /// Where the last button went down, in the same coordinates.
     pressed_at: (f64, f64),
+    /// When the host was asked for its next frame, until it gives it: a
+    /// dragged window moves once a frame, not with every pointer event.
+    frame_asked: Option<Instant>,
     /// Each host output's refresh rate, in mHz.
     refresh: HashMap<wayland_client::backend::ObjectId, i32>,
     /// The refresh rate of the output the desktop is on.
@@ -630,6 +635,7 @@ impl XdgShellHandler for State {
     fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
 
     fn move_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, _: Serial) {
+        log(|| format!("move request, button down {}", self.pointer.is_grabbed()));
         if self.pointer.is_grabbed() {
             self.start_drag(toplevel.wl_surface(), None, true);
         }
@@ -648,6 +654,7 @@ impl XdgShellHandler for State {
             E::BottomRight => (1, 1),
             _ => return,
         };
+        log(|| format!("resize request {e:?}, button down {}", self.pointer.is_grabbed()));
         if self.pointer.is_grabbed() {
             self.start_drag(toplevel.wl_surface(), Some(e), true);
         }
@@ -769,7 +776,7 @@ impl State {
         } else {
             (0.0, 0.0)
         };
-        self.drag = Some(Drag { surface: surface.clone(), dx: 0.0, dy: 0.0, x, y, w, h, edges, client_pressed });
+        self.drag = Some(Drag { surface: surface.clone(), dx: 0.0, dy: 0.0, x, y, w, h, edges, client_pressed, shown: (0, 0) });
         self.drag_by(dx, dy);
         log(|| format!("drag {edges:?} from {x},{y} {w}x{h}"));
     }
@@ -778,14 +785,39 @@ impl State {
         let Some(d) = &mut self.drag else { return };
         d.dx += dx;
         d.dy += dy;
+        // A fast mouse sends thousands of events a second; the host shows
+        // one frame at a time. Waiting on a frame long gone (the desktop
+        // hidden, say) holds nothing up.
+        let waiting = self.host.frame_asked.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50));
+        if !waiting {
+            self.drag_show();
+        }
+    }
+
+    /// Ask the host to say when it has drawn the next commit.
+    fn ask_frame(&mut self) {
+        self.host.root.frame(&self.host.qh, RootFrame);
+        self.host.frame_asked = Some(Instant::now());
+    }
+
+    /// Show a dragged window where the pointer has taken it, and ask the
+    /// host for the frame after.
+    fn drag_show(&mut self) {
+        let Some(d) = &mut self.drag else { return };
         let (surface, mx, my) = (d.surface.clone(), d.dx.round() as i32, d.dy.round() as i32);
-        match d.edges {
+        if d.shown == (mx, my) {
+            return;
+        }
+        d.shown = (mx, my);
+        let (edges, dx0, dy0, w0, h0) = (d.edges, d.x, d.y, d.w, d.h);
+        self.ask_frame();
+        match edges {
             None => {
-                let (x, y) = (d.x + mx, d.y + my);
+                let (x, y) = (dx0 + mx, dy0 + my);
                 self.place(&surface, x, y);
             }
             Some((ex, ey)) => {
-                let (w, h) = (d.w + ex * mx, d.h + ey * my);
+                let (w, h) = (w0 + ex * mx, h0 + ey * my);
                 let Some(win) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &surface) else { return };
                 let min = compositor::with_states(&surface, |s| {
                     s.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>().current().min_size
@@ -793,6 +825,7 @@ impl State {
                 let size = (w.max(min.w).max(64), h.max(min.h).max(32));
                 win.toplevel.with_pending_state(|s| s.size = Some(size.into()));
                 win.toplevel.send_pending_configure();
+                self.host.root.commit();
             }
         }
     }
@@ -814,7 +847,9 @@ impl State {
 
     /// Let go of a dragged window: whether the client is owed the release.
     fn end_drag(&mut self) -> bool {
+        self.drag_show();
         let Some(d) = self.drag.take() else { return true };
+        log(|| format!("drag ends at {:.0},{:.0}", d.dx, d.dy));
         if d.edges.is_some() {
             if let Some(win) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &d.surface) {
                 win.toplevel.with_pending_state(|s| {
@@ -1058,6 +1093,29 @@ impl Dispatch<HBuffer, HostBuf> for State {
     }
 }
 
+/// The host's frame callback on the desktop's own surface.
+struct RootFrame;
+
+impl Dispatch<HCallback, RootFrame> for State {
+    fn event(
+        state: &mut Self,
+        _: &HCallback,
+        event: wayland_client::protocol::wl_callback::Event,
+        _: &RootFrame,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
+            state.host.frame_asked = None;
+            state.drag_show();
+            if state.xwl.as_ref().is_some_and(|x| x.layout_waiting) {
+                state.ask_frame();
+                state.x_layout();
+            }
+        }
+    }
+}
+
 impl Dispatch<HCallback, Vec<SCallback>> for State {
     fn event(
         _: &mut Self,
@@ -1142,6 +1200,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
 impl Dispatch<hseat::WlSeat, ()> for State {
     fn event(state: &mut Self, seat: &hseat::WlSeat, event: hseat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         if let hseat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
+            log(|| format!("seat {caps:?}"));
             // A device taken away leaves its object dead: let go of it, and
             // take a new one when one is back.
             if caps.contains(hseat::Capability::Pointer) && state.host.pointer.is_none() {
@@ -1172,12 +1231,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         let pointer = state.pointer.clone();
         match event {
             wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
+                log(|| format!("host pointer enters {:?} at {surface_x:.0},{surface_y:.0}", surface.id()));
                 state.host.pointer_over = Some((surface, serial));
                 state.host.pointer_at = (surface_x, surface_y);
                 state.set_cursor();
                 state.pointer_motion(state.time());
             }
             wl_pointer::Event::Leave { .. } => {
+                log(|| "host pointer leaves".into());
                 state.host.pointer_over = None;
                 pointer.motion(state, None, &MotionEvent { location: (0.0, 0.0).into(), serial: SERIAL_COUNTER.next_serial(), time: state.time() });
                 pointer.frame(state);
@@ -1462,6 +1523,7 @@ pub fn run(command: &[String]) -> Res<()> {
             keyboard: None,
             pointer_over: None,
             pressed_at: (0.0, 0.0),
+            frame_asked: None,
             pointer_at: (0.0, 0.0),
             refresh: HashMap::new(),
             hz: 60_000,

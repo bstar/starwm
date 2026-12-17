@@ -55,6 +55,8 @@ pub(super) struct Xwl {
     layout: Vec<(Window, i32, i32)>,
     /// The stacking last given to the host, bottom to top.
     stacked: Vec<ObjectId>,
+    /// A layout come in while the host was still drawing the last one.
+    pub(super) layout_waiting: bool,
 }
 
 /// Start Xwayland as a client of ours and the window manager on it.
@@ -107,6 +109,7 @@ pub(super) fn start(state: &mut State, handle: &LoopHandle<'static, State>, wayl
         surfaces: HashMap::new(),
         layout: Vec::new(),
         stacked: Vec::new(),
+        layout_waiting: false,
     });
     Ok(())
 }
@@ -228,7 +231,14 @@ impl State {
                 self.stats.layouts += 1;
                 log(|| format!("X layout {layout:x?}"));
                 x.layout = layout;
-                self.x_layout();
+                // A window dragged by X's window manager moves with every
+                // pointer event; the host draws once a frame.
+                if self.host.frame_asked.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50)) {
+                    x.layout_waiting = true;
+                } else {
+                    self.ask_frame();
+                    self.x_layout();
+                }
             }
             XMsg::Serial(window, serial) => {
                 log(|| format!("X names window {window:#x} serial {serial}"));
@@ -323,6 +333,7 @@ impl State {
     /// them, with the desktop's Wayland windows above them all.
     pub(super) fn x_layout(&mut self) {
         let Some(x) = &mut self.xwl else { return };
+        x.layout_waiting = false;
         let mut order = Vec::new();
         for (w, wx, wy) in &x.layout {
             let Some(s) = x.surfaces.get(w) else { continue };
