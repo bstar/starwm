@@ -225,6 +225,7 @@ impl State {
         let Some(x) = &mut self.xwl else { return };
         match msg {
             XMsg::Layout(layout) => {
+                self.stats.layouts += 1;
                 log(|| format!("X layout {layout:x?}"));
                 x.layout = layout;
                 self.x_layout();

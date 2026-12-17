@@ -146,6 +146,53 @@ struct Window {
     saved: Option<(i32, i32)>,
 }
 
+/// What went through in the last second, written out with
+/// STARWM_WL_STATS set: to see where a slow desktop spends its time.
+#[derive(Default)]
+struct Stats {
+    motion: u32,
+    relative: u32,
+    layouts: u32,
+    commits: u32,
+    dmabufs: u32,
+    shm: u32,
+    shm_bytes: u64,
+    loops: u32,
+    /// The longest wait between two pointer events in a row,
+    /// a stall shows here.
+    gap: std::time::Duration,
+    last: Option<Instant>,
+    since: Option<Instant>,
+}
+
+impl State {
+    fn stats_pointer(&mut self) {
+        let now = Instant::now();
+        if let Some(last) = self.stats.last.replace(now) {
+            let gap = now - last;
+            if gap.as_millis() < 500 {
+                self.stats.gap = self.stats.gap.max(gap);
+            }
+        }
+    }
+
+    fn stats_tick(&mut self) {
+        let s = &mut self.stats;
+        s.loops += 1;
+        let since = *s.since.get_or_insert_with(Instant::now);
+        if since.elapsed().as_secs_f64() >= 1.0 {
+            if s.commits + s.motion + s.layouts > 0 {
+                eprintln!(
+                    "starwm-wl stats: motion {} relative {} x-layouts {} commits {} dmabuf {} shm {} ({:.1} MB) loops {} gap {:.1} ms drag {}",
+                    s.motion, s.relative, s.layouts, s.commits, s.dmabufs, s.shm, s.shm_bytes as f64 / 1e6, s.loops,
+                    s.gap.as_secs_f64() * 1e3, self.drag.is_some(),
+                );
+            }
+            self.stats = Stats { since: Some(Instant::now()), last: s.last, ..Default::default() };
+        }
+    }
+}
+
 /// A window following the pointer: the X desktop's window manager moves
 /// its own, and cannot see these.
 struct Drag {
@@ -225,6 +272,7 @@ pub struct State {
     windows: Vec<Window>,
     /// A Wayland window being moved or resized with the pointer.
     drag: Option<Drag>,
+    stats: Stats,
     cursor: CursorImageStatus,
     /// The X desktop, when there is one.
     xwl: Option<xwl::Xwl>,
@@ -278,6 +326,7 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        self.stats.commits += 1;
         self.x_commit(surface);
         self.forward(surface);
         self.drag_commit(surface);
@@ -375,6 +424,7 @@ impl State {
     /// copy of shared memory.
     fn host_buffer(&mut self, surface: &WlSurface, b: &SBuffer) -> Option<HBuffer> {
         if let Ok(dmabuf) = get_dmabuf(b) {
+            self.stats.dmabufs += 1;
             if let Some(hb) = self.passed.get(&b.id()) {
                 return Some(hb.clone());
             }
@@ -406,10 +456,14 @@ impl State {
         // Shared memory: copy into a host buffer the host is done with,
         // and give the client its buffer straight back.
         let (shm, qh) = (self.host.shm.clone(), self.host.qh.clone());
+        let stats = (&mut self.stats.shm, &mut self.stats.shm_bytes);
+        let stats = (stats.0, stats.1);
         let m = self.mirrors.get_mut(&surface.id())?;
         let out = with_buffer_contents(b, |ptr, len, d| {
             let format = u32::from(d.format);
             let need = (d.stride * d.height) as usize;
+            *stats.0 += 1;
+            *stats.1 += need as u64;
             if d.offset as usize + need > len {
                 return None;
             }
@@ -886,6 +940,8 @@ impl Dispatch<hconfined::ZwpConfinedPointerV1, WlSurface> for State {
 impl Dispatch<hrel::ZwpRelativePointerV1, ()> for State {
     fn event(state: &mut Self, _: &hrel::ZwpRelativePointerV1, event: hrel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let hrel::Event::RelativeMotion { utime_hi, utime_lo, dx, dy, dx_unaccel, dy_unaccel } = event {
+            state.stats.relative += 1;
+            state.stats_pointer();
             if state.drag.is_some() {
                 state.drag_by(dx, dy);
                 return;
@@ -1127,6 +1183,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 pointer.frame(state);
             }
             wl_pointer::Event::Motion { time, surface_x, surface_y } => {
+                state.stats.motion += 1;
+                state.stats_pointer();
                 let (ox, oy) = std::mem::replace(&mut state.host.pointer_at, (surface_x, surface_y));
                 if state.drag.is_some() {
                     // The host's relative motion moves it when there is any.
@@ -1414,6 +1472,7 @@ pub fn run(command: &[String]) -> Res<()> {
         passed: HashMap::new(),
         windows: Vec::new(),
         drag: None,
+        stats: Stats::default(),
         cursor: CursorImageStatus::default_named(),
         xwl: None,
         running: true,
@@ -1471,8 +1530,12 @@ pub fn run(command: &[String]) -> Res<()> {
         ),
         None => None,
     };
+    let stats = std::env::var_os("STARWM_WL_STATS").is_some();
     while state.running {
         event_loop.dispatch(Some(std::time::Duration::from_millis(250)), &mut state).map_err(|e| e.to_string())?;
+        if stats {
+            state.stats_tick();
+        }
         state.release_constraints();
         state.dh.flush_clients().map_err(|e| e.to_string())?;
         let _ = state.host.conn.flush();
