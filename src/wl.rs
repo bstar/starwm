@@ -95,6 +95,27 @@ struct Mirror {
     transform: STransform,
     /// Host shared-memory buffers this surface's copies go to.
     shm: Vec<ShmBuf>,
+    /// Where its subsurface was last put.
+    at: Option<(i32, i32)>,
+}
+
+impl Mirror {
+    /// Put the subsurface somewhere, if it is not there: whether it has
+    /// moved. The protocol has a subsurface's place take effect when its
+    /// parent commits, but smithay's compositors (niri is one) keep it
+    /// with the subsurface's own state, to take effect when the
+    /// subsurface commits; so commit it too. A window being dragged is
+    /// not drawing, and would stay where it was until it next did.
+    fn put(&mut self, x: i32, y: i32) -> bool {
+        let Some(sub) = &self.sub else { return false };
+        if self.at == Some((x, y)) {
+            return false;
+        }
+        self.at = Some((x, y));
+        sub.set_position(x, y);
+        self.host.commit();
+        true
+    }
 }
 
 /// A memfd-backed host buffer; `busy` while the host may still read it.
@@ -163,9 +184,8 @@ struct Stats {
     /// a stall shows here.
     gap: std::time::Duration,
     last: Option<Instant>,
-    /// The host's own time of the last relative motion, in µs, and how
-    /// late the most late one reached us, in ms.
-    last_utime: u64,
+    /// How late the most late relative motion reached us, in ms, by the
+    /// host's own time of it.
     lag: f64,
     /// Dragged windows moved.
     shown: u32,
@@ -174,20 +194,13 @@ struct Stats {
 
 impl State {
     /// A relative motion event, stamped by the host when the input came:
-    /// a stall in the host shows as a gap in its stamps too, one of ours
-    /// as lag.
+    /// a stall of ours shows as lag.
     fn stats_relative(&mut self, utime: u64) {
         let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
         let now = ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000;
         let lag = now.saturating_sub(utime) as f64 / 1000.0;
         self.stats.lag = self.stats.lag.max(lag);
-        let last = std::mem::replace(&mut self.stats.last_utime, utime);
-        let host_gap = utime.saturating_sub(last) as f64 / 1000.0;
-        let here = self.stats.last.map(|l| l.elapsed().as_secs_f64() * 1000.0).unwrap_or(0.0);
-        if self.drag.is_some() && here > 60.0 && last > 0 {
-            eprintln!("starwm-wl: pointer stall in a drag: {here:.0} ms here, {host_gap:.0} ms at the host, {lag:.1} ms late");
-        }
     }
 
     fn stats_pointer(&mut self) {
@@ -212,7 +225,7 @@ impl State {
                     s.gap.as_secs_f64() * 1e3, s.lag, self.drag.is_some(),
                 );
             }
-            self.stats = Stats { since: Some(Instant::now()), last: s.last, last_utime: s.last_utime, ..Default::default() };
+            self.stats = Stats { since: Some(Instant::now()), last: s.last, ..Default::default() };
         }
     }
 }
@@ -342,7 +355,7 @@ impl CompositorHandler for State {
         self.reverse.insert(host.id(), surface.clone());
         self.mirrors.insert(
             surface.id(),
-            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new() },
+            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None },
         );
         compositor::add_destruction_hook(surface, |state: &mut State, surface: &WlSurface| state.surface_gone(surface));
     }
@@ -588,8 +601,8 @@ impl State {
         if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
             (w.x, w.y) = (x, y);
         }
-        if let Some(sub) = self.mirrors.get(&surface.id()).and_then(|m| m.sub.as_ref()) {
-            sub.set_position(x, y);
+        if let Some(m) = self.mirrors.get_mut(&surface.id()) {
+            m.put(x, y);
         }
         self.host.root.commit();
     }
@@ -751,8 +764,10 @@ impl XdgShellHandler for State {
 
     fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
         let geometry = positioner.get_geometry();
-        if let Some(sub) = self.mirrors.get(&popup.wl_surface().id()).and_then(|m| m.sub.as_ref()) {
-            sub.set_position(geometry.loc.x, geometry.loc.y);
+        if let Some(m) = self.mirrors.get_mut(&popup.wl_surface().id()) {
+            if m.put(geometry.loc.x, geometry.loc.y) {
+                self.host.root.commit();
+            }
         }
         popup.with_pending_state(|s| s.geometry = geometry);
         popup.send_repositioned(token);

@@ -333,8 +333,8 @@ impl State {
         let mut order = Vec::new();
         for (w, wx, wy) in &x.layout {
             let Some(s) = x.surfaces.get(w) else { continue };
-            let Some(sub) = self.mirrors.get(&s.id()).and_then(|m| m.sub.as_ref()) else { continue };
-            sub.set_position(*wx, *wy);
+            let Some(m) = self.mirrors.get_mut(&s.id()).filter(|m| m.sub.is_some()) else { continue };
+            m.put(*wx, *wy);
             order.push(s.id());
         }
         order.extend(self.windows.iter().map(|w| w.toplevel.wl_surface().id()));
