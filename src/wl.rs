@@ -157,17 +157,39 @@ struct Stats {
     dmabufs: u32,
     shm: u32,
     shm_bytes: u64,
+    shm_shared: u32,
     loops: u32,
     /// The longest wait between two pointer events in a row,
     /// a stall shows here.
     gap: std::time::Duration,
     last: Option<Instant>,
+    /// The host's own time of the last relative motion, in µs, and how
+    /// late the most late one reached us, in ms.
+    last_utime: u64,
+    lag: f64,
     /// Dragged windows moved.
     shown: u32,
     since: Option<Instant>,
 }
 
 impl State {
+    /// A relative motion event, stamped by the host when the input came:
+    /// a stall in the host shows as a gap in its stamps too, one of ours
+    /// as lag.
+    fn stats_relative(&mut self, utime: u64) {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        let now = ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000;
+        let lag = now.saturating_sub(utime) as f64 / 1000.0;
+        self.stats.lag = self.stats.lag.max(lag);
+        let last = std::mem::replace(&mut self.stats.last_utime, utime);
+        let host_gap = utime.saturating_sub(last) as f64 / 1000.0;
+        let here = self.stats.last.map(|l| l.elapsed().as_secs_f64() * 1000.0).unwrap_or(0.0);
+        if self.drag.is_some() && here > 60.0 && last > 0 {
+            eprintln!("starwm-wl: pointer stall in a drag: {here:.0} ms here, {host_gap:.0} ms at the host, {lag:.1} ms late");
+        }
+    }
+
     fn stats_pointer(&mut self) {
         let now = Instant::now();
         if let Some(last) = self.stats.last.replace(now) {
@@ -185,12 +207,12 @@ impl State {
         if since.elapsed().as_secs_f64() >= 1.0 {
             if s.commits + s.motion + s.layouts > 0 {
                 eprintln!(
-                    "starwm-wl stats: motion {} relative {} x-layouts {} shown {} commits {} dmabuf {} shm {} ({:.1} MB) loops {} gap {:.1} ms drag {}",
-                    s.motion, s.relative, s.layouts, s.shown, s.commits, s.dmabufs, s.shm, s.shm_bytes as f64 / 1e6, s.loops,
-                    s.gap.as_secs_f64() * 1e3, self.drag.is_some(),
+                    "starwm-wl stats: motion {} relative {} x-layouts {} shown {} commits {} dmabuf {} shm shared {} copied {} ({:.1} MB) loops {} gap {:.1} ms lag {:.1} ms drag {}",
+                    s.motion, s.relative, s.layouts, s.shown, s.commits, s.dmabufs, s.shm_shared, s.shm, s.shm_bytes as f64 / 1e6, s.loops,
+                    s.gap.as_secs_f64() * 1e3, s.lag, self.drag.is_some(),
                 );
             }
-            self.stats = Stats { since: Some(Instant::now()), last: s.last, ..Default::default() };
+            self.stats = Stats { since: Some(Instant::now()), last: s.last, last_utime: s.last_utime, ..Default::default() };
         }
     }
 }
@@ -277,6 +299,8 @@ pub struct State {
     reverse: HashMap<wayland_client::backend::ObjectId, WlSurface>,
     /// A client dmabuf's host buffer, made once and reused every frame.
     passed: HashMap<ObjectId, HBuffer>,
+    /// Where the files behind clients' shared memory were found open.
+    shm_fds: HashMap<(u64, u64), i32>,
     /// Bottom to top.
     windows: Vec<Window>,
     /// A Wayland window being moved or resized with the pointer.
@@ -462,8 +486,19 @@ impl State {
             self.passed.insert(b.id(), hb.clone());
             return Some(hb);
         }
-        // Shared memory: copy into a host buffer the host is done with,
-        // and give the client its buffer straight back.
+        // Shared memory: hand the host the client's own memory, as with a
+        // dmabuf, so a big window being resized is not copied every frame.
+        if let Some(hb) = self.passed.get(&b.id()) {
+            self.stats.shm_shared += 1;
+            return Some(hb.clone());
+        }
+        if let Some(hb) = self.share_shm(b) {
+            self.stats.shm_shared += 1;
+            self.passed.insert(b.id(), hb.clone());
+            return Some(hb);
+        }
+        // Or else copy it into a host buffer the host is done with, and
+        // give the client its buffer straight back.
         let (shm, qh) = (self.host.shm.clone(), self.host.qh.clone());
         let stats = (&mut self.stats.shm, &mut self.stats.shm_bytes);
         let stats = (stats.0, stats.1);
@@ -493,6 +528,27 @@ impl State {
         .flatten();
         b.release();
         out
+    }
+
+    /// A host buffer on the very memory of a client's shared memory buffer.
+    /// smithay keeps the pool's file open but does not show it: find it
+    /// among our open files by the mapping the buffer is in.
+    fn share_shm(&mut self, b: &SBuffer) -> Option<HBuffer> {
+        let (ptr, d) = with_buffer_contents(b, |ptr, _, d| (ptr as usize, d)).ok()?;
+        let fmt = wl_shm::Format::try_from(u32::from(d.format)).ok()?;
+        let fd = shm_file(ptr, &mut self.shm_fds)?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } < 0 {
+            return None;
+        }
+        let size = i32::try_from(st.st_size).ok()?;
+        if d.offset as i64 + (d.stride as i64 * d.height as i64) > size as i64 {
+            return None;
+        }
+        let pool = self.host.shm.create_pool(fd.as_fd(), size, &self.host.qh, ());
+        let hb = pool.create_buffer(d.offset, d.width, d.height, d.stride, fmt, &self.host.qh, HostBuf::Client(b.clone()));
+        pool.destroy();
+        Some(hb)
     }
 
     fn surface_gone(&mut self, surface: &WlSurface) {
@@ -998,6 +1054,9 @@ impl Dispatch<hrel::ZwpRelativePointerV1, ()> for State {
     fn event(state: &mut Self, _: &hrel::ZwpRelativePointerV1, event: hrel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let hrel::Event::RelativeMotion { utime_hi, utime_lo, dx, dy, dx_unaccel, dy_unaccel } = event {
             state.stats.relative += 1;
+            if state.stats.since.is_some() {
+                state.stats_relative(((utime_hi as u64) << 32) | utime_lo as u64);
+            }
             state.stats_pointer();
             if state.drag.is_some() {
                 state.drag_by(dx, dy);
@@ -1030,6 +1089,47 @@ delegate_pointer_constraints!(State);
 delegate_relative_pointer!(State);
 
 // ---- the host half ------------------------------------------------------
+
+/// The open file a mapping of shared memory at an address comes from,
+/// found by device and inode among this process's files: `known` keeps
+/// where each was found last.
+fn shm_file(addr: usize, known: &mut HashMap<(u64, u64), i32>) -> Option<OwnedFd> {
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    let (dev, ino) = maps.lines().find_map(|l| {
+        let mut f = l.split_whitespace();
+        let (lo, hi) = f.next()?.split_once('-')?;
+        let (lo, hi) = (usize::from_str_radix(lo, 16).ok()?, usize::from_str_radix(hi, 16).ok()?);
+        if !(lo <= addr && addr < hi) {
+            return None;
+        }
+        let (_, _off, dev, ino) = (f.next()?, f.next()?, f.next()?, f.next()?);
+        let (ma, mi) = dev.split_once(':')?;
+        let dev = libc::makedev(u32::from_str_radix(ma, 16).ok()?, u32::from_str_radix(mi, 16).ok()?);
+        Some((dev as u64, ino.parse::<u64>().ok()?))
+    })?;
+    if ino == 0 {
+        return None;
+    }
+    let matches = |fd: i32| {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::fstat(fd, &mut st) } == 0;
+        ok && (st.st_dev as u64, st.st_ino as u64) == (dev, ino)
+    };
+    let fd = match known.get(&(dev, ino)) {
+        Some(&fd) if matches(fd) => fd,
+        _ => {
+            let fd = std::fs::read_dir("/proc/self/fd").ok()?.find_map(|e| {
+                let fd: i32 = e.ok()?.file_name().to_str()?.parse().ok()?;
+                matches(fd).then_some(fd)
+            })?;
+            known.retain(|_, f| matches(*f));
+            known.insert((dev, ino), fd);
+            fd
+        }
+    };
+    let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    (dup >= 0).then(|| unsafe { OwnedFd::from_raw_fd(dup) })
+}
 
 impl ShmBuf {
     fn new(shm: &wl_shm::WlShm, qh: &QueueHandle<State>, w: i32, h: i32, stride: i32, format: u32) -> Option<ShmBuf> {
@@ -1532,6 +1632,7 @@ pub fn run(command: &[String]) -> Res<()> {
         mirrors: HashMap::new(),
         reverse: HashMap::new(),
         passed: HashMap::new(),
+        shm_fds: HashMap::new(),
         windows: Vec::new(),
         drag: None,
         stats: Stats::default(),
