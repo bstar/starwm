@@ -233,12 +233,8 @@ impl State {
                 x.layout = layout;
                 // A window dragged by X's window manager moves with every
                 // pointer event; the host draws once a frame.
-                if self.host.frame_asked.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50)) {
-                    x.layout_waiting = true;
-                } else {
-                    self.ask_frame();
-                    self.x_layout();
-                }
+                x.layout_waiting = true;
+                self.show_soon();
             }
             XMsg::Serial(window, serial) => {
                 log(|| format!("X names window {window:#x} serial {serial}"));

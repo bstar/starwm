@@ -162,6 +162,8 @@ struct Stats {
     /// a stall shows here.
     gap: std::time::Duration,
     last: Option<Instant>,
+    /// Dragged windows moved.
+    shown: u32,
     since: Option<Instant>,
 }
 
@@ -183,8 +185,8 @@ impl State {
         if since.elapsed().as_secs_f64() >= 1.0 {
             if s.commits + s.motion + s.layouts > 0 {
                 eprintln!(
-                    "starwm-wl stats: motion {} relative {} x-layouts {} commits {} dmabuf {} shm {} ({:.1} MB) loops {} gap {:.1} ms drag {}",
-                    s.motion, s.relative, s.layouts, s.commits, s.dmabufs, s.shm, s.shm_bytes as f64 / 1e6, s.loops,
+                    "starwm-wl stats: motion {} relative {} x-layouts {} shown {} commits {} dmabuf {} shm {} ({:.1} MB) loops {} gap {:.1} ms drag {}",
+                    s.motion, s.relative, s.layouts, s.shown, s.commits, s.dmabufs, s.shm, s.shm_bytes as f64 / 1e6, s.loops,
                     s.gap.as_secs_f64() * 1e3, self.drag.is_some(),
                 );
             }
@@ -238,9 +240,11 @@ struct Host {
     pointer_at: (f64, f64),
     /// Where the last button went down, in the same coordinates.
     pressed_at: (f64, f64),
-    /// When the host was asked for its next frame, until it gives it: a
-    /// dragged window moves once a frame, not with every pointer event.
-    frame_asked: Option<Instant>,
+    /// When a window was last moved: a dragged window moves once a frame
+    /// of the output, not with every pointer event.
+    shown_at: Instant,
+    /// A move waits for the next frame.
+    show_waiting: bool,
     /// Each host output's refresh rate, in mHz.
     refresh: HashMap<wayland_client::backend::ObjectId, i32>,
     /// The refresh rate of the output the desktop is on.
@@ -786,18 +790,36 @@ impl State {
         d.dx += dx;
         d.dy += dy;
         // A fast mouse sends thousands of events a second; the host shows
-        // one frame at a time. Waiting on a frame long gone (the desktop
-        // hidden, say) holds nothing up.
-        let waiting = self.host.frame_asked.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50));
-        if !waiting {
-            self.drag_show();
+        // one frame at a time.
+        self.show_soon();
+    }
+
+    /// How long one frame of the desktop's output lasts.
+    fn frame_time(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(1000.0 / self.host.hz.max(1000) as f64)
+    }
+
+    /// How long until a waiting move is due, if one is waiting.
+    fn show_in(&self) -> Option<std::time::Duration> {
+        self.host.show_waiting.then(|| self.frame_time().saturating_sub(self.host.shown_at.elapsed()))
+    }
+
+    /// Move what has moved now if a frame has gone by since the last
+    /// move, or else when one has.
+    pub(super) fn show_soon(&mut self) {
+        self.host.show_waiting = true;
+        if self.show_in() == Some(std::time::Duration::ZERO) {
+            self.show_now();
         }
     }
 
-    /// Ask the host to say when it has drawn the next commit.
-    fn ask_frame(&mut self) {
-        self.host.root.frame(&self.host.qh, RootFrame);
-        self.host.frame_asked = Some(Instant::now());
+    fn show_now(&mut self) {
+        self.host.show_waiting = false;
+        self.host.shown_at = Instant::now();
+        self.drag_show();
+        if self.xwl.as_ref().is_some_and(|x| x.layout_waiting) {
+            self.x_layout();
+        }
     }
 
     /// Show a dragged window where the pointer has taken it, and ask the
@@ -809,8 +831,8 @@ impl State {
             return;
         }
         d.shown = (mx, my);
+        self.stats.shown += 1;
         let (edges, dx0, dy0, w0, h0) = (d.edges, d.x, d.y, d.w, d.h);
-        self.ask_frame();
         match edges {
             None => {
                 let (x, y) = (dx0 + mx, dy0 + my);
@@ -1088,29 +1110,6 @@ impl Dispatch<HBuffer, HostBuf> for State {
                     }
                 }
                 HostBuf::Copy(busy) => busy.store(false, Ordering::Release),
-            }
-        }
-    }
-}
-
-/// The host's frame callback on the desktop's own surface.
-struct RootFrame;
-
-impl Dispatch<HCallback, RootFrame> for State {
-    fn event(
-        state: &mut Self,
-        _: &HCallback,
-        event: wayland_client::protocol::wl_callback::Event,
-        _: &RootFrame,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
-            state.host.frame_asked = None;
-            state.drag_show();
-            if state.xwl.as_ref().is_some_and(|x| x.layout_waiting) {
-                state.ask_frame();
-                state.x_layout();
             }
         }
     }
@@ -1523,7 +1522,8 @@ pub fn run(command: &[String]) -> Res<()> {
             keyboard: None,
             pointer_over: None,
             pressed_at: (0.0, 0.0),
-            frame_asked: None,
+            shown_at: Instant::now(),
+            show_waiting: false,
             pointer_at: (0.0, 0.0),
             refresh: HashMap::new(),
             hz: 60_000,
@@ -1594,7 +1594,11 @@ pub fn run(command: &[String]) -> Res<()> {
     };
     let stats = std::env::var_os("STARWM_WL_STATS").is_some();
     while state.running {
-        event_loop.dispatch(Some(std::time::Duration::from_millis(250)), &mut state).map_err(|e| e.to_string())?;
+        let wait = state.show_in().unwrap_or(std::time::Duration::from_millis(250));
+        event_loop.dispatch(Some(wait), &mut state).map_err(|e| e.to_string())?;
+        if state.show_in() == Some(std::time::Duration::ZERO) {
+            state.show_now();
+        }
         if stats {
             state.stats_tick();
         }
