@@ -97,6 +97,8 @@ struct Mirror {
     shm: Vec<ShmBuf>,
     /// Where its subsurface was last put.
     at: Option<(i32, i32)>,
+    /// The client buffer's host buffer it shows now, if it shows one.
+    shown: Option<HBuffer>,
 }
 
 impl Mirror {
@@ -179,6 +181,8 @@ struct Stats {
     shm: u32,
     shm_bytes: u64,
     shm_shared: u32,
+    /// Host buffers kept past their client buffer.
+    kept: u32,
     loops: u32,
     /// The longest wait between two pointer events in a row,
     /// a stall shows here.
@@ -220,8 +224,8 @@ impl State {
         if since.elapsed().as_secs_f64() >= 1.0 {
             if s.commits + s.motion + s.layouts > 0 {
                 eprintln!(
-                    "starwm-wl stats: motion {} relative {} x-layouts {} shown {} commits {} dmabuf {} shm shared {} copied {} ({:.1} MB) loops {} gap {:.1} ms lag {:.1} ms drag {}",
-                    s.motion, s.relative, s.layouts, s.shown, s.commits, s.dmabufs, s.shm_shared, s.shm, s.shm_bytes as f64 / 1e6, s.loops,
+                    "starwm-wl stats: motion {} relative {} x-layouts {} shown {} commits {} dmabuf {} shm shared {} kept {} copied {} ({:.1} MB) loops {} gap {:.1} ms lag {:.1} ms drag {}",
+                    s.motion, s.relative, s.layouts, s.shown, s.commits, s.dmabufs, s.shm_shared, s.kept, s.shm, s.shm_bytes as f64 / 1e6, s.loops,
                     s.gap.as_secs_f64() * 1e3, s.lag, self.drag.is_some(),
                 );
             }
@@ -319,6 +323,9 @@ pub struct State {
     reverse: HashMap<wayland_client::backend::ObjectId, WlSurface>,
     /// A client dmabuf's host buffer, made once and reused every frame.
     passed: HashMap<ObjectId, HBuffer>,
+    /// Host buffers whose client buffer is gone while a surface still
+    /// shows them: kept until that surface shows something else.
+    doomed: Vec<HBuffer>,
     /// Where the files behind clients' shared memory were found open.
     shm_fds: HashMap<(u64, u64), i32>,
     /// Bottom to top.
@@ -362,16 +369,22 @@ impl CompositorHandler for State {
         self.reverse.insert(host.id(), surface.clone());
         self.mirrors.insert(
             surface.id(),
-            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None },
+            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None, shown: None },
         );
         compositor::add_destruction_hook(surface, |state: &mut State, surface: &WlSurface| state.surface_gone(surface));
     }
 
     fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
+        // A surface made a subsurface again has dropped the role it had.
+        let old = self.mirrors.get_mut(&surface.id()).and_then(|m| m.sub.take());
+        if let Some(old) = old {
+            old.destroy();
+        }
         let (Some(parent), Some(child)) = (self.mirrors.get(&parent.id()), self.mirrors.get(&surface.id())) else {
             return;
         };
         let sub = self.host.subcompositor.get_subsurface(&child.host, &parent.host, &self.host.qh, ());
+        log(|| format!("{:?} becomes a subsurface", surface.id()));
         // Every surface commits on its own: a game's frames never wait for
         // its parent's.
         sub.set_desync();
@@ -418,17 +431,22 @@ impl State {
             Some(BufferAssignment::NewBuffer(b)) => match self.host_buffer(surface, b) {
                 Some(hb) => Some(Some(hb)),
                 None => {
+                    log(|| format!("no host buffer for a buffer of {:?}", surface.id()));
                     b.release();
                     None
                 }
             },
-            Some(BufferAssignment::Removed) => Some(None),
+            Some(BufferAssignment::Removed) => {
+                log(|| format!("{:?} takes its buffer away", surface.id()));
+                Some(None)
+            }
             None => None,
         };
         let Some(m) = self.mirrors.get_mut(&surface.id()) else { return };
         if let Some(hb) = host_buffer {
             let (dx, dy) = delta.map(|d| (d.x, d.y)).unwrap_or((0, 0));
             m.host.attach(hb.as_ref(), dx, dy);
+            m.shown = hb.filter(|hb| matches!(hb.data::<HostBuf>(), Some(HostBuf::Client(_))));
         }
         if m.scale != scale {
             m.host.set_buffer_scale(scale);
@@ -471,6 +489,23 @@ impl State {
             m.host.frame(&qh, callbacks);
         }
         m.host.commit();
+        self.reap();
+    }
+
+    /// Destroy the host buffers no surface shows any more whose client
+    /// buffers are gone.
+    fn reap(&mut self) {
+        if self.doomed.is_empty() {
+            return;
+        }
+        let mirrors = &self.mirrors;
+        self.doomed.retain(|hb| {
+            let shown = mirrors.values().any(|m| m.shown.as_ref() == Some(hb));
+            if !shown {
+                hb.destroy();
+            }
+            shown
+        });
     }
 
     /// The host buffer to show for a client buffer: the dmabuf itself, or a
@@ -583,6 +618,7 @@ impl State {
             }
             m.host.destroy();
         }
+        self.reap();
     }
 
     fn window_at_top(&mut self, surface: &WlSurface) {
@@ -654,8 +690,16 @@ impl State {
 
 impl BufferHandler for State {
     fn buffer_destroyed(&mut self, buffer: &SBuffer) {
+        // A program resizing throws its buffers away before it has drawn
+        // at the new size. The host buffer outlives the client's while a
+        // surface shows it, or the host would have nothing to draw there.
         if let Some(hb) = self.passed.remove(&buffer.id()) {
-            hb.destroy();
+            if self.mirrors.values().any(|m| m.shown.as_ref() == Some(&hb)) {
+                self.stats.kept += 1;
+                self.doomed.push(hb);
+            } else {
+                hb.destroy();
+            }
         }
     }
 }
@@ -1677,6 +1721,7 @@ pub fn run(command: &[String]) -> Res<()> {
         mirrors: HashMap::new(),
         reverse: HashMap::new(),
         passed: HashMap::new(),
+        doomed: Vec::new(),
         shm_fds: HashMap::new(),
         windows: Vec::new(),
         drag: None,
