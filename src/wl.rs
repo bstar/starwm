@@ -1117,6 +1117,16 @@ impl DataDeviceHandler for State {
 
 impl PointerConstraintsHandler for State {
     fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+        // The host takes one constraint a surface: a client swapping a
+        // lock for a confinement has let the lock go, and so do we, first.
+        let on_x = self.is_x_surface(surface);
+        let old: Vec<ObjectId> =
+            self.held.iter().filter(|(id, (s, _))| **id == surface.id() || (on_x && self.is_x_surface(s))).map(|(id, _)| id.clone()).collect();
+        for id in old {
+            if let Some((_, held)) = self.held.remove(&id) {
+                held.destroy();
+            }
+        }
         let (Some(hc), Some(hp), Some(m)) = (&self.host.constraints, &self.host.pointer, self.mirrors.get(&surface.id())) else {
             return;
         };
@@ -1135,9 +1145,7 @@ impl PointerConstraintsHandler for State {
             HostConstraint::Confined(hc.confine_pointer(on, hp, None, lifetime, qh, surface.clone()))
         };
         log(|| format!("pointer {} for a client", if locked { "lock" } else { "confinement" }));
-        if let Some((_, old)) = self.held.insert(surface.id(), (surface.clone(), held)) {
-            old.destroy();
-        }
+        self.held.insert(surface.id(), (surface.clone(), held));
         on.commit();
     }
 
