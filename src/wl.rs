@@ -99,6 +99,9 @@ struct Mirror {
     at: Option<(i32, i32)>,
     /// The client buffer's host buffer it shows now, if it shows one.
     shown: Option<HBuffer>,
+    /// Its client took its buffer away mid-resize and the host was not
+    /// told: it still shows the last picture.
+    held: bool,
 }
 
 impl Mirror {
@@ -326,6 +329,10 @@ pub struct State {
     /// Host buffers whose client buffer is gone while a surface still
     /// shows them: kept until that surface shows something else.
     doomed: Vec<HBuffer>,
+    /// A mirror holds a picture its client took away.
+    holding: bool,
+    /// When the last resize ended.
+    resized_at: Option<Instant>,
     /// Where the files behind clients' shared memory were found open.
     shm_fds: HashMap<(u64, u64), i32>,
     /// Bottom to top.
@@ -369,7 +376,7 @@ impl CompositorHandler for State {
         self.reverse.insert(host.id(), surface.clone());
         self.mirrors.insert(
             surface.id(),
-            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None, shown: None },
+            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None, shown: None, held: false },
         );
         compositor::add_destruction_hook(surface, |state: &mut State, surface: &WlSurface| state.surface_gone(surface));
     }
@@ -436,6 +443,17 @@ impl State {
                     None
                 }
             },
+            // A program resizing takes its GPU child's picture away until
+            // it has drawn at the new size, many times a second. The
+            // last picture stays up meanwhile, as an X server's would.
+            Some(BufferAssignment::Removed) if compositor::get_parent(surface).is_some() && self.resizing() => {
+                if let Some(m) = self.mirrors.get_mut(&surface.id()) {
+                    m.held = true;
+                    self.holding = true;
+                    self.stats.kept += 1;
+                }
+                None
+            }
             Some(BufferAssignment::Removed) => {
                 log(|| format!("{:?} takes its buffer away", surface.id()));
                 Some(None)
@@ -447,6 +465,7 @@ impl State {
             let (dx, dy) = delta.map(|d| (d.x, d.y)).unwrap_or((0, 0));
             m.host.attach(hb.as_ref(), dx, dy);
             m.shown = hb.filter(|hb| matches!(hb.data::<HostBuf>(), Some(HostBuf::Client(_))));
+            m.held = false;
         }
         if m.scale != scale {
             m.host.set_buffer_scale(scale);
@@ -459,7 +478,9 @@ impl State {
             m.transform = transform;
         }
         if let Some(vp) = &m.viewport {
-            if m.view.0 != viewport.0 {
+            // A held picture keeps its source: the client's new one may
+            // not fit the old buffer.
+            if m.view.0 != viewport.0 && !m.held {
                 match viewport.0 {
                     Some((x, y, w, h)) => vp.set_source(x, y, w, h),
                     None => vp.set_source(-1.0, -1.0, -1.0, -1.0),
@@ -471,7 +492,7 @@ impl State {
                     None => vp.set_destination(-1, -1),
                 }
             }
-            m.view = viewport;
+            m.view = (if m.held { m.view.0 } else { viewport.0 }, viewport.1);
         }
         // A window's place is ours to say; a subsurface's, its client's.
         if compositor::get_parent(surface).is_some() {
@@ -489,6 +510,28 @@ impl State {
             m.host.frame(&qh, callbacks);
         }
         m.host.commit();
+        self.reap();
+    }
+
+    /// A window is being resized, or just was.
+    fn resizing(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.edges.is_some())
+            || self.resized_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500))
+    }
+
+    /// Once a resize is over, take away the pictures held through it
+    /// that their clients have not replaced.
+    fn unhold(&mut self) {
+        if !self.holding || self.resizing() {
+            return;
+        }
+        self.holding = false;
+        for m in self.mirrors.values_mut().filter(|m| m.held) {
+            m.held = false;
+            m.shown = None;
+            m.host.attach(None, 0, 0);
+            m.host.commit();
+        }
         self.reap();
     }
 
@@ -1016,6 +1059,7 @@ impl State {
         let Some(d) = self.drag.take() else { return true };
         log(|| format!("drag ends at {:.0},{:.0}", d.dx, d.dy));
         if d.edges.is_some() {
+            self.resized_at = Some(Instant::now());
             if let Some(win) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &d.surface) {
                 win.toplevel.with_pending_state(|s| {
                     s.states.unset(xdg_toplevel_state::Resizing);
@@ -1722,6 +1766,8 @@ pub fn run(command: &[String]) -> Res<()> {
         reverse: HashMap::new(),
         passed: HashMap::new(),
         doomed: Vec::new(),
+        holding: false,
+        resized_at: None,
         shm_fds: HashMap::new(),
         windows: Vec::new(),
         drag: None,
@@ -1793,6 +1839,7 @@ pub fn run(command: &[String]) -> Res<()> {
         if stats {
             state.stats_tick();
         }
+        state.unhold();
         state.release_constraints();
         state.dh.flush_clients().map_err(|e| e.to_string())?;
         let _ = state.host.conn.flush();
