@@ -272,6 +272,12 @@ struct Drag {
     /// and when: it is asked for one size at a time, so a slow one is not
     /// left drawing sizes the pointer has long since left.
     asked: Option<(Serial, Instant)>,
+    /// Where on the output the surface under the pointer was when the
+    /// drag began, and the pointer on it. The host goes on giving the
+    /// pointer's place from there, wherever the surface has since gone.
+    press: Option<((i32, i32), (f64, f64))>,
+    /// The pointer is held at an edge of the output this way, by x and y.
+    pin: (bool, bool),
 }
 
 struct Host {
@@ -1068,15 +1074,74 @@ impl State {
         } else {
             (0.0, 0.0)
         };
-        self.drag = Some(Drag { surface: surface.clone(), dx: 0.0, dy: 0.0, x, y, w, h, edges, client_pressed, shown: (0, 0), asked: None });
+        let base = if client_pressed { self.host.pressed_at } else { self.host.pointer_at };
+        let press = self.host_origin().map(|o| (o, base));
+        self.drag = Some(Drag { surface: surface.clone(), dx: 0.0, dy: 0.0, x, y, w, h, edges, client_pressed, shown: (0, 0), asked: None, press, pin: (false, false) });
         self.drag_by(dx, dy);
         log(|| format!("drag {edges:?} from {x},{y} {w}x{h}"));
     }
 
+    /// Where on the output the host surface under the pointer is, as it
+    /// was last put there.
+    fn host_origin(&self) -> Option<(i32, i32)> {
+        let (over, _) = self.host.pointer_over.as_ref()?;
+        if *over == self.host.root {
+            return Some((0, 0));
+        }
+        if let Some(at) = self.desk_layer_at(over) {
+            return Some(at);
+        }
+        let mut s = self.client_of(over)?;
+        let (mut x, mut y) = (0, 0);
+        loop {
+            let at = self.mirrors.get(&s.id())?.at?;
+            (x, y) = (x + at.0, y + at.1);
+            match compositor::get_parent(&s) {
+                Some(p) => s = p,
+                None => return Some((x, y)),
+            }
+        }
+    }
+
+    /// The pointer has moved on the host while something is dragged. What
+    /// moves a dragged window is the mouse's own motion, and that goes on
+    /// when an edge of the output has stopped the pointer: the window
+    /// would go on without it, and come back with the pointer far from
+    /// where it took hold. So a pointer at an edge holds the window too.
+    fn drag_pin(&mut self) {
+        let (at, size) = (self.host.pointer_at, self.host.size);
+        let Some(d) = &mut self.drag else { return };
+        let Some(((ox, oy), from)) = d.press else { return };
+        let mut moved = false;
+        for (axis, origin, here, max, from) in [(0, ox as f64, at.0, size.0 as f64 - 1.0, from.0), (1, oy as f64, at.1, size.1 as f64 - 1.0, from.1)] {
+            if max <= 0.0 {
+                continue;
+            }
+            let (pin, by) = if axis == 0 { (&mut d.pin.0, &mut d.dx) } else { (&mut d.pin.1, &mut d.dy) };
+            // On the output, the pointer is at `origin + here`.
+            let held = origin + here <= 0.0 || origin + here >= max;
+            // Held, the window is where the edge puts it; let go, where
+            // the pointer is.
+            if held || *pin {
+                let to = (origin + here).clamp(0.0, max) - origin - from;
+                moved |= to != *by;
+                *by = to;
+            }
+            *pin = held;
+        }
+        if moved {
+            self.show_soon();
+        }
+    }
+
     fn drag_by(&mut self, dx: f64, dy: f64) {
         let Some(d) = &mut self.drag else { return };
-        d.dx += dx;
-        d.dy += dy;
+        if !d.pin.0 {
+            d.dx += dx;
+        }
+        if !d.pin.1 {
+            d.dy += dy;
+        }
         // A fast mouse sends thousands of events a second; the host shows
         // one frame at a time.
         self.show_soon();
@@ -1638,7 +1703,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 let (ox, oy) = std::mem::replace(&mut state.host.pointer_at, (surface_x, surface_y));
                 if state.drag.is_some() {
                     // The host's relative motion moves it when there is any.
-                    if !state.host.relative_seen {
+                    if state.host.relative_seen {
+                        state.drag_pin();
+                    } else {
                         state.drag_by(surface_x - ox, surface_y - oy);
                     }
                     return;

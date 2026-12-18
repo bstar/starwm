@@ -1529,6 +1529,13 @@ impl State {
     }
 
     /// Where a window's surface is put: away, when it is not to be seen.
+    /// Where a piece of the desktop's own is on the output.
+    pub(super) fn desk_layer_at(&self, host: &HSurface) -> Option<(i32, i32)> {
+        let d = self.desk.as_ref()?;
+        let id = host.id();
+        d.frames.values().flat_map(|f| f.layers()).find(|l| l.id() == id).and_then(|l| l.at)
+    }
+
     pub(super) fn desk_spot(&self, surface: &WlSurface, x: i32, y: i32) -> (i32, i32) {
         match self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) {
             Some(w) if w.shell.hidden => (AWAY, AWAY),
