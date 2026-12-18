@@ -52,7 +52,8 @@ usage:
                               place (new build or config); windows stay open
   starwm help
 
-schemes: nextstep, warp, win7, leopard, win311, win98, winnt4, winxp, macos9, hoary, suse
+schemes: nextstep, warp, win7, leopard, win311, win98, winnt4, winxp, macos9, hoary, suse,
+         playtronics (drawn by `starwm wayland` itself, with no X desktop)
 
 files:
   config   $XDG_CONFIG_HOME/starwm/SCHEME/config
@@ -261,11 +262,26 @@ fn main() -> ExitCode {
         Some("scheme") => {
             let Some(id) = args.get(1) else {
                 let now = scheme::chosen();
+                let own = wl::playtronics_chosen();
                 for s in SCHEMES {
-                    println!("{} {:<10} {}", if s.id == now.id { '*' } else { ' ' }, s.id, s.name);
+                    println!("{} {:<11} {}", if s.id == now.id && !own { '*' } else { ' ' }, s.id, s.name);
                 }
+                println!("{} {:<11} Playtronics (starwm wayland only)", if own { '*' } else { ' ' }, "playtronics");
                 return ExitCode::SUCCESS;
             };
+            // The desktop the Wayland compositor draws itself: no X window
+            // manager to restart, it is there at the next `starwm wayland`.
+            if id == "playtronics" {
+                let path = config::state_home().join("starwm/scheme");
+                let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, "playtronics\n"));
+                return match written {
+                    Ok(()) => {
+                        eprintln!("starwm: Playtronics chosen for the next `starwm wayland`");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => fail(format!("cannot remember the scheme: {e}")),
+                };
+            }
             let Some(s) = scheme::find(id) else { return fail(format!("no scheme `{id}`")) };
             if let Err(e) = scheme::choose(s) {
                 return fail(format!("cannot remember the scheme: {e}"));

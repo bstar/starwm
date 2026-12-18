@@ -34,6 +34,8 @@ use smithay::wayland::compositor::{
     self, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, Damage, SubsurfaceCachedState,
     SurfaceAttributes,
 };
+use smithay::wayland::fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState};
+use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::dmabuf::{get_dmabuf, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint, PointerConstraintsHandler, PointerConstraintsState};
@@ -67,9 +69,12 @@ use wayland_protocols::wp::pointer_constraints::zv1::client::{
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1 as hrelmgr, zwp_relative_pointer_v1 as hrel,
 };
+use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1 as hshape_device, wp_cursor_shape_manager_v1 as hshapes};
+use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1 as hfracmgr, wp_fractional_scale_v1 as hfrac};
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+mod playtronics;
 mod xwl;
 
 type Res<T> = Result<T, String>;
@@ -102,6 +107,9 @@ struct Mirror {
     /// Its client took its buffer away mid-resize and the host was not
     /// told: it still shows the last picture.
     held: bool,
+    /// Its buffer's size in pixels, and what it shows in logical units.
+    dims: (i32, i32),
+    size: (i32, i32),
 }
 
 impl Mirror {
@@ -172,6 +180,8 @@ struct Window {
     saved: Option<(i32, i32)>,
     /// When it was last brought forward, by the desktop's count.
     raised: u64,
+    /// What the desktop drawn here keeps about it.
+    shell: playtronics::Shell,
 }
 
 /// What went through in the last second, written out with
@@ -300,6 +310,23 @@ struct Host {
     refresh: HashMap<wayland_client::backend::ObjectId, i32>,
     /// The refresh rate of the output the desktop is on.
     hz: i32,
+    /// The desktop surface's viewport.
+    root_viewport: Option<WpViewport>,
+    /// The host's named pointers, and the one last asked for.
+    shapes: Option<hshapes::WpCursorShapeManagerV1>,
+    shape_device: Option<hshape_device::WpCursorShapeDeviceV1>,
+    shape: Option<hshape_device::Shape>,
+}
+
+impl Host {
+    /// Show one of the host's own pointers.
+    fn set_shape(&mut self, shape: hshape_device::Shape) {
+        let (Some(device), Some((_, serial))) = (&self.shape_device, &self.pointer_over) else { return };
+        if self.shape != Some(shape) {
+            device.set_shape(*serial, shape);
+            self.shape = Some(shape);
+        }
+    }
 }
 
 pub struct State {
@@ -347,6 +374,10 @@ pub struct State {
     cursor: CursorImageStatus,
     /// The X desktop, when there is one.
     xwl: Option<xwl::Xwl>,
+    /// The desktop drawn here, when that is the one chosen.
+    desk: Option<playtronics::Desk>,
+    _decoration: Option<XdgDecorationState>,
+    _fractional: Option<FractionalScaleManagerState>,
     running: bool,
     start: Instant,
 }
@@ -377,10 +408,13 @@ impl CompositorHandler for State {
     fn new_surface(&mut self, surface: &WlSurface) {
         let host = self.host.compositor.create_surface(&self.host.qh, ());
         let viewport = self.host.viewporter.as_ref().map(|v| v.get_viewport(&host, &self.host.qh, ()));
+        if let Some(d) = &self.desk {
+            playtronics::suggest_scale(surface, d.scale);
+        }
         self.reverse.insert(host.id(), surface.clone());
         self.mirrors.insert(
             surface.id(),
-            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None, shown: None, held: false },
+            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None, shown: None, held: false, dims: (0, 0), size: (0, 0) },
         );
         compositor::add_destruction_hook(surface, |state: &mut State, surface: &WlSurface| state.surface_gone(surface));
     }
@@ -407,6 +441,7 @@ impl CompositorHandler for State {
         self.x_commit(surface);
         self.forward(surface);
         self.drag_commit(surface);
+        self.desk_commit(surface);
         // An xdg surface's first commit asks for its first configure.
         if let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) {
             if !w.toplevel.is_initial_configure_sent() {
@@ -438,6 +473,13 @@ impl State {
                 (buffer, damage, scale, transform, callbacks, delta, location, viewport)
             });
         let qh = self.host.qh.clone();
+        let dims = match &buffer {
+            Some(BufferAssignment::NewBuffer(b)) => {
+                get_dmabuf(b).map(|d| (d.size().w, d.size().h)).ok().or_else(|| with_buffer_contents(b, |_, _, d| (d.width, d.height)).ok())
+            }
+            Some(BufferAssignment::Removed) => Some((0, 0)),
+            None => None,
+        };
         let host_buffer = match &buffer {
             Some(BufferAssignment::NewBuffer(b)) => match self.host_buffer(surface, b) {
                 Some(hb) => Some(Some(hb)),
@@ -465,6 +507,13 @@ impl State {
             None => None,
         };
         let Some(m) = self.mirrors.get_mut(&surface.id()) else { return };
+        if let Some(dims) = dims {
+            m.dims = dims;
+        }
+        m.size = match viewport.1 {
+            Some(size) if m.dims.0 > 0 => size,
+            _ => (m.dims.0 / scale.max(1), m.dims.1 / scale.max(1)),
+        };
         if let Some(hb) = host_buffer {
             let (dx, dy) = delta.map(|d| (d.x, d.y)).unwrap_or((0, 0));
             m.host.attach(hb.as_ref(), dx, dy);
@@ -673,6 +722,12 @@ impl State {
         let mut w = self.windows.remove(i);
         self.clock += 1;
         w.raised = self.clock;
+        if self.desk.is_some() {
+            // Its order on the host follows, with its frame's.
+            self.windows.push(w);
+            self.desk_mark();
+            return;
+        }
         if self.xwl.is_some() {
             self.windows.push(w);
             self.x_layout();
@@ -692,16 +747,19 @@ impl State {
     fn focus(&mut self, surface: Option<WlSurface>) {
         let keyboard = self.keyboard.clone();
         keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        self.desk_mark();
     }
 
     fn place(&mut self, surface: &WlSurface, x: i32, y: i32) {
         if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
             (w.x, w.y) = (x, y);
         }
+        let (x, y) = self.desk_spot(surface, x, y);
         if let Some(m) = self.mirrors.get_mut(&surface.id()) {
             m.put(x, y);
         }
         self.host.root.commit();
+        self.desk_mark();
     }
 
     /// The client surface a host surface mirrors, and the window it is in.
@@ -788,9 +846,10 @@ impl XdgShellHandler for State {
         sub.set_desync();
         m.sub = Some(sub);
         let n = self.windows.len() as i32;
-        let (x, y) = (48 + 32 * (n % 8), 48 + 32 * (n % 8));
+        let mut shell = playtronics::Shell::default();
+        let (x, y) = if self.desk.is_some() { self.desk_adopt(&mut shell) } else { (48 + 32 * (n % 8), 48 + 32 * (n % 8)) };
         self.clock += 1;
-        self.windows.push(Window { toplevel, x, y, saved: None, raised: self.clock });
+        self.windows.push(Window { toplevel, x, y, saved: None, raised: self.clock, shell });
         self.place(&surface, x, y);
         if self.xwl.is_some() {
             self.x_layout();
@@ -844,6 +903,9 @@ impl XdgShellHandler for State {
 
     fn maximize_request(&mut self, toplevel: ToplevelSurface) {
         let surface = toplevel.wl_surface().clone();
+        if self.desk.is_some() {
+            return self.desk_maximize(&surface, Some(true));
+        }
         let (w, h) = self.host.size;
         toplevel.with_pending_state(|s| {
             s.states.set(xdg_toplevel_state::Maximized);
@@ -860,6 +922,9 @@ impl XdgShellHandler for State {
 
     fn unmaximize_request(&mut self, toplevel: ToplevelSurface) {
         let surface = toplevel.wl_surface().clone();
+        if self.desk.is_some() {
+            return self.desk_maximize(&surface, Some(false));
+        }
         toplevel.with_pending_state(|s| {
             s.states.unset(xdg_toplevel_state::Maximized);
             s.size = None;
@@ -913,6 +978,9 @@ impl XdgShellHandler for State {
 
     fn toplevel_destroyed(&mut self, toplevel: ToplevelSurface) {
         self.windows.retain(|w| w.toplevel != toplevel);
+        if self.desk.is_some() {
+            return self.desk_focus_top();
+        }
         let top = self.windows.last().map(|w| w.toplevel.wl_surface().clone()).or_else(|| self.x_any_surface());
         self.focus(top);
     }
@@ -922,6 +990,34 @@ impl XdgShellHandler for State {
             s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().title.clone())
         });
         log(|| format!("title {title:?}"));
+        self.desk_mark();
+    }
+
+    fn minimize_request(&mut self, toplevel: ToplevelSurface) {
+        self.desk_minimize(toplevel.wl_surface());
+    }
+}
+
+impl XdgDecorationHandler for State {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        self.desk_decorate(&toplevel, true);
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode) {
+        use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+        self.desk_decorate(&toplevel, mode != Mode::ClientSide);
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        self.desk_decorate(&toplevel, true);
+    }
+}
+
+impl FractionalScaleHandler for State {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        if let Some(d) = &self.desk {
+            playtronics::suggest_scale(&surface, d.scale);
+        }
     }
 }
 
@@ -1073,6 +1169,7 @@ impl State {
         self.drag_show();
         let Some(d) = self.drag.take() else { return true };
         log(|| format!("drag ends at {:.0},{:.0}", d.dx, d.dy));
+        self.desk_mark();
         if d.edges.is_some() {
             self.resized_at = Some(Instant::now());
             if let Some(win) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &d.surface) {
@@ -1097,7 +1194,9 @@ impl SeatHandler for State {
 
     fn cursor_image(&mut self, _: &Seat<State>, image: CursorImageStatus) {
         self.cursor = image;
+        self.host.shape = None;
         self.set_cursor();
+        self.desk_pointer();
     }
 }
 
@@ -1242,6 +1341,8 @@ delegate_viewporter!(State);
 delegate_data_device!(State);
 delegate_pointer_constraints!(State);
 delegate_relative_pointer!(State);
+smithay::delegate_xdg_decoration!(State);
+smithay::delegate_fractional_scale!(State);
 
 // ---- the host half ------------------------------------------------------
 
@@ -1334,8 +1435,22 @@ ignore_events!(
     WpViewport,
     zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
     hconstraints::ZwpPointerConstraintsV1,
-    hrelmgr::ZwpRelativePointerManagerV1
+    hrelmgr::ZwpRelativePointerManagerV1,
+    hshapes::WpCursorShapeManagerV1,
+    hshape_device::WpCursorShapeDeviceV1,
+    hfracmgr::WpFractionalScaleManagerV1
 );
+
+impl Dispatch<hfrac::WpFractionalScaleV1, ()> for State {
+    fn event(state: &mut Self, _: &hfrac::WpFractionalScaleV1, event: hfrac::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let hfrac::Event::PreferredScale { scale } = event {
+            // A scale given at the start stands, whatever the host's.
+            if std::env::var_os("STARWM_WL_SCALE").is_none() {
+                state.desk_scale(scale as f32 / 120.0);
+            }
+        }
+    }
+}
 
 impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for State {
     fn event(
@@ -1443,6 +1558,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
                     state.host.size = (width, height);
                     state.host.background = None;
                     state.output_size();
+                    state.desk_mark();
                 }
             }
             xdg_toplevel::Event::Close => state.running = false,
@@ -1462,8 +1578,12 @@ impl Dispatch<hseat::WlSeat, ()> for State {
                 if let Some(r) = &state.host.relative {
                     r.get_relative_pointer(&p, qh, ());
                 }
+                state.host.shape_device = state.host.shapes.as_ref().map(|s| s.get_pointer(&p, qh, ()));
                 state.host.pointer = Some(p);
             } else if !caps.contains(hseat::Capability::Pointer) {
+                if let Some(d) = state.host.shape_device.take() {
+                    d.destroy();
+                }
                 if let Some(p) = state.host.pointer.take() {
                     p.release();
                 }
@@ -1488,12 +1608,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 log(|| format!("host pointer enters {:?} at {surface_x:.0},{surface_y:.0}", surface.id()));
                 state.host.pointer_over = Some((surface, serial));
                 state.host.pointer_at = (surface_x, surface_y);
+                state.host.shape = None;
                 state.set_cursor();
+                state.desk_pointer();
                 state.pointer_motion(state.time());
             }
             wl_pointer::Event::Leave { .. } => {
                 log(|| "host pointer leaves".into());
                 state.host.pointer_over = None;
+                state.desk_pointer_left();
                 pointer.motion(state, None, &MotionEvent { location: (0.0, 0.0).into(), serial: SERIAL_COUNTER.next_serial(), time: state.time() });
                 pointer.frame(state);
             }
@@ -1508,6 +1631,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     }
                     return;
                 }
+                state.desk_pointer();
                 state.pointer_motion(time);
             }
             wl_pointer::Event::Button { time, button, state: WEnum::Value(b), .. } => {
@@ -1535,6 +1659,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             return;
                         }
                     }
+                }
+                if state.desk_button(button, pressed) {
+                    return;
                 }
                 if pressed {
                     state.host.pressed_at = state.host.pointer_at;
@@ -1608,7 +1735,13 @@ impl State {
     }
 
     fn paint_background(&mut self) {
-        if self.host.background.is_some() || !self.host.configured {
+        if !self.host.configured {
+            return;
+        }
+        if self.desk.is_some() {
+            return self.desk_ground();
+        }
+        if self.host.background.is_some() {
             return;
         }
         let (w, h) = self.host.size;
@@ -1622,9 +1755,8 @@ impl State {
         self.host.root.attach(Some(&buf.buffer), 0, 0);
         // The desktop is the screen, whatever is partly off it.
         self.host.xdg_surface.set_window_geometry(0, 0, w, h);
-        if let Some(v) = &self.host.viewporter {
-            let vp = v.get_viewport(&self.host.root, &self.host.qh, ());
-            vp.set_destination(w, h);
+        if let Some(v) = &self.host.root_viewport {
+            v.set_destination(w, h);
         }
         self.host.root.damage_buffer(0, 0, i32::MAX, i32::MAX);
         self.host.root.commit();
@@ -1633,8 +1765,12 @@ impl State {
 
     fn output_size(&mut self) {
         let (w, h) = self.host.size;
-        let mode = OutputMode { size: (w, h).into(), refresh: self.host.hz };
-        self.output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(1)), Some((0, 0).into()));
+        // The desktop drawn here has the output's own scale, and its mode
+        // is in the output's pixels.
+        let s = self.desk.as_ref().map_or(1.0, |d| d.scale as f64);
+        let scale = if s == 1.0 { Scale::Integer(1) } else { Scale::Fractional(s) };
+        let mode = OutputMode { size: ((w as f64 * s).round() as i32, (h as f64 * s).round() as i32).into(), refresh: self.host.hz };
+        self.output.change_current_state(Some(mode), Some(Transform::Normal), Some(scale), Some((0, 0).into()));
         self.output.set_preferred(mode);
     }
 }
@@ -1663,7 +1799,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 } else {
                     smithay::backend::input::KeyState::Released
                 };
-                keyboard.input::<(), _>(state, (key + 8).into(), st, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
+                let pressed = k == wl_keyboard::KeyState::Pressed;
+                let ours = keyboard.input(state, (key + 8).into(), st, SERIAL_COUNTER.next_serial(), time, |state, mods, handle| {
+                    match state.desk_takes(key, handle.modified_sym().raw(), pressed, mods.ctrl && mods.alt) {
+                        Some(k) => FilterResult::Intercept(k),
+                        None => FilterResult::Forward,
+                    }
+                });
+                if let Some(k) = ours {
+                    state.desk_key(k);
+                }
             }
             // The host's word on modifiers is final: some keyboards (virtual
             // ones) change them with no key at all.
@@ -1694,6 +1839,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
 
 // ---- running it ---------------------------------------------------------
 
+/// Whether the desktop chosen is the one drawn here.
+pub fn playtronics_chosen() -> bool {
+    State::desk_chosen()
+}
+
 /// Run the compositor in the current Wayland session; start `command`, if
 /// given, inside it.
 pub fn run(command: &[String]) -> Res<()> {
@@ -1720,7 +1870,15 @@ pub fn run(command: &[String]) -> Res<()> {
         }
     }
 
+    let shapes: Option<hshapes::WpCursorShapeManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+    let fractional: Option<hfracmgr::WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+    let desk = State::desk_chosen();
+
     let root = compositor.create_surface(&qh, ());
+    let root_viewport = viewporter.as_ref().map(|v| v.get_viewport(&root, &qh, ()));
+    if let (true, Some(f)) = (desk, &fractional) {
+        f.get_fractional_scale(&root, &qh, ());
+    }
     let xdg_surface = wm.get_xdg_surface(&root, &qh, ());
     let toplevel = xdg_surface.get_toplevel(&qh, ());
     toplevel.set_title("STAR/WM".into());
@@ -1785,6 +1943,10 @@ pub fn run(command: &[String]) -> Res<()> {
             pointer_at: (0.0, 0.0),
             refresh: HashMap::new(),
             hz: 60_000,
+            root_viewport,
+            shapes,
+            shape_device: None,
+            shape: None,
         },
         dh: dh.clone(),
         mirrors: HashMap::new(),
@@ -1800,9 +1962,18 @@ pub fn run(command: &[String]) -> Res<()> {
         stats: Stats::default(),
         cursor: CursorImageStatus::default_named(),
         xwl: None,
+        desk: None,
+        _decoration: desk.then(|| XdgDecorationState::new::<State>(&dh)),
+        _fractional: desk.then(|| FractionalScaleManagerState::new::<State>(&dh)),
         running: true,
         start: Instant::now(),
     };
+    if desk {
+        state.desk = Some(playtronics::Desk::new(&state.host));
+        if let Some(s) = std::env::var("STARWM_WL_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
+            state.desk_scale(s);
+        }
+    }
     // Formats, the first configure and the seat's devices.
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
@@ -1841,7 +2012,9 @@ pub fn run(command: &[String]) -> Res<()> {
         })
         .map_err(|e| e.to_string())?;
     eprintln!("starwm: Wayland display {name}");
-    if std::env::var_os("STARWM_WL_BARE").is_none() {
+    if let Some(d) = &mut state.desk {
+        d.display = name.clone();
+    } else if std::env::var_os("STARWM_WL_BARE").is_none() {
         xwl::start(&mut state, &event_loop.handle(), &name)?;
     }
     let mut child = match command.split_first() {
@@ -1867,6 +2040,8 @@ pub fn run(command: &[String]) -> Res<()> {
         }
         state.unhold();
         state.release_constraints();
+        state.desk_tick();
+        state.desk_sync();
         state.dh.flush_clients().map_err(|e| e.to_string())?;
         let _ = state.host.conn.flush();
         if let Some(c) = &mut child {

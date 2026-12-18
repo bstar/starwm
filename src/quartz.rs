@@ -213,11 +213,11 @@ impl Quartz {
 }
 
 /// The outline as polygons, in pixels, y down from the baseline.
-struct Pen {
-    k: f32,
-    x: f32,
-    contours: Vec<Vec<(f32, f32)>>,
-    at: (f32, f32),
+pub(crate) struct Pen {
+    pub(crate) k: f32,
+    pub(crate) x: f32,
+    pub(crate) contours: Vec<Vec<(f32, f32)>>,
+    pub(crate) at: (f32, f32),
 }
 
 impl Pen {
@@ -297,7 +297,7 @@ fn area(c: &[(f32, f32)]) -> f32 {
 
 /// Push a glyph's outline out by `dx` across and `dy` up and down: the
 /// ink grows and its counters shrink.
-fn dilate(contours: Vec<Vec<(f32, f32)>>, dx: f32, dy: f32) -> Vec<Vec<(f32, f32)>> {
+pub(crate) fn dilate(contours: Vec<Vec<(f32, f32)>>, dx: f32, dy: f32) -> Vec<Vec<(f32, f32)>> {
     // The outermost contour says which way the outline winds: outward is
     // the same side of every edge.
     let Some(outer) = contours.iter().max_by(|a, b| area(a).abs().total_cmp(&area(b).abs())) else { return contours };
@@ -331,7 +331,7 @@ fn dilate(contours: Vec<Vec<(f32, f32)>>, dx: f32, dy: f32) -> Vec<Vec<(f32, f32
 
 /// Exact coverage of the polygons (non-zero), `w` by `h` pixels from
 /// (`left`, `top`), x stretched by `sx`.
-fn fill(contours: &[Vec<(f32, f32)>], left: f32, top: f32, sx: f32, w: i32, h: i32) -> Vec<f32> {
+pub(crate) fn fill(contours: &[Vec<(f32, f32)>], left: f32, top: f32, sx: f32, w: i32, h: i32) -> Vec<f32> {
     let stride = (w + 2) as usize;
     let mut acc = vec![0f32; stride * h as usize + 2];
     for c in contours {
