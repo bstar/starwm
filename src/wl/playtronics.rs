@@ -1300,7 +1300,7 @@ impl State {
             }
             (Act::Run, _) => {
                 let terminal = self.desk.as_ref().and_then(|d| d.cfg.terminal.clone());
-                self.desk_run(terminal.as_deref().unwrap_or("for t in \"$TERMINAL\" foot alacritty kitty ghostty; do command -v \"$t\" >/dev/null && exec \"$t\"; done"));
+                self.desk_run(terminal.as_deref().unwrap_or("for t in kitty \"$TERMINAL\" foot alacritty ghostty; do command -v \"$t\" >/dev/null && exec \"$t\"; done"));
             }
             (Act::Launch(i), _) => {
                 if let Some(command) = self.desk.as_ref().and_then(|d| d.cfg.dock.get(i)).map(|(_, c)| c.clone()) {

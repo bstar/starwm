@@ -82,7 +82,7 @@ pub struct Config {
     /// One of the palettes' names, or `auto`.
     pub palette: String,
     pub command_key: CommandKey,
-    /// What RUN starts; unset, the first terminal found.
+    /// What RUN starts; unset, kitty, or the first terminal found.
     pub terminal: Option<String>,
     /// Programs kept in the dock: what each is called and its command.
     pub dock: Vec<(String, String)>,
@@ -100,7 +100,7 @@ pub fn default_text() -> String {
      # palette     = graphite|paper|phosphor|cobalt|auto   the colours; auto follows the Omarchy theme\n\
      # command_key = alt|super|none   modifier for moving (left button) and sizing (right button) a window\n\
      #                           from anywhere, and, with Ctrl, for a window's letter and a workspace's number\n\
-     # terminal    = COMMAND     what RUN starts; left out, the first of $TERMINAL, foot, alacritty, kitty, ghostty\n\
+     # terminal    = COMMAND     what RUN starts; left out, kitty, or without it the first of $TERMINAL, foot, alacritty, ghostty\n\
      #\n\
      # dock [NAME =] COMMAND\n\
      #     A program kept in the dock, after RUN. NAME is what its button says;\n\
