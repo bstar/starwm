@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use smithay::reexports::calloop::channel::{channel, Event as ChannelEvent, Sender};
-use smithay::reexports::calloop::LoopHandle;
+use smithay::reexports::calloop::{LoopHandle, RegistrationToken};
 use smithay::reexports::wayland_protocols::xwayland::shell::v1::server::{xwayland_shell_v1, xwayland_surface_v1};
 use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -47,6 +47,9 @@ pub(super) enum XMsg {
 
 pub(super) struct Xwl {
     pub client: ClientId,
+    /// Xwayland itself, and where its window manager's word comes in.
+    child: std::process::Child,
+    source: RegistrationToken,
     /// Serials X has named, waiting for their surfaces.
     x_serial: HashMap<u64, Window>,
     /// Surfaces that have named their serial, waiting for X.
@@ -65,6 +68,9 @@ pub(super) struct Xwl {
     stacked: Vec<ObjectId>,
     /// A layout come in while the host was still drawing the last one.
     pub(super) layout_waiting: bool,
+    /// Started under windows that were already there: for this long what
+    /// X shows is its desktop coming up, behind them.
+    pub(super) under: Option<Instant>,
 }
 
 /// Start Xwayland as a client of ours and the window manager on it.
@@ -90,12 +96,16 @@ pub(super) fn start(state: &mut State, handle: &LoopHandle<'static, State>, wayl
             Ok(())
         });
     }
-    cmd.spawn().map_err(|e| format!("cannot start Xwayland: {e}"))?;
+    let child = cmd.spawn().map_err(|e| format!("cannot start Xwayland: {e}"))?;
     drop(theirs);
     eprintln!("starwm: X display {display}");
-    state.dh.create_global::<State, xwayland_shell_v1::XwaylandShellV1, ()>(1, ());
+    // One global serves every Xwayland there is to be.
+    static SHELL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SHELL.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        state.dh.create_global::<State, xwayland_shell_v1::XwaylandShellV1, ()>(1, ());
+    }
     let (tx, rx) = channel::<XMsg>();
-    handle
+    let source = handle
         .insert_source(rx, |event, _, state| {
             if let ChannelEvent::Msg(msg) = event {
                 state.x_message(msg);
@@ -111,6 +121,8 @@ pub(super) fn start(state: &mut State, handle: &LoopHandle<'static, State>, wayl
     });
     state.xwl = Some(Xwl {
         client: client.id(),
+        child,
+        source,
         x_serial: HashMap::new(),
         wl_serial: HashMap::new(),
         pending: HashMap::new(),
@@ -120,8 +132,24 @@ pub(super) fn start(state: &mut State, handle: &LoopHandle<'static, State>, wayl
         raised: HashMap::new(),
         stacked: Vec::new(),
         layout_waiting: false,
+        under: None,
     });
     Ok(())
+}
+
+/// End the X desktop: Xwayland, and with it its window manager and every X
+/// program. What they still say is no longer listened to.
+pub(super) fn stop(state: &mut State) {
+    let Some(x) = state.xwl.take() else { return };
+    let Xwl { mut child, source, .. } = x;
+    if let Some(h) = &state.loop_handle {
+        h.remove(source);
+    }
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    eprintln!("starwm: X desktop ended");
 }
 
 /// Wait for the X server, start the window manager on it, and report what
@@ -213,6 +241,11 @@ fn spawn_wm(display: &str, wayland_display: &str, tx: Sender<XMsg>) {
     let (display, wayland_display) = (display.to_string(), wayland_display.to_string());
     std::thread::spawn(move || {
         loop {
+            // The desktop drawn by the compositor has no window manager:
+            // the compositor sees the choice and takes over.
+            if crate::scheme::chosen().id == crate::scheme::playtronics::ID {
+                return;
+            }
             let status = Command::new(&exe)
                 .env("DISPLAY", &display)
                 .env("STARWM_SUPERVISED", "1")
@@ -370,6 +403,7 @@ impl State {
         x.raised.retain(|w, _| x.layout.iter().any(|l| l.0 == *w));
         x.frames.retain(|w| x.layout.iter().any(|l| l.0 == *w));
         let fresh = x.layout.iter().filter(|l| !x.raised.contains_key(&l.0) && x.surfaces.contains_key(&l.0)).count();
+        let under = x.under.is_some_and(|since| since.elapsed() < Duration::from_secs(8));
         for (w, wx, wy, ..) in &x.layout {
             let Some(s) = x.surfaces.get(w) else { continue };
             let Some(m) = self.mirrors.get_mut(&s.id()).filter(|m| m.sub.is_some()) else { continue };
@@ -379,7 +413,7 @@ impl State {
             // nothing.
             let clock = &mut self.clock;
             let at = *x.raised.entry(*w).or_insert_with(|| {
-                if fresh > 3 {
+                if fresh > 3 || under {
                     return 0;
                 }
                 *clock += 1;

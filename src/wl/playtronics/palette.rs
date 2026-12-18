@@ -47,20 +47,6 @@ pub fn named(name: &str) -> Option<Palette> {
     PALETTES.iter().find(|p| p.name == name).copied()
 }
 
-fn choice_path() -> PathBuf {
-    crate::config::state_home().join("starwm/playtronics-palette")
-}
-
-/// The name last chosen, or the first.
-pub fn chosen() -> String {
-    std::fs::read_to_string(choice_path()).ok().map(|s| s.trim().to_lowercase()).filter(|s| NAMES.contains(&s.as_str())).unwrap_or_else(|| "graphite".into())
-}
-
-pub fn choose(name: &str) {
-    let path = choice_path();
-    let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, format!("{name}\n")));
-}
-
 fn omarchy_path() -> PathBuf {
     crate::config::state_home().join("omarchy/current/theme/colors.toml")
 }

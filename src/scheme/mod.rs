@@ -16,6 +16,7 @@ pub mod suse;
 pub mod leopard;
 pub mod macos9;
 pub mod nextstep;
+pub mod playtronics;
 pub mod rootless;
 pub mod warp;
 pub mod win7;
@@ -82,7 +83,7 @@ pub struct Look {
     pub font: &'static str,
 }
 
-pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME, win7::SCHEME, leopard::SCHEME, classic::WIN311, classic::WIN98, classic::WINNT4, classic::WINXP, classic::MACOS9, gnome::HOARY, suse::SUSE];
+pub const SCHEMES: &[Scheme] = &[nextstep::SCHEME, warp::SCHEME, win7::SCHEME, leopard::SCHEME, classic::WIN311, classic::WIN98, classic::WINNT4, classic::WINXP, classic::MACOS9, gnome::HOARY, suse::SUSE, playtronics::SCHEME];
 
 pub const DEFAULT: &str = "nextstep";
 
@@ -123,10 +124,11 @@ pub fn choose(s: &Scheme) -> std::io::Result<()> {
     std::fs::write(path, format!("{}\n", s.id))
 }
 
-/// The other schemes, for a desktop's menu: (id, name, whether it is the
-/// one running).
+/// The schemes, for a desktop's menu: (id, name, whether it is the one
+/// running). Playtronics is among them where it can be switched to.
 pub fn menu(running: &str) -> impl Iterator<Item = (&'static str, &'static str, bool)> + '_ {
-    SCHEMES.iter().map(move |s| (s.id, s.name, s.id == running))
+    let all = playtronics::offered();
+    SCHEMES.iter().filter(move |s| all || s.id != playtronics::ID).map(move |s| (s.id, s.name, s.id == running))
 }
 
 /// The shell command that opens the settings window for scheme `id`,

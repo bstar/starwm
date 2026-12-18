@@ -21,6 +21,7 @@ use super::*;
 pub(super) mod draw;
 pub(super) mod palette;
 
+use crate::scheme::playtronics::{self as settings, CommandKey, Config};
 use draw::{fit, measure, Cv, Font};
 use palette::Palette;
 
@@ -35,6 +36,8 @@ const CORNER: i32 = 20;
 const DOCK: i32 = 44;
 const DOCK_GAP: i32 = 8;
 const WORKSPACES: usize = 4;
+const MENU_W: i32 = 232;
+const MENU_ROW: i32 = 28;
 /// Where a window that is not shown is kept.
 const AWAY: i32 = -30000;
 
@@ -48,6 +51,12 @@ enum Act {
     /// The window in a slot.
     Window(char),
     Run,
+    /// A program kept in the dock, by its place in the config.
+    Launch(usize),
+    /// The menu of desktops and palettes, and what is on it.
+    Menu,
+    Scheme(usize),
+    Palette(usize),
     Pin,
     Minimize,
     Maximize,
@@ -68,6 +77,7 @@ pub(super) enum Key {
 enum Hit {
     Bar,
     Dock,
+    Menu,
     Title(WlSurface),
     Grip(WlSurface),
 }
@@ -85,6 +95,8 @@ pub(super) struct Shell {
     hidden: bool,
     /// The frame is ours to draw; else the program draws its own.
     framed: bool,
+    /// Whether the program would leave its frame to us, if it has said.
+    decor: Option<bool>,
     /// Where it was, and how large, before it was maximized.
     restore: Option<(i32, i32, i32, i32)>,
     /// Its bounds when it last drew.
@@ -271,6 +283,12 @@ pub(super) struct Desk {
     dock_key: String,
     dock_zones: Vec<Zone>,
     dock_w: i32,
+    menu: Layer,
+    menu_key: String,
+    menu_zones: Vec<Zone>,
+    menu_open: bool,
+    cfg: Config,
+    cfg_stamp: Option<SystemTime>,
     frames: HashMap<ObjectId, Frame>,
     hits: HashMap<HostId, Hit>,
     /// The order our surfaces and the windows are in on the host.
@@ -294,7 +312,8 @@ pub(super) struct Desk {
 
 impl Desk {
     pub(super) fn new(host: &Host) -> Desk {
-        let pal_name = palette::chosen();
+        let cfg = settings::load();
+        let pal_name = if palette::NAMES.contains(&cfg.palette.as_str()) { cfg.palette.clone() } else { "graphite".into() };
         Desk {
             pal: palette::named(&pal_name).unwrap_or(palette::PALETTES[0]),
             pal_name,
@@ -309,6 +328,12 @@ impl Desk {
             dock_key: String::new(),
             dock_zones: Vec::new(),
             dock_w: 0,
+            menu: Layer::new(host),
+            menu_key: String::new(),
+            menu_zones: Vec::new(),
+            menu_open: false,
+            cfg,
+            cfg_stamp: settings::stamp(),
             frames: HashMap::new(),
             hits: HashMap::new(),
             stack: Vec::new(),
@@ -461,6 +486,8 @@ struct Bar<'a> {
     windows: usize,
     clock: &'a (String, String),
     hover: Option<Act>,
+    /// The menu is open.
+    menu: bool,
 }
 
 fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
@@ -487,7 +514,17 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
     let mw = measure(Font::Mono, 10.0, s, mode) + 14.0;
     cv.ring(x, 8.0, mw, 20.0, 3.0, p.line);
     cv.text(Font::Mono, 10.0, x + 7.0, 21.5, mode, p.dim);
-    x += mw + 12.0;
+    x += mw + 6.0;
+    // The desktop's own name: its menu has the others, and the palettes.
+    let name = "PLAYTRONICS";
+    let nw = measure(Font::MonoMedium, 10.0, s, name) + 14.0;
+    if b.menu || b.hover == Some(Act::Menu) {
+        cv.rrect(x, 8.0, nw, 20.0, 3.0, p.raise);
+    }
+    cv.ring(x, 8.0, nw, 20.0, 3.0, if b.menu { p.acc } else { p.line });
+    cv.text(Font::MonoMedium, 10.0, x + 7.0, 21.5, name, p.fg);
+    zones.push(((x, 0.0, nw, BAR as f32), Act::Menu));
+    x += nw + 12.0;
     cv.vline(x, 10.0, 16.0, p.line);
     x += 12.0;
 
@@ -524,10 +561,12 @@ struct Entry {
 }
 
 /// The dock, as wide as what is in it.
-fn draw_dock(p: &Palette, s: f32, entries: &[Entry], hover: Option<Act>, pressed: Option<Act>) -> (Cv, i32, Vec<Zone>) {
+fn draw_dock(p: &Palette, s: f32, launch: &[String], entries: &[Entry], hover: Option<Act>, pressed: Option<Act>) -> (Cv, i32, Vec<Zone>) {
     let titles: Vec<String> = entries.iter().map(|e| fit(Font::Sans, 12.0, s, &e.title, 132.0)).collect();
     let widths: Vec<f32> = titles.iter().map(|t| (44.0 + measure(Font::Sans, 12.0, s, t)).ceil()).collect();
-    let w = (6.0 + 48.0 + widths.iter().map(|w| w + 4.0).sum::<f32>() + 6.0).ceil() as i32;
+    let names: Vec<String> = launch.iter().map(|n| fit(Font::Mono, 11.0, s, n, 96.0)).collect();
+    let name_widths: Vec<f32> = names.iter().map(|n| (20.0 + measure(Font::Mono, 11.0, s, n)).ceil()).collect();
+    let w = (6.0 + 48.0 + name_widths.iter().chain(&widths).map(|w| w + 4.0).sum::<f32>() + 6.0).ceil() as i32;
     let mut cv = Cv::new(w, DOCK, s);
     let (wf, hf) = (w as f32, DOCK as f32);
     cv.rrect(0.0, 0.0, wf, hf, 8.0, p.panel);
@@ -540,6 +579,16 @@ fn draw_dock(p: &Palette, s: f32, entries: &[Entry], hover: Option<Act>, pressed
     cv.text_mid(Font::MonoMedium, 11.0, 30.0, 26.0, "RUN", p.acc);
     zones.push(((6.0, 0.0, 48.0, hf), Act::Run));
     let mut x = 58.0;
+    for (i, (name, width)) in names.iter().zip(&name_widths).enumerate() {
+        let act = Act::Launch(i);
+        if hover == Some(act) || pressed == Some(act) {
+            cv.rrect(x, 6.0, *width, 32.0, 5.0, p.raise);
+        }
+        cv.ring(x, 6.0, *width, 32.0, 5.0, p.line);
+        cv.text_mid(Font::Mono, 11.0, x + width / 2.0, 26.0, name, p.fg);
+        zones.push(((x, 0.0, *width, hf), act));
+        x += width + 4.0;
+    }
     for ((e, title), width) in entries.iter().zip(&titles).zip(&widths) {
         let act = Act::Window(e.slot);
         if e.focused || hover == Some(act) || pressed == Some(act) {
@@ -555,6 +604,48 @@ fn draw_dock(p: &Palette, s: f32, entries: &[Entry], hover: Option<Act>, pressed
         x += width + 4.0;
     }
     (cv, w, zones)
+}
+
+/// The menu under the desktop's name: the desktops there are, then the
+/// palettes, each with a mark by the one in use. Returns its height too.
+fn draw_menu(p: &Palette, s: f32, desktops: &[(&str, bool)], palettes: &[(&str, bool)], hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
+    let h = 8 + 22 + MENU_ROW * desktops.len() as i32 + 9 + 22 + MENU_ROW * palettes.len() as i32 + 8;
+    let mut cv = Cv::new(MENU_W, h, s);
+    let (wf, row) = (MENU_W as f32, MENU_ROW as f32);
+    cv.rrect(0.0, 0.0, wf, h as f32, 6.0, p.panel);
+    cv.ring(0.0, 0.0, wf, h as f32, 6.0, p.line);
+    let mut zones = Vec::new();
+    let mut y = 8.0;
+    let sections: [(&str, &[(&str, bool)], fn(usize) -> Act); 2] = [("DESKTOP", desktops, Act::Scheme), ("PALETTE", palettes, Act::Palette)];
+    for (k, (head, rows, act)) in sections.into_iter().enumerate() {
+        if k > 0 {
+            y += 4.0;
+            cv.hline(1.0, y, wf - 2.0, p.line);
+            y += 5.0;
+        }
+        cv.text(Font::Mono, 10.0, 14.0, y + 15.0, head, p.dim);
+        y += 22.0;
+        for (i, (name, on)) in rows.iter().enumerate() {
+            let act = act(i);
+            if hover == Some(act) {
+                cv.rrect(6.0, y, wf - 12.0, row, 4.0, p.raise);
+            }
+            if *on {
+                cv.rrect(15.0, y + 11.0, 6.0, 6.0, 1.0, p.acc);
+            }
+            let text = fit(Font::Sans, 13.0, s, name, wf - 44.0);
+            cv.text(Font::Sans, 13.0, 32.0, y + 18.5, &text, if *on || hover == Some(act) { p.fg } else { p.dim });
+            zones.push(((0.0, y, wf, row), act));
+            y += row;
+        }
+    }
+    (cv, h, zones)
+}
+
+/// A name as a menu has it.
+fn capital(name: &str) -> String {
+    let mut c = name.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 // ---- the desktop --------------------------------------------------------
@@ -594,6 +685,23 @@ impl State {
 
     /// A program says who draws its window's frame, or leaves it to us.
     pub(super) fn desk_decorate(&mut self, toplevel: &ToplevelSurface, ours: bool) {
+        if let Some(w) = self.windows.iter_mut().find(|w| &w.toplevel == toplevel) {
+            w.shell.decor = Some(ours);
+        }
+        // While X's desktop is up, a program draws its own.
+        self.desk_frame(toplevel, ours && self.desk.is_some());
+    }
+
+    /// Give a window the size it has, as one to take: a program told only
+    /// that its frame has changed hands may not draw again.
+    fn desk_resettle(&mut self, toplevel: &ToplevelSurface) {
+        if let Some(g) = self.bounds(toplevel.wl_surface()) {
+            toplevel.with_pending_state(|s| s.size = s.size.or(Some(g.size)));
+        }
+    }
+
+    /// Say who draws a window's frame.
+    fn desk_frame(&mut self, toplevel: &ToplevelSurface, ours: bool) {
         toplevel.with_pending_state(|s| s.decoration_mode = Some(if ours { DecorationMode::ServerSide } else { DecorationMode::ClientSide }));
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
@@ -626,7 +734,6 @@ impl State {
     pub(super) fn desk_palette(&mut self, name: &str) -> bool {
         let (Some(d), Some(pal)) = (&mut self.desk, palette::named(name)) else { return false };
         (d.pal, d.pal_name, d.dirty) = (pal, name.trim().to_lowercase(), true);
-        palette::choose(&d.pal_name);
         self.host.background = None;
         self.paint_background();
         true
@@ -691,12 +798,123 @@ impl State {
         if clock != d.clock {
             (d.clock, d.dirty) = (clock, true);
         }
+        let stamp = settings::stamp();
+        if stamp != d.cfg_stamp {
+            (d.cfg_stamp, d.cfg, d.dirty) = (stamp, settings::load(), true);
+            let name = d.cfg.palette.clone();
+            if name != d.pal_name {
+                self.desk_palette(&name);
+            }
+        }
+        let Some(d) = &mut self.desk else { return };
         if d.pal_name == "auto" {
             let stamp = palette::omarchy_stamp();
             if stamp != d.theme {
                 d.theme = stamp;
                 self.desk_palette("auto");
             }
+        }
+    }
+
+    /// The modifier that moves and sizes windows.
+    pub(super) fn desk_command(&self) -> CommandKey {
+        self.desk.as_ref().map_or(CommandKey::Alt, |d| d.cfg.command_key)
+    }
+
+    /// Take the screen over from X's desktop, with the windows there are.
+    pub(super) fn desk_enter(&mut self) {
+        if self.desk.is_some() {
+            return;
+        }
+        xwl::stop(self);
+        if self._decoration.is_none() {
+            self._decoration = Some(XdgDecorationState::new::<State>(&self.dh));
+        }
+        if self._fractional.is_none() {
+            self._fractional = Some(FractionalScaleManagerState::new::<State>(&self.dh));
+        }
+        let mut d = Desk::new(&self.host);
+        d.display = self.display_name.clone();
+        self.desk = Some(d);
+        if self.host.root_scale.is_none() {
+            self.host.root_scale = self.host.fractional.as_ref().map(|f| f.get_fractional_scale(&self.host.root, &self.host.qh, ()));
+        }
+        if let Some(s) = std::env::var("STARWM_WL_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
+            self.desk_scale(s);
+        }
+        let mut taken: HashSet<char> = self.windows.iter().map(|w| w.shell.slot).collect();
+        let mut ours = Vec::new();
+        let mut moved = Vec::new();
+        for w in &mut self.windows {
+            // Out from under the bar.
+            if w.y < BAR + TITLE {
+                w.y = BAR + TITLE + 8;
+                moved.push((w.toplevel.wl_surface().clone(), w.x, w.y));
+            }
+            if w.shell.slot == '\0' {
+                w.shell.slot = ('A'..='Z').find(|c| !taken.contains(c)).unwrap_or('Z');
+                taken.insert(w.shell.slot);
+            }
+            // What it showed when last here is not what it shows now.
+            (w.shell.workspace, w.shell.minimized, w.shell.hidden, w.shell.seen) = (0, false, false, None);
+            if w.shell.decor == Some(true) {
+                ours.push(w.toplevel.clone());
+            }
+        }
+        for t in ours {
+            self.desk_resettle(&t);
+            self.desk_frame(&t, true);
+        }
+        for (surface, x, y) in moved {
+            self.place(&surface, x, y);
+        }
+        self.host.background = None;
+        self.paint_background();
+        if !self.focus_is_alive() {
+            self.desk_focus_top();
+        }
+        self.desk_mark();
+        eprintln!("starwm: Playtronics");
+    }
+
+    /// Give the screen back to X's desktop, and start it.
+    pub(super) fn desk_leave(&mut self) {
+        if self.desk.is_none() {
+            return;
+        }
+        self.desk_scale(1.0);
+        let mut theirs = Vec::new();
+        for w in &mut self.windows {
+            if std::mem::take(&mut w.shell.hidden) {
+                if let Some(m) = self.mirrors.get_mut(&w.toplevel.wl_surface().id()) {
+                    m.put(w.x, w.y);
+                }
+            }
+            w.shell.minimized = false;
+            if w.shell.framed {
+                theirs.push(w.toplevel.clone());
+            }
+        }
+        for t in theirs {
+            self.desk_resettle(&t);
+            self.desk_frame(&t, false);
+        }
+        self.desk = None;
+        if let Some(s) = self.host.root_scale.take() {
+            s.destroy();
+        }
+        self.output_size();
+        self.host.background = None;
+        self.paint_background();
+        self.host.root.commit();
+        let (Some(handle), name) = (self.loop_handle.clone(), self.display_name.clone()) else { return };
+        match xwl::start(self, &handle, &name) {
+            Ok(()) => {
+                if let (Some(x), false) = (&mut self.xwl, self.windows.is_empty()) {
+                    x.under = Some(Instant::now());
+                }
+            }
+            Err(e) => eprintln!("starwm: X desktop: {e}"),
         }
     }
 
@@ -824,7 +1042,7 @@ impl State {
         // The bar.
         let on = |from: &Option<(HostId, Act)>, layer: &Layer| from.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
         let hover = on(&d.hover, &d.bar);
-        let key = format!("{sw}|{s}|{}|{occupied:?}|{focused:?}|{}|{:?}|{hover:?}|{}", d.workspace, self.windows.len(), d.clock, pal.acc ^ pal.panel ^ pal.fg);
+        let key = format!("{sw}|{s}|{}|{occupied:?}|{focused:?}|{}|{:?}|{hover:?}|{}|{}", d.workspace, self.windows.len(), d.clock, d.menu_open, pal.acc ^ pal.panel ^ pal.fg);
         if key != d.bar_key {
             let info = Bar {
                 workspace: d.workspace,
@@ -833,6 +1051,7 @@ impl State {
                 windows: self.windows.len(),
                 clock: &d.clock,
                 hover,
+                menu: d.menu_open,
             };
             let (cv, zones) = draw_bar(&pal, s, sw, &info);
             d.bar.show(host, &cv, sw, BAR);
@@ -843,16 +1062,36 @@ impl State {
         // The dock.
         entries.sort_by_key(|e| e.slot);
         let (hover, pressed) = (on(&d.hover, &d.dock), on(&d.press, &d.dock));
-        let mut key = format!("{s}|{hover:?}|{pressed:?}|{}", pal.acc ^ pal.panel ^ pal.fg);
+        let launch: Vec<String> = d.cfg.dock.iter().map(|(name, _)| name.to_uppercase()).collect();
+        let mut key = format!("{s}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
         for e in &entries {
             key.push_str(&format!("|{}{}{}{}", e.slot, e.focused, e.minimized, e.title));
         }
         if key != d.dock_key {
-            let (cv, w, zones) = draw_dock(&pal, s, &entries, hover, pressed);
+            let (cv, w, zones) = draw_dock(&pal, s, &launch, &entries, hover, pressed);
             d.dock.show(host, &cv, w, DOCK);
             (d.dock_zones, d.dock_key, d.dock_w) = (zones, key, w);
         }
         d.dock.put((sw - d.dock_w) / 2, sh - DOCK - DOCK_GAP);
+
+        // The menu, under the name it opens from.
+        if d.menu_open {
+            let hover = on(&d.hover, &d.menu);
+            let key = format!("{s}|{hover:?}|{}|{}", d.pal_name, pal.acc ^ pal.panel ^ pal.fg);
+            if key != d.menu_key {
+                let desktops: Vec<(&str, bool)> = crate::scheme::SCHEMES.iter().map(|sc| (sc.name, sc.id == settings::ID)).collect();
+                let names: Vec<String> = palette::NAMES.iter().map(|n| capital(n)).collect();
+                let palettes: Vec<(&str, bool)> = names.iter().zip(palette::NAMES).map(|(shown, n)| (shown.as_str(), n == d.pal_name)).collect();
+                let (cv, h, zones) = draw_menu(&pal, s, &desktops, &palettes, hover);
+                d.menu.show(host, &cv, MENU_W, h);
+                (d.menu_zones, d.menu_key) = (zones, key);
+            }
+            let x = d.bar_zones.iter().find(|z| z.1 == Act::Menu).map_or(8, |z| z.0 .0 as i32);
+            d.menu.put(x, BAR + 4);
+        } else if !d.menu_key.is_empty() {
+            d.menu.hide();
+            d.menu_key.clear();
+        }
 
         // The order of it all: windows with their frames, the bar and the
         // dock over them, and over those a window that has the whole screen.
@@ -872,6 +1111,7 @@ impl State {
         }
         order.push((d.bar.sub.clone(), d.bar.surface.clone()));
         order.push((d.dock.sub.clone(), d.dock.surface.clone()));
+        order.push((d.menu.sub.clone(), d.menu.surface.clone()));
         order.extend(over);
         let ids: Vec<HostId> = order.iter().map(|(_, s)| s.id()).collect();
         if ids != d.stack {
@@ -884,6 +1124,9 @@ impl State {
         d.hits.clear();
         d.hits.insert(d.bar.id(), Hit::Bar);
         d.hits.insert(d.dock.id(), Hit::Dock);
+        if d.menu_open {
+            d.hits.insert(d.menu.id(), Hit::Menu);
+        }
         for f in d.frames.values() {
             d.hits.insert(f.title.id(), Hit::Title(f.surface.clone()));
             for l in [&f.grip, &f.left, &f.right, &f.bottom] {
@@ -914,6 +1157,10 @@ impl State {
                 }
                 Some(Hit::Dock) => {
                     hover = zone_at(&d.dock_zones, px, py).map(|a| (id, a));
+                    shape = Some(Shape::Default);
+                }
+                Some(Hit::Menu) => {
+                    hover = zone_at(&d.menu_zones, px, py).map(|a| (id, a));
                     shape = Some(Shape::Default);
                 }
                 Some(Hit::Title(s)) => {
@@ -968,7 +1215,19 @@ impl State {
             }
             return true;
         }
-        let Some(id) = self.host.pointer_over.as_ref().map(|(s, _)| s.id()) else { return false };
+        let over = self.host.pointer_over.as_ref().map(|(s, _)| s.id());
+        if d.menu_open {
+            // A press anywhere but on the menu or its name puts it away.
+            let stays = match over.as_ref().and_then(|id| d.hits.get(id)) {
+                Some(Hit::Menu) => true,
+                Some(Hit::Bar) => d.hover.as_ref().is_some_and(|(_, a)| *a == Act::Menu),
+                _ => false,
+            };
+            if !stays {
+                (d.menu_open, d.dirty) = (false, true);
+            }
+        }
+        let Some(id) = over else { return false };
         let Some(hit) = d.hits.get(&id).cloned() else { return false };
         if button != BTN_LEFT {
             d.swallow = true;
@@ -1039,7 +1298,36 @@ impl State {
                     self.desk_show(&surface);
                 }
             }
-            (Act::Run, _) => self.desk_run("for t in \"$TERMINAL\" foot alacritty kitty ghostty; do command -v \"$t\" >/dev/null && exec \"$t\"; done"),
+            (Act::Run, _) => {
+                let terminal = self.desk.as_ref().and_then(|d| d.cfg.terminal.clone());
+                self.desk_run(terminal.as_deref().unwrap_or("for t in \"$TERMINAL\" foot alacritty kitty ghostty; do command -v \"$t\" >/dev/null && exec \"$t\"; done"));
+            }
+            (Act::Launch(i), _) => {
+                if let Some(command) = self.desk.as_ref().and_then(|d| d.cfg.dock.get(i)).map(|(_, c)| c.clone()) {
+                    self.desk_run(&command);
+                }
+            }
+            (Act::Menu, _) => {
+                if let Some(d) = &mut self.desk {
+                    (d.menu_open, d.dirty) = (!d.menu_open, true);
+                }
+            }
+            (Act::Scheme(i), _) => {
+                if let Some(d) = &mut self.desk {
+                    (d.menu_open, d.dirty) = (false, true);
+                }
+                // The loop sees the choice and changes desktops.
+                if crate::scheme::SCHEMES.get(i).is_some_and(|s| crate::scheme::switch(s.id)) {
+                    self.scheme_checked = None;
+                }
+            }
+            (Act::Palette(i), _) => {
+                let Some(name) = palette::NAMES.get(i) else { return };
+                if let Err(e) = settings::set_palette(name) {
+                    eprintln!("starwm: cannot write {}: {e}", settings::config_path().display());
+                }
+                self.desk_palette(name);
+            }
             (Act::Close, Some(s)) => {
                 if let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &s) {
                     w.toplevel.send_close();
@@ -1210,8 +1498,7 @@ impl State {
 
     /// Whether Playtronics is the desktop chosen.
     pub(super) fn desk_chosen() -> bool {
-        std::env::var_os("STARWM_WL_PLAYTRONICS").is_some()
-            || std::fs::read_to_string(crate::config::state_home().join("starwm/scheme")).is_ok_and(|s| s.trim() == "playtronics")
+        std::env::var_os("STARWM_WL_PLAYTRONICS").is_some() || crate::scheme::chosen().id == settings::ID
     }
 
     /// Where a window's surface is put: away, when it is not to be seen.
@@ -1273,7 +1560,7 @@ mod tests {
     fn the_bar_and_dock_say_where_their_buttons_are() {
         let p = palette::PALETTES[3];
         let clock = ("17:42".to_string(), "FRI 18 DEC".to_string());
-        let bar = Bar { workspace: 1, occupied: [true, true, false, false], focus: Some(('C', "Notes", "640 × 480")), windows: 3, clock: &clock, hover: None };
+        let bar = Bar { workspace: 1, occupied: [true, true, false, false], focus: Some(('C', "Notes", "640 × 480")), windows: 3, clock: &clock, hover: None, menu: false };
         let (cv, zones) = draw_bar(&p, 2.0, 1280, &bar);
         assert_eq!((cv.w, cv.h), (2560, 72));
         assert_eq!(zone_at(&zones, 45.0, 18.0), Some(Act::Workspace(1)));
@@ -1281,9 +1568,22 @@ mod tests {
         // The workspace in use is the accent's.
         assert!(lit(&cv, p.acc) > 1000);
         let entries = [Entry { slot: 'A', title: "Terminal".into(), focused: true, minimized: false }, Entry { slot: 'C', title: "Notes".into(), focused: false, minimized: true }];
-        let (_, w, zones) = draw_dock(&p, 1.0, &entries, None, None);
-        assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Run, Act::Window('A'), Act::Window('C')]);
+        let (_, w, zones) = draw_dock(&p, 1.0, &["FILES".to_string()], &entries, None, None);
+        assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Run, Act::Launch(0), Act::Window('A'), Act::Window('C')]);
         assert!(zones.last().is_some_and(|z| z.0 .0 + z.0 .2 <= w as f32));
+    }
+
+    #[test]
+    fn the_menu_lists_desktops_then_palettes() {
+        let p = palette::PALETTES[0];
+        let (cv, h, zones) = draw_menu(&p, 1.5, &[("NeXTSTEP", false), ("Playtronics", true)], &[("Graphite", true), ("Paper", false), ("Auto", false)], Some(Act::Palette(1)));
+        assert_eq!((cv.w, cv.h), ((MENU_W as f32 * 1.5) as i32, (h as f32 * 1.5).round() as i32));
+        assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Scheme(0), Act::Scheme(1), Act::Palette(0), Act::Palette(1), Act::Palette(2)]);
+        assert!(zones.last().is_some_and(|z| z.0 .1 + z.0 .3 <= h as f32));
+        // A mark by each one in use, and the row under the pointer lit.
+        assert!(lit(&cv, p.acc) > 100);
+        assert!(lit(&cv, p.raise) > 1000);
+        assert_eq!(capital("cobalt"), "Cobalt");
     }
 
     #[test]

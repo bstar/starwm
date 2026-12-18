@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use calloop_wayland_source::WaylandSource;
 use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
@@ -20,7 +20,7 @@ use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionE
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
-use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
+use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer as SBuffer;
 use smithay::reexports::wayland_server::protocol::wl_callback::WlCallback as SCallback;
@@ -316,6 +316,9 @@ struct Host {
     shapes: Option<hshapes::WpCursorShapeManagerV1>,
     shape_device: Option<hshape_device::WpCursorShapeDeviceV1>,
     shape: Option<hshape_device::Shape>,
+    /// For the output's scale, asked for while the desktop drawn here is up.
+    fractional: Option<hfracmgr::WpFractionalScaleManagerV1>,
+    root_scale: Option<hfrac::WpFractionalScaleV1>,
 }
 
 impl Host {
@@ -378,6 +381,14 @@ pub struct State {
     desk: Option<playtronics::Desk>,
     _decoration: Option<XdgDecorationState>,
     _fractional: Option<FractionalScaleManagerState>,
+    /// For starting the X desktop after the start.
+    loop_handle: Option<LoopHandle<'static, State>>,
+    /// Our own Wayland display's name.
+    display_name: String,
+    /// The scheme last seen chosen, as its file has it, and when it was
+    /// last looked at.
+    choice: String,
+    scheme_checked: Option<Instant>,
     running: bool,
     start: Instant,
 }
@@ -1639,7 +1650,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if !pressed && state.drag.is_some() && !state.end_drag() {
                     return;
                 }
-                if pressed && state.drag.is_none() && state.keyboard.modifier_state().alt && (button == BTN_LEFT || button == BTN_RIGHT) {
+                if pressed && state.drag.is_none() && state.command_held() && (button == BTN_LEFT || button == BTN_RIGHT) {
                     // Alt and drag moves a window, and with the right button
                     // sizes it from the corner nearest, as the X desktop's
                     // window manager does its own.
@@ -1763,6 +1774,39 @@ impl State {
         self.host.background = Some(buf);
     }
 
+    /// Whether the key that moves and sizes windows is among `mods`.
+    fn command_in(&self, mods: &smithay::input::keyboard::ModifiersState) -> bool {
+        use crate::scheme::playtronics::CommandKey;
+        match self.desk_command() {
+            CommandKey::Alt => mods.alt,
+            CommandKey::Super => mods.logo,
+            CommandKey::None => false,
+        }
+    }
+
+    fn command_held(&self) -> bool {
+        self.command_in(&self.keyboard.modifier_state())
+    }
+
+    /// The scheme chosen may have changed: to the desktop drawn here, or
+    /// from it to one of X's. Looked at twice a second.
+    fn scheme_tick(&mut self) {
+        if self.scheme_checked.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            return;
+        }
+        self.scheme_checked = Some(Instant::now());
+        let choice = scheme_choice();
+        if choice == self.choice {
+            return;
+        }
+        self.choice = choice;
+        if crate::scheme::find(&self.choice).is_some_and(|s| s.id == crate::scheme::playtronics::ID) {
+            self.desk_enter();
+        } else if self.desk.is_some() {
+            self.desk_leave();
+        }
+    }
+
     fn output_size(&mut self) {
         let (w, h) = self.host.size;
         // The desktop drawn here has the output's own scale, and its mode
@@ -1801,7 +1845,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 };
                 let pressed = k == wl_keyboard::KeyState::Pressed;
                 let ours = keyboard.input(state, (key + 8).into(), st, SERIAL_COUNTER.next_serial(), time, |state, mods, handle| {
-                    match state.desk_takes(key, handle.modified_sym().raw(), pressed, mods.ctrl && mods.alt) {
+                    let held = mods.ctrl && state.command_in(mods);
+                    match state.desk_takes(key, handle.modified_sym().raw(), pressed, held) {
                         Some(k) => FilterResult::Intercept(k),
                         None => FilterResult::Forward,
                     }
@@ -1839,9 +1884,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
 
 // ---- running it ---------------------------------------------------------
 
-/// Whether the desktop chosen is the one drawn here.
-pub fn playtronics_chosen() -> bool {
-    State::desk_chosen()
+/// The scheme chosen, as its file has it.
+fn scheme_choice() -> String {
+    std::fs::read_to_string(crate::config::state_home().join("starwm/scheme")).unwrap_or_default().trim().to_string()
 }
 
 /// Run the compositor in the current Wayland session; start `command`, if
@@ -1876,9 +1921,6 @@ pub fn run(command: &[String]) -> Res<()> {
 
     let root = compositor.create_surface(&qh, ());
     let root_viewport = viewporter.as_ref().map(|v| v.get_viewport(&root, &qh, ()));
-    if let (true, Some(f)) = (desk, &fractional) {
-        f.get_fractional_scale(&root, &qh, ());
-    }
     let xdg_surface = wm.get_xdg_surface(&root, &qh, ());
     let toplevel = xdg_surface.get_toplevel(&qh, ());
     toplevel.set_title("STAR/WM".into());
@@ -1947,6 +1989,8 @@ pub fn run(command: &[String]) -> Res<()> {
             shapes,
             shape_device: None,
             shape: None,
+            fractional,
+            root_scale: None,
         },
         dh: dh.clone(),
         mirrors: HashMap::new(),
@@ -1963,16 +2007,17 @@ pub fn run(command: &[String]) -> Res<()> {
         cursor: CursorImageStatus::default_named(),
         xwl: None,
         desk: None,
-        _decoration: desk.then(|| XdgDecorationState::new::<State>(&dh)),
-        _fractional: desk.then(|| FractionalScaleManagerState::new::<State>(&dh)),
+        _decoration: None,
+        _fractional: None,
+        loop_handle: Some(event_loop.handle()),
+        display_name: String::new(),
+        choice: scheme_choice(),
+        scheme_checked: None,
         running: true,
         start: Instant::now(),
     };
     if desk {
-        state.desk = Some(playtronics::Desk::new(&state.host));
-        if let Some(s) = std::env::var("STARWM_WL_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
-            state.desk_scale(s);
-        }
+        state.desk_enter();
     }
     // Formats, the first configure and the seat's devices.
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
@@ -2012,6 +2057,7 @@ pub fn run(command: &[String]) -> Res<()> {
         })
         .map_err(|e| e.to_string())?;
     eprintln!("starwm: Wayland display {name}");
+    state.display_name = name.clone();
     if let Some(d) = &mut state.desk {
         d.display = name.clone();
     } else if std::env::var_os("STARWM_WL_BARE").is_none() {
@@ -2040,6 +2086,7 @@ pub fn run(command: &[String]) -> Res<()> {
         }
         state.unhold();
         state.release_constraints();
+        state.scheme_tick();
         state.desk_tick();
         state.desk_sync();
         state.dh.flush_clients().map_err(|e| e.to_string())?;
