@@ -28,6 +28,8 @@ use palette::Palette;
 /// Heights and widths, in logical units.
 const BAR: i32 = 36;
 const TITLE: i32 = 36;
+/// The strip under a framed window, as deep as its corners are round.
+const FOOT: i32 = 6;
 const BUTTON: i32 = 44;
 /// How far outside a window's edge the pointer still sizes it, and how far
 /// from a corner it sizes both ways.
@@ -219,13 +221,15 @@ struct Frame {
     zones: Vec<Zone>,
     /// The frame's bounds on the desktop.
     outer: (i32, i32, i32, i32),
+    /// What the foot was drawn from.
+    foot_key: String,
 }
 
 impl Frame {
     fn new(host: &Host, surface: WlSurface) -> Frame {
         // Made bottom to top.
         let grip = Layer::new(host);
-        Frame { surface, grip, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0) }
+        Frame { surface, grip, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new() }
     }
 
     fn layers(&self) -> [&Layer; 5] {
@@ -237,6 +241,7 @@ impl Frame {
             l.hide();
         }
         self.key.clear();
+        self.foot_key.clear();
     }
 
     /// Which way each edge goes for a pointer at `x`,`y` on the margin.
@@ -488,6 +493,17 @@ struct Bar<'a> {
     hover: Option<Act>,
     /// The menu is open.
     menu: bool,
+}
+
+/// The foot of a frame: the strip under a window that carries the round
+/// lower corners, which a program's own picture cannot have.
+fn draw_foot(p: &Palette, s: f32, w: i32, focused: bool) -> Cv {
+    let (wf, h) = (w as f32, FOOT as f32);
+    let mut cv = Cv::new(w, FOOT, s);
+    cv.rrect(0.0, -12.0, wf, h + 12.0, 6.0, p.panel);
+    cv.ring(0.0, -12.0, wf, h + 12.0, 6.0, if focused { p.acc } else { p.line });
+    cv.hline(1.0, 0.0, wf - 2.0, p.line);
+    cv
 }
 
 fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
@@ -995,7 +1011,8 @@ impl State {
             let b = if maximized { 0 } else { 1 };
             let t = if w.shell.framed { TITLE } else { 0 };
             let edge = if active { pal.acc } else { pal.line };
-            f.outer = (x - b, y - t - b, ww + 2 * b, wh + t + 2 * b);
+            let foot = if t > 0 && b > 0 { FOOT } else { b };
+            f.outer = (x - b, y - t - b, ww + 2 * b, wh + t + b + foot);
             if t > 0 {
                 // A window being moved says where it is, not how large.
                 let readout = match &drag {
@@ -1027,7 +1044,16 @@ impl State {
                 f.left.put(x - 1, y);
                 f.right.solid(host, edge, 1, wh);
                 f.right.put(x + ww, y);
-                f.bottom.solid(host, edge, ww + 2, 1);
+                if foot > b {
+                    let key = format!("{ww}|{active}|{s}|{}", pal.acc ^ pal.panel ^ pal.line);
+                    if key != f.foot_key {
+                        f.bottom.show(host, &draw_foot(&pal, s, ww + 2, active), ww + 2, FOOT);
+                        f.foot_key = key;
+                    }
+                } else {
+                    f.bottom.solid(host, edge, ww + 2, 1);
+                    f.foot_key.clear();
+                }
                 f.bottom.put(x - 1, y + wh);
                 f.grip.solid(host, 0, f.outer.2 + 2 * GRIP, f.outer.3 + 2 * GRIP);
                 f.grip.put(f.outer.0 - GRIP, f.outer.1 - GRIP);
@@ -1035,6 +1061,7 @@ impl State {
                 for l in [&mut f.left, &mut f.right, &mut f.bottom, &mut f.grip] {
                     l.hide();
                 }
+                f.foot_key.clear();
             }
         }
         d.frames.retain(|id, _| live.contains(id));

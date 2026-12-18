@@ -1014,9 +1014,10 @@ impl XdgDecorationHandler for State {
         self.desk_decorate(&toplevel, true);
     }
 
-    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode) {
-        use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
-        self.desk_decorate(&toplevel, mode != Mode::ClientSide);
+    /// The frame is ours whatever is asked: a program may ask to draw its
+    /// own and then draw none (kitty, told to hide its decorations).
+    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode) {
+        self.desk_decorate(&toplevel, true);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
