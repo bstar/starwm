@@ -290,6 +290,28 @@ game) sit above the desktop, placed in a cascade and drawing their own title
 bars; click raises and focuses them. `STARWM_WL_BARE=1` leaves X and the
 desktop out. `STARWM_WL_DEBUG=1` logs to stderr.
 
+### Playtronics
+
+One scheme has no X window manager: `playtronics`, a floating desktop
+`starwm wayland` draws itself (a bar, a dock, a frame around each Wayland
+window, at the output's own scale). It is in the list with the others
+(`starwm scheme`), and is chosen the same way: `starwm scheme playtronics`,
+or from any desktop's menu under `starwm wayland`. The compositor changes
+over while it runs. Wayland windows stay open; X programs end with the X
+desktop when it is switched to, and X11 programs do not run in it yet. Its
+name in the bar opens a menu of the other desktops and of its palettes.
+
+    ~/.config/starwm/playtronics/config
+
+    palette = graphite|paper|phosphor|cobalt|auto
+    command_key = alt|super|none
+    terminal = COMMAND
+    dock [NAME =] COMMAND
+
+The file is followed as it changes. On a plain X display (`starwm`,
+`starwm nested`) there is nothing of Playtronics to run, and the default
+scheme runs in its place.
+
 ### As a session of its own
 
 On an X server of its own, starwm is the whole desktop. `share/xsessions/starwm.desktop`
