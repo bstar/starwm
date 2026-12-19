@@ -46,6 +46,8 @@ const DOCK_GAP: i32 = 8;
 /// The handle a docked program is put away and brought back by.
 const HANDLE_W: i32 = 12;
 const HANDLE_H: i32 = 64;
+/// How wide the rail of icons at an edge with docked programs is.
+const RAIL: i32 = 44;
 /// How long a docked program takes to slide away or back, in milliseconds.
 const SLIDE: u64 = 200;
 /// How wide the strip is that a docked program's width is dragged by.
@@ -99,6 +101,8 @@ enum Hit {
     Launcher,
     /// The handle of a docked program.
     Handle(usize),
+    /// The rail of the left edge, or the right.
+    Rail(usize),
     /// Its inner edge, which its width is dragged by.
     Sash(usize),
     /// What is behind the launcher while it is up: everything else.
@@ -293,6 +297,8 @@ pub struct Desk {
     dock_zones: Vec<Zone>,
     /// The handles of the docked programs, by program, and what each shows.
     handles: HashMap<String, (Layer, String)>,
+    /// The rails of the left edge and the right: what is drawn, and where a press lands.
+    rails: [(Layer, String, Vec<Zone>); 2],
     /// The strips along their inner edges.
     sashes: HashMap<String, Layer>,
     /// Those sliding away or back: since when, and whether back.
@@ -369,6 +375,7 @@ impl Desk {
             dock_zones: Vec::new(),
             handles: HashMap::new(),
             sashes: HashMap::new(),
+            rails: [(Layer::new(host), String::new(), Vec::new()), (Layer::new(host), String::new(), Vec::new())],
             sash: None,
             slides: HashMap::new(),
             dock_w: 0,
@@ -408,8 +415,61 @@ impl Desk {
 }
 
 /// The screen under the bar, all the way down: where docked programs go.
-fn tall(size: (i32, i32)) -> ctl::Rect {
-    (0, BAR, size.0, (size.1 - BAR).max(64))
+/// An edge with programs docked at it has a rail of their icons, and
+/// they go beside that.
+fn tall(size: (i32, i32), docks: &[ctl::Dock]) -> ctl::Rect {
+    let rail = |edge| if docks.iter().any(|k| k.edge == edge) { RAIL } else { 0 };
+    let (left, right) = (rail(ctl::Edge::Left), rail(ctl::Edge::Right));
+    (left, BAR, (size.0 - left - right).max(64), (size.1 - BAR).max(64))
+}
+
+/// The picture a docked program has in the rail, in a box 20 across
+/// around (cx, cy): one hand drew them all.
+fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
+    let at = |x: f32, y: f32| (cx + x, cy + y);
+    let line = |a: (f32, f32), b: (f32, f32)| (at(a.0, a.1), at(b.0, b.1));
+    match dock_label(app).to_lowercase().as_str() {
+        // Levels.
+        "amp" | "tunes" => cv.stroke(&[line((-6.0, 2.0), (-6.0, 6.0)), line((-2.0, -6.0), (-2.0, 6.0)), line((2.0, -2.0), (2.0, 6.0)), line((6.0, -4.0), (6.0, 6.0))], 2.0, c),
+        // A note with a tail.
+        "messages" | "msgs" => {
+            cv.ring(cx - 8.0, cy - 7.0, 16.0, 11.5, 3.0, c);
+            cv.stroke(&[line((-4.0, 4.0), (-5.0, 7.5)), line((-5.0, 7.5), (-0.5, 4.5))], 1.5, c);
+        }
+        // A channel.
+        "cord" => cv.stroke(&[line((-2.0, -7.0), (-4.0, 7.0)), line((4.0, -7.0), (2.0, 7.0)), line((-7.5, -2.5), (7.5, -2.5)), line((-7.5, 2.5), (7.5, 2.5))], 1.5, c),
+        // A prompt.
+        "flux" | "mux" | "fold" => cv.stroke(&[line((-7.0, -5.0), (-1.0, 0.0)), line((-1.0, 0.0), (-7.0, 5.0)), line((1.0, 6.0), (7.5, 6.0))], 1.75, c),
+        // Its initials, framed.
+        label => {
+            cv.ring(cx - 9.0, cy - 9.0, 18.0, 18.0, 4.0, c);
+            cv.text_mid(Font::MonoMedium, 9.0, cx, cy + 3.5, &label.chars().take(2).collect::<String>().to_uppercase(), c);
+        }
+    }
+}
+
+/// The rail of one edge: an icon for each program docked there, lit while
+/// the program is out.
+fn draw_rail(p: &Palette, s: f32, h: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>) -> (Cv, Vec<Zone>) {
+    let w = RAIL as f32;
+    let mut cv = Cv::new(RAIL, h, s);
+    cv.fill(0.0, 0.0, w, h as f32, p.panel);
+    cv.vline(if edge == ctl::Edge::Left { w - 1.0 } else { 0.0 }, 0.0, h as f32, p.line);
+    let mut zones = Vec::new();
+    let mut y = 6.0;
+    for (i, app, shown) in items {
+        if hover == Some(Act::Handle(*i)) {
+            cv.rrect(5.0, y, w - 10.0, 34.0, 5.0, p.raise);
+        }
+        if *shown {
+            // A mark on the side its program is.
+            cv.rrect(if edge == ctl::Edge::Left { w - 3.0 } else { 1.0 }, y + 8.0, 2.0, 18.0, 1.0, p.acc);
+        }
+        draw_icon(&mut cv, app, w / 2.0, y + 17.0, if *shown { p.fg } else { p.dim });
+        zones.push(((0.0, y - 2.0, w, 38.0), Act::Handle(*i)));
+        y += 38.0;
+    }
+    (cv, zones)
 }
 
 /// The handle of a docked program: a tab with an arrow the way a press
@@ -959,12 +1019,12 @@ impl Ext for State {
         let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown).filter(running).collect();
         // They have the screen's height under the bar; the windows keep
         // clear of the dock at the foot as before.
-        let (room, mut cells) = ctl::layout(&up, tall(self.host.size));
+        let (room, mut cells) = ctl::layout(&up, tall(self.host.size, &d.docks));
         if !d.slides.is_empty() {
             // One sliding is still to be seen, on its way; the room is
             // already what it will be.
             let seen: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown || slide_at(&d.slides, &k.app).is_some()).filter(running).collect();
-            cells = ctl::layout(&seen, tall(self.host.size)).1;
+            cells = ctl::layout(&seen, tall(self.host.size, &d.docks)).1;
             slid(&mut cells, &d.docks, &d.slides);
         }
         ((room.0, area.1, room.2, area.3), cells)
@@ -1900,10 +1960,10 @@ impl Ext for State {
                     if y <= BAR {
                         f.title.hide();
                     }
-                    if x <= 0 {
+                    if x <= RAIL {
                         f.left.hide();
                     }
-                    if x + ww >= sw {
+                    if x + ww >= sw - RAIL {
                         f.right.hide();
                     }
                 }
@@ -1957,12 +2017,31 @@ impl Ext for State {
         // Centred on the screen; it lies over what is docked once it is wide enough.
         d.dock.put((sw - d.dock_w) / 2, sh - DOCK - DOCK_GAP);
 
-        // A handle by each docked program: on its inner edge while it is
-        // up, at the screen's edge while it is put away.
+        // The rails.
+        for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
+            let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
+            let (layer, was, zones) = &mut d.rails[side];
+            if items.is_empty() {
+                layer.hide();
+                was.clear();
+                zones.clear();
+                continue;
+            }
+            let hover = d.hover.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
+            let key = format!("{s}|{sh}|{items:?}|{hover:?}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
+            if key != *was {
+                let (cv, at) = draw_rail(&pal, s, sh - BAR, edge, &items, hover);
+                layer.show(host, &cv, RAIL, sh - BAR);
+                (*zones, *was) = (at, key);
+            }
+            layer.put(if side == 0 { 0 } else { sw - RAIL }, BAR);
+        }
+
+        // A handle on the inner edge of each docked program that is up.
         let running = |app: &str| self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
         let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| (k.shown || slide_at(&d.slides, &k.app).is_some()) && running(&k.app)).collect();
-        let all: Vec<&ctl::Dock> = d.docks.iter().collect();
-        let (mut shown, would) = (ctl::layout(&up, tall((sw, sh))).1, ctl::layout(&all, tall((sw, sh))).1);
+        let beside = tall((sw, sh), &d.docks);
+        let mut shown = ctl::layout(&up, beside).1;
         slid(&mut shown, &d.docks, &d.slides);
         let mut kept = HashSet::new();
         d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
@@ -1970,18 +2049,15 @@ impl Ext for State {
         for (i, k) in d.docks.iter().enumerate() {
             let (cell, out) = match (shown.iter().find(|c| c.0 == k.app), k.shown) {
                 (Some(c), _) => (c.1, true),
-                (None, false) => match would.iter().find(|c| c.0 == k.app) {
-                    Some(c) => (c.1, false),
-                    None => continue,
-                },
-                // Asked for and not there yet: nothing to put away.
-                (None, true) => continue,
+                // Put away, or asked for and not there yet: its icon in the
+                // rail is what brings it out.
+                (None, _) => continue,
             };
             let x = match (k.edge, out) {
                 (ctl::Edge::Left, true) => cell.0 + cell.2,
-                (ctl::Edge::Left, false) => 0,
+                (ctl::Edge::Left, false) => beside.0,
                 (ctl::Edge::Right, true) => cell.0 - HANDLE_W,
-                (ctl::Edge::Right, false) => sw - HANDLE_W,
+                (ctl::Edge::Right, false) => beside.0 + beside.2 - HANDLE_W,
             };
             kept.insert(k.app.clone());
             let (layer, was) = d.handles.entry(k.app.clone()).or_insert_with(|| (Layer::new(host), String::new()));
@@ -2066,6 +2142,7 @@ impl Ext for State {
             }
             order.push((sub, surface));
         }
+        order.extend(d.rails.iter().map(|r| (r.0.sub.clone(), r.0.surface.clone())));
         let mut sashes: Vec<&String> = d.sashes.keys().collect();
         sashes.sort();
         order.extend(sashes.iter().map(|app| (d.sashes[*app].sub.clone(), d.sashes[*app].surface.clone())));
@@ -2089,6 +2166,9 @@ impl Ext for State {
         d.hits.retain(|_, hit| matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
         d.hits.insert(d.bar.id(), Hit::Bar);
         d.hits.insert(d.dock.id(), Hit::Dock);
+        for (side, rail) in d.rails.iter().enumerate() {
+            d.hits.insert(rail.0.id(), Hit::Rail(side));
+        }
         if d.menu_open {
             d.hits.insert(d.menu.id(), Hit::Menu);
         }
@@ -2139,6 +2219,10 @@ impl Ext for State {
                 Some(Hit::Handle(i)) => {
                     hover = Some((id, Act::Handle(*i)));
                     shape = Some(Shape::Pointer);
+                }
+                Some(Hit::Rail(side)) => {
+                    hover = zone_at(&d.rails[*side].2, px, py).map(|a| (id, a));
+                    shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Sash(_)) => shape = Some(Shape::EwResize),
                 Some(Hit::Scrim) => shape = Some(Shape::Default),
