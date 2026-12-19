@@ -962,8 +962,10 @@ impl Ext for State {
             };
             (w.shell.pinned, w.shell.minimized) = (true, !k.shown);
             let Some((_, (x, y, cw, ch))) = cells.iter().find(|c| c.0 == app) else { continue };
-            // Its edge lines are within its cell.
-            let want = (cw - 2, ch - 2);
+            // It has a line only where it meets the desktop, on its inner
+            // side, and one above it where another is docked over it.
+            let (left, top) = (i32::from(k.edge != ctl::Edge::Left), i32::from(*y > BAR));
+            let want = (cw - 1, ch - top);
             let asked = format!("{}x{}", want.0, want.1);
             if w.shell.kept.get("dock.asked") != Some(&asked) {
                 w.toplevel.with_pending_state(|s| {
@@ -978,7 +980,7 @@ impl Ext for State {
                 }
                 w.shell.kept.insert("dock.asked".into(), asked);
             }
-            places.push((surface, x + 1, y + 1));
+            places.push((surface, x + left, y + top));
         }
         for (surface, x, y) in places {
             let g = self.bounds(&surface).map_or((0, 0), |g| (g.loc.x, g.loc.y));
@@ -1810,6 +1812,19 @@ impl Ext for State {
                     f.foot_key.clear();
                 }
                 f.bottom.put(x - 1, y + wh);
+                if fixed {
+                    // Only the lines that are not at the screen's own edge.
+                    f.bottom.hide();
+                    if y <= BAR {
+                        f.title.hide();
+                    }
+                    if x <= 0 {
+                        f.left.hide();
+                    }
+                    if x + ww >= sw {
+                        f.right.hide();
+                    }
+                }
                 f.grip.solid(host, 0, f.outer.2 + 2 * GRIP, f.outer.3 + 2 * GRIP);
                 f.grip.put(f.outer.0 - GRIP, f.outer.1 - GRIP);
             } else {
