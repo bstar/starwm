@@ -46,6 +46,10 @@ const DOCK_GAP: i32 = 8;
 /// The handle a docked program is put away and brought back by.
 const HANDLE_W: i32 = 12;
 const HANDLE_H: i32 = 64;
+/// How long a docked program takes to slide away or back, in milliseconds.
+const SLIDE: u64 = 200;
+/// How wide the strip is that a docked program's width is dragged by.
+const SASH: i32 = 8;
 /// A held key repeats after so many milliseconds, so many times a second.
 const KEY_DELAY: i32 = 280;
 const KEY_RATE: i32 = 40;
@@ -95,6 +99,8 @@ enum Hit {
     Launcher,
     /// The handle of a docked program.
     Handle(usize),
+    /// Its inner edge, which its width is dragged by.
+    Sash(usize),
     /// What is behind the launcher while it is up: everything else.
     Scrim,
     Title(WlSurface),
@@ -287,6 +293,12 @@ pub struct Desk {
     dock_zones: Vec<Zone>,
     /// The handles of the docked programs, by program, and what each shows.
     handles: HashMap<String, (Layer, String)>,
+    /// The strips along their inner edges.
+    sashes: HashMap<String, Layer>,
+    /// Those sliding away or back: since when, and whether back.
+    slides: HashMap<String, (Instant, bool)>,
+    /// One being dragged: which, how wide it was, and where the pointer was.
+    sash: Option<(usize, i32, f64)>,
     dock_w: i32,
     menu: Layer,
     menu_key: String,
@@ -356,6 +368,9 @@ impl Desk {
             dock_key: String::new(),
             dock_zones: Vec::new(),
             handles: HashMap::new(),
+            sashes: HashMap::new(),
+            sash: None,
+            slides: HashMap::new(),
             dock_w: 0,
             menu: Layer::new(host),
             menu_key: String::new(),
@@ -413,6 +428,27 @@ fn draw_handle(p: &Palette, s: f32, edge: ctl::Edge, out: bool, hover: bool) -> 
     let mid = h / 2.0;
     cv.stroke(&[((tail, mid - 5.0), (tip, mid)), ((tip, mid), (tail, mid + 5.0))], 1.5, if hover { p.on } else { p.fg });
     cv
+}
+
+/// How far away a sliding docked program is: 0 in its place, 1 gone.
+fn slide_at(slides: &HashMap<String, (Instant, bool)>, app: &str) -> Option<f32> {
+    let (since, back) = slides.get(app)?;
+    let t = since.elapsed().as_millis() as f32 / SLIDE as f32;
+    if t >= 1.0 {
+        return None;
+    }
+    // Quick to start and slow to settle.
+    let eased = 1.0 - (1.0 - t).powi(3);
+    Some(if *back { 1.0 - eased } else { eased })
+}
+
+/// Move the cells of those sliding toward the edge they are docked at.
+fn slid(cells: &mut [(String, ctl::Rect)], docks: &[ctl::Dock], slides: &HashMap<String, (Instant, bool)>) {
+    for (app, cell) in cells {
+        let (Some(away), Some(k)) = (slide_at(slides, app), docks.iter().find(|k| k.app == *app)) else { continue };
+        let by = (away * cell.2 as f32).round() as i32;
+        cell.0 += if k.edge == ctl::Edge::Left { -by } else { by };
+    }
 }
 
 fn zone_at(zones: &[Zone], x: f64, y: f64) -> Option<Act> {
@@ -885,6 +921,7 @@ trait Ext {
     fn desk_area(&self) -> ctl::Rect;
     fn dock_cells(&self) -> (ctl::Rect, Vec<(String, ctl::Rect)>);
     fn docks_settle(&mut self);
+    fn slide_run(&mut self);
     fn desk_fixed(&self, surface: &WlSurface) -> bool;
     fn desk_request(&mut self, stream: UnixStream);
     fn desk_answer(&mut self, ask: ctl::Ask) -> Result<String, String>;
@@ -918,11 +955,46 @@ impl Ext for State {
     fn dock_cells(&self) -> (ctl::Rect, Vec<(String, ctl::Rect)>) {
         let area = self.desk_area();
         let Some(d) = desk_ref!(self).as_ref() else { return (area, Vec::new()) };
-        let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown && self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app))).collect();
+        let running = |k: &&ctl::Dock| self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
+        let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown).filter(running).collect();
         // They have the screen's height under the bar; the windows keep
         // clear of the dock at the foot as before.
-        let (room, cells) = ctl::layout(&up, tall(self.host.size));
+        let (room, mut cells) = ctl::layout(&up, tall(self.host.size));
+        if !d.slides.is_empty() {
+            // One sliding is still to be seen, on its way; the room is
+            // already what it will be.
+            let seen: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown || slide_at(&d.slides, &k.app).is_some()).filter(running).collect();
+            cells = ctl::layout(&seen, tall(self.host.size)).1;
+            slid(&mut cells, &d.docks, &d.slides);
+        }
         ((room.0, area.1, room.2, area.3), cells)
+    }
+
+    /// Keep those sliding moving until each is where it goes.
+    fn slide_run(&mut self) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let Some(handle) = &self.loop_handle else { return };
+        let again = handle.insert_source(Timer::from_duration(Duration::from_millis(8)), move |_, _, state: &mut State| {
+            let Some(d) = desk!(state).as_mut() else { return TimeoutAction::Drop };
+            let apps: Vec<String> = d.slides.keys().cloned().collect();
+            d.slides.retain(|_, (since, _)| since.elapsed() < Duration::from_millis(SLIDE));
+            let moving = !d.slides.is_empty();
+            d.dirty = true;
+            state.docks_settle();
+            if moving {
+                return TimeoutAction::ToDuration(Duration::from_millis(8));
+            }
+            // There: one put away is hidden, and the focus is another's.
+            state.desk_hide();
+            let away = desk!(state).as_ref().is_some_and(|d| d.docks.iter().any(|k| !k.shown && apps.contains(&k.app)));
+            if away {
+                state.desk_focus_top();
+            }
+            TimeoutAction::Drop
+        });
+        if let Err(e) = again {
+            eprintln!("starwm: slide: {e}");
+        }
     }
 
     /// Put each docked program's window where it goes, at the size it has
@@ -963,7 +1035,7 @@ impl Ext for State {
                 (w.shell.pinned, w.shell.minimized) = (false, false);
                 continue;
             };
-            (w.shell.pinned, w.shell.minimized) = (true, !k.shown);
+            (w.shell.pinned, w.shell.minimized) = (true, !k.shown && slide_at(&d.slides, &k.app).is_none());
             let Some((_, (x, y, cw, ch))) = cells.iter().find(|c| c.0 == app) else { continue };
             // It has a line only where it meets the desktop, on its inner
             // side, and one above it where another is docked over it.
@@ -1197,6 +1269,13 @@ impl Ext for State {
                 let k = d.docks[i].clone();
                 save_docks(&d.docks);
                 let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
+                if running {
+                    // It slides there.
+                    if let Some(d) = desk!(self).as_mut() {
+                        d.slides.insert(k.app.clone(), (Instant::now(), k.shown));
+                    }
+                    self.slide_run();
+                }
                 if k.shown && !running && !k.run.is_empty() {
                     self.desk_run(&k.run);
                 }
@@ -1881,11 +1960,13 @@ impl Ext for State {
         // A handle by each docked program: on its inner edge while it is
         // up, at the screen's edge while it is put away.
         let running = |app: &str| self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
-        let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown && running(&k.app)).collect();
+        let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| (k.shown || slide_at(&d.slides, &k.app).is_some()) && running(&k.app)).collect();
         let all: Vec<&ctl::Dock> = d.docks.iter().collect();
-        let (shown, would) = (ctl::layout(&up, tall((sw, sh))).1, ctl::layout(&all, tall((sw, sh))).1);
+        let (mut shown, would) = (ctl::layout(&up, tall((sw, sh))).1, ctl::layout(&all, tall((sw, sh))).1);
+        slid(&mut shown, &d.docks, &d.slides);
         let mut kept = HashSet::new();
-        d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_)));
+        d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
+        let mut edged = HashSet::new();
         for (i, k) in d.docks.iter().enumerate() {
             let (cell, out) = match (shown.iter().find(|c| c.0 == k.app), k.shown) {
                 (Some(c), _) => (c.1, true),
@@ -1905,6 +1986,8 @@ impl Ext for State {
             kept.insert(k.app.clone());
             let (layer, was) = d.handles.entry(k.app.clone()).or_insert_with(|| (Layer::new(host), String::new()));
             let hover = d.hover.as_ref().is_some_and(|(h, _)| *h == layer.id());
+            // The arrow is for where a press sends it, also on its way there.
+            let (out, still) = (k.shown, out && slide_at(&d.slides, &k.app).is_none());
             let key = format!("{s}|{out}|{hover}|{:?}|{}", k.edge, pal.acc ^ pal.panel ^ pal.line);
             if key != *was {
                 layer.show(host, &draw_handle(&pal, s, k.edge, out, hover), HANDLE_W, HANDLE_H);
@@ -1912,8 +1995,20 @@ impl Ext for State {
             }
             layer.put(x, cell.1 + (cell.3 - HANDLE_H) / 2);
             d.hits.insert(layer.id(), Hit::Handle(i));
+            if out && still {
+                // The strip over its inner edge; it stays put while dragged.
+                edged.insert(k.app.clone());
+                let sash = d.sashes.entry(k.app.clone()).or_insert_with(|| Layer::new(host));
+                sash.solid(host, 0, SASH, cell.3);
+                if !d.sash.is_some_and(|(n, ..)| n == i) {
+                    let inner = if k.edge == ctl::Edge::Left { cell.0 + cell.2 } else { cell.0 };
+                    sash.put(inner - SASH / 2, cell.1);
+                }
+                d.hits.insert(sash.id(), Hit::Sash(i));
+            }
         }
         d.handles.retain(|app, _| kept.contains(app));
+        d.sashes.retain(|app, _| edged.contains(app));
 
         // The menu, under what it opens from.
         if d.menu_open {
@@ -1971,6 +2066,9 @@ impl Ext for State {
             }
             order.push((sub, surface));
         }
+        let mut sashes: Vec<&String> = d.sashes.keys().collect();
+        sashes.sort();
+        order.extend(sashes.iter().map(|app| (d.sashes[*app].sub.clone(), d.sashes[*app].surface.clone())));
         let mut handles: Vec<&String> = d.handles.keys().collect();
         handles.sort();
         order.extend(handles.iter().map(|app| (d.handles[*app].0.sub.clone(), d.handles[*app].0.surface.clone())));
@@ -1988,7 +2086,7 @@ impl Ext for State {
             d.stack = ids;
         }
 
-        d.hits.retain(|_, hit| matches!(hit, Hit::Handle(_)));
+        d.hits.retain(|_, hit| matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
         d.hits.insert(d.bar.id(), Hit::Bar);
         d.hits.insert(d.dock.id(), Hit::Dock);
         if d.menu_open {
@@ -2042,6 +2140,7 @@ impl Ext for State {
                     hover = Some((id, Act::Handle(*i)));
                     shape = Some(Shape::Pointer);
                 }
+                Some(Hit::Sash(_)) => shape = Some(Shape::EwResize),
                 Some(Hit::Scrim) => shape = Some(Shape::Default),
                 Some(Hit::Title(s)) => {
                     hover = d.frames.get(&s.id()).and_then(|f| zone_at(&f.zones, px, py)).map(|a| (id, a));
@@ -2071,8 +2170,25 @@ impl Ext for State {
         if hover != d.hover {
             (d.hover, d.dirty) = (hover, true);
         }
+        // A docked program's edge being dragged: it is as wide as that asks.
+        let mut resized = false;
+        if let Some((i, was, from)) = d.sash {
+            shape = Some(Shape::EwResize);
+            let at = d.docks.get(i).and_then(|k| d.sashes.get(&k.app)).and_then(|l| l.at).map(|at| at.0 as f64 + px);
+            if let (Some(at), Some(edge)) = (at, d.docks.get(i).map(|k| k.edge)) {
+                let by = (at - from).round() as i32;
+                let size = (was + if edge == ctl::Edge::Left { by } else { -by }).clamp(120, (self.host.size.0 / 3).max(120));
+                // Those of one edge are one column, of one width.
+                for k in d.docks.iter_mut().filter(|k| k.edge == edge && k.size != size) {
+                    (k.size, resized, d.dirty) = (size, true, true);
+                }
+            }
+        }
         if let Some(shape) = shape {
             self.host.set_shape(shape);
+        }
+        if resized {
+            self.docks_settle();
         }
     }
 
@@ -2088,6 +2204,11 @@ impl Ext for State {
     fn desk_button(&mut self, button: u32, pressed: bool) -> bool {
         let Some(d) = desk!(self).as_mut() else { return false };
         if !pressed {
+            if d.sash.take().is_some() {
+                save_docks(&d.docks);
+                d.dirty = true;
+                return true;
+            }
             let Some(press) = d.press.take() else { return std::mem::take(&mut d.swallow) };
             d.dirty = true;
             if d.hover == Some(press.clone()) {
@@ -2161,6 +2282,13 @@ impl Ext for State {
                 }
                 if self.drag.is_none() {
                     desk!(self).as_mut().unwrap().swallow = true;
+                }
+            }
+            (Hit::Sash(i), None) => {
+                let from = d.docks.get(i).and_then(|k| d.sashes.get(&k.app)).and_then(|l| l.at).map(|at| at.0 as f64 + px);
+                match (from, d.docks.get(i)) {
+                    (Some(from), Some(k)) => d.sash = Some((i, k.size, from)),
+                    _ => d.swallow = true,
                 }
             }
             _ => d.swallow = true,
