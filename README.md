@@ -413,6 +413,48 @@ Changes under `src/` rebuild the compositor core. A running session rejects a
 desktop built for another core before suspending the old desktop. Use
 `starwm restart --config` for settings until the next login.
 
+### Keeping a native session
+
+**Super+Shift+E** or **Suspend Session** in the launcher locks the native themed
+desktop and turns off the displays. Wake a display and authenticate with the
+existing PAM locker to resume. Applications and background jobs stay in the
+same login session and retain memory. This does not suspend the computer,
+switch users, survive a reboot or return control to a display manager.
+Ctrl+Alt+L locks without requesting display power-off.
+
+    starwm session status
+    starwm session suspend
+    starwm session save
+    starwm session restore
+    starwm session end --confirm
+
+End Session disconnects applications. Save work first. The launcher exposes
+this action only when you type `end session confirm`. Ctrl+Alt+Backspace
+remains the immediate exit shortcut.
+
+A fresh login can recover a layout, including workspace, connector, window
+bounds, pinning and minimized state. Recovery cannot reconstruct process memory,
+unsaved edits, open terminal commands or browser tabs. Add these optional lines
+to `$XDG_CONFIG_HOME/starwm/playtronics/config` to enable login recovery and
+permit particular applications to reopen.
+
+    session_restore = true
+    session_apps = chromium, legcord, org.example.Editor:example-editor
+
+Entries map Wayland app IDs to installed desktop entry IDs, without the
+`.desktop` suffix. Matching IDs may be written once. Only listed apps present
+in the checkpoint are launched via `gtk-launch`, once per app ID. Apps with
+multiple windows must recreate those windows themselves. STAR/WM matches
+returning windows by app ID for 30 seconds. Docks use their own startup rules.
+
+The native desktop records up to 128 ordinary windows every 30 seconds when
+changed. The two private files under `$XDG_STATE_HOME/starwm/playtronics`
+are `session-last` for login recovery and `session-saved` for an explicit save.
+Manual restore prefers the explicit save. Empty desktops preserve the previous
+checkpoint. No command lines, titles, document names or credentials are stored.
+Run `python tests/wayland_session.py` after a release workspace build to test
+on a private Sway display with foot and gtk-launch.
+
 ### As a session of its own
 
 On an X server of its own, starwm is the whole desktop. `share/xsessions/starwm.desktop`

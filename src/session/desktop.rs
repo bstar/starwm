@@ -7,7 +7,13 @@ use smithay::reexports::calloop::channel::{channel, Channel, Sender};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use std::os::unix::net::UnixStream;
 
+pub struct SessionRequest {
+    pub action: String,
+    pub reply: UnixStream,
+}
+
 pub struct Link {
+    pub control: Option<Sender<SessionRequest>>,
     pub(crate) inhibit: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) portal: Option<Sender<capture::Request>>,
     pub stream: UnixStream,
@@ -84,6 +90,17 @@ impl State {
         let portal = if native || (matches!(self.backend, Some(Backend::Winit(_))) && std::env::var_os("STARWM_TEST_PORTAL").is_some()) {
             Some(capture::channel(self)?)
         } else { None };
+        let control = if native {
+            let (send, recv) = channel::<SessionRequest>();
+            self.handle.insert_source(recv, |event, _, state| {
+                if let smithay::reexports::calloop::channel::Event::Msg(request) = event {
+                    state.session_request(request);
+                }
+            }).map_err(|e| e.to_string())?;
+            Some(send)
+        } else {
+            None
+        };
         let (tx, changes) = channel();
         let initial = self.monitors();
         if initial.is_empty() {
@@ -104,7 +121,7 @@ impl State {
                     }
                 }
                 let _stop = Stop(signal);
-                crate::wl::run_on(&command, Some(Link { inhibit, portal, stream, initial, changes, native, autostart }))
+                crate::wl::run_on(&command, Some(Link { control, inhibit, portal, stream, initial, changes, native, autostart }))
             })
             .map_err(|e| e.to_string())
     }

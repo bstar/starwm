@@ -22,6 +22,7 @@ enum Action {
     Lock,
     Sleep,
     Quit,
+    Suspend,
     Vt(i32),
 }
 
@@ -108,6 +109,7 @@ impl State {
                 Some(Action::Sleep) if native => FilterResult::Intercept(Action::Sleep),
                 _ if locked => FilterResult::Forward,
                 Some(Action::Sleep | Action::Lock) => FilterResult::Forward,
+                Some(Action::Quit) if native && themed && mods.logo && mods.shift && !mods.ctrl => FilterResult::Intercept(Action::Suspend),
                 Some(a) if !themed || matches!(a, Action::Vt(_) | Action::Quit) => FilterResult::Intercept(a),
                 _ => FilterResult::Forward,
             }
@@ -143,6 +145,7 @@ impl State {
                     }
                 }
             }
+            Action::Suspend => self.suspend_session(None),
             Action::Quit => self.quit(),
             Action::Vt(n) => {
                 if let Some(Backend::Udev(u)) = &mut self.backend {

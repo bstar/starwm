@@ -146,17 +146,40 @@ fn dl_error() -> String {
 /// its name, and would hand back the one it has: each is loaded from a copy
 /// under a name of its own.
 pub fn load() -> Res<&'static Vt> {
+    use std::os::unix::fs::MetadataExt;
+    // Published code can still be referenced by live callbacks. Never unmap
+    // it, but avoid loading another copy of an unchanged build on restart.
+    type Stamp = (u64, u64, u64, i64, i64, i64, i64);
+    static CURRENT: std::sync::Mutex<Option<Stamp>> = std::sync::Mutex::new(None);
+    let mut current = CURRENT.lock().map_err(|_| "desktop loader unavailable")?;
     let from = library()?;
+    let mut file = std::fs::File::open(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let m = file.metadata().map_err(|e| e.to_string())?;
+    let stamp = (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
+    if *current == Some(stamp) {
+        if let Some(table) = vt() { return Ok(table); }
+    }
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     let n = LOADS.fetch_add(1, Ordering::Relaxed);
     let copy = dir.join(format!("starwm-desk-{}-{n}.so", std::process::id()));
-    std::fs::copy(&from, &copy).map_err(|e| format!("{}: {e}", from.display()))?;
+    let mut dest = std::fs::File::create_new(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+    if let Err(e) = std::io::copy(&mut file, &mut dest) {
+        let _ = std::fs::remove_file(&copy);
+        return Err(format!("{}: {e}", from.display()));
+    }
+    drop(dest);
     let name = CString::new(copy.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
     let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
     let _ = std::fs::remove_file(&copy);
     if handle.is_null() {
         return Err(format!("{}: {}", from.display(), dl_error()));
     }
+    // A rejected library has no published callbacks.
+    struct Unpublished(*mut c_void);
+    impl Drop for Unpublished {
+        fn drop(&mut self) { unsafe { libc::dlclose(self.0); } }
+    }
+    let unpublished = Unpublished(handle);
     let sym = |name: &CStr| -> Res<*mut c_void> {
         let p = unsafe { libc::dlsym(handle, name.as_ptr()) };
         if p.is_null() { Err(format!("{}: {}", from.display(), dl_error())) } else { Ok(p) }
@@ -170,6 +193,8 @@ pub fn load() -> Res<&'static Vt> {
     if vt.is_null() {
         return Err(format!("{}: nothing in it", from.display()));
     }
+    std::mem::forget(unpublished);
+    *current = Some(stamp);
     LOADED.store(vt as *mut Vt, Ordering::Release);
     Ok(unsafe { &*vt })
 }
@@ -271,12 +296,27 @@ pub fn ask(words: &[String]) -> Res<()> {
 
 /// Never use socket()'s newest-session fallback for a restart.
 pub fn restart(config: bool) -> Res<()> {
+    exchange(selected_socket()?, &[if config { "restart-config" } else { "restart-desktop" }.into()])
+}
+
+pub fn session(args: &[String]) -> Res<()> {
+    match args {
+        [action] if matches!(action.as_str(), "suspend" | "status" | "save" | "restore") => {}
+        [action, confirm] if action == "end" && confirm == "--confirm" => {}
+        _ => return Err("expected suspend, status, save, restore, or end --confirm".into()),
+    }
+    let mut words = vec![format!("session-{}", args[0])];
+    words.extend_from_slice(&args[1..]);
+    exchange(selected_socket()?, &words)
+}
+
+fn selected_socket() -> Res<UnixStream> {
     let path = std::env::var_os("STARWM_SOCKET").map(PathBuf::from)
         .or_else(|| std::env::var("WAYLAND_DISPLAY").ok().map(|d| socket_path(&d)))
         .ok_or("set STARWM_SOCKET or WAYLAND_DISPLAY to select the session")?;
     let stream = UnixStream::connect(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     stream.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
-    exchange(stream, &[if config { "restart-config" } else { "restart-desktop" }.into()])
+    Ok(stream)
 }
 
 fn exchange(mut s: UnixStream, words: &[String]) -> Res<()> {

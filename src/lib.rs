@@ -38,6 +38,12 @@ usage:
                               keyboards and mice from a console or login screen
                               (or, with --window, in a window of this session);
                               monitors are set in $XDG_CONFIG_HOME/starwm/outputs
+  starwm session suspend      lock and blank displays, keep applications alive
+  starwm session status       report native session lock state
+  starwm session save         checkpoint window layout for recovery
+  starwm session restore      restore the saved layout and configured apps
+  starwm session end --confirm
+                              end the native session and disconnect clients
   starwm wayland [--all-outputs] [-- COMMAND...]
                               run as a Wayland compositor inside the current
                               Wayland session, on one monitor by default
@@ -255,6 +261,12 @@ pub fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("bus-proxy: {e}")),
         },
+        Some("session") if args.get(1).is_some_and(|s| matches!(s.as_str(), "suspend" | "end" | "save" | "restore" | "status")) => {
+            match wl::deskhost::session(&args[1..]) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(format!("session: {e}")),
+            }
+        }
         Some("session") => match session::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("session: {e}")),

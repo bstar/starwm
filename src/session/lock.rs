@@ -1,6 +1,8 @@
 //! The trusted locker gets a single private Wayland connection. Application
 //! clients never see the lock global or receive input while it is active.
 use super::*;
+use std::io::Write;
+use std::time::{Duration, Instant};
 use smithay::reexports::wayland_server::{protocol::wl_output::WlOutput, Resource};
 use smithay::wayland::session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker};
 use std::{
@@ -13,6 +15,7 @@ pub struct Lock {
     manager: SessionLockManagerState,
     pub active: bool,
     pending: Option<SessionLocker>,
+    suspend: Option<(Instant, Option<UnixStream>)>,
     surfaces: Vec<(Output, LockSurface)>,
     child: Option<std::process::Child>,
     saved: Option<WlSurface>,
@@ -23,6 +26,7 @@ impl Lock {
             manager: SessionLockManagerState::new::<State, _>(dh, |c| c.get_data::<ClientState>().is_some_and(|d| d.locker)),
             active: false,
             pending: None,
+            suspend: None,
             surfaces: Vec::new(),
             child: None,
             saved: None,
@@ -42,6 +46,55 @@ impl Lock {
     }
 }
 impl State {
+    pub fn session_request(&mut self, request: super::desktop::SessionRequest) {
+        let mut reply = request.reply;
+        match request.action.as_str() {
+            "status" => {
+                let status = if self.lock.suspend.is_some() || self.lock.pending.is_some() {
+                    "locking"
+                } else if self.lock.active { "locked" } else { "active" };
+                let _ = writeln!(reply, "+{status}");
+            }
+            "suspend" => self.suspend_session(Some(reply)),
+            "end" if !self.lock.active && self.lock.suspend.is_none() => {
+                let _ = writeln!(reply, "+ending session");
+                self.quit();
+            }
+            _ => { let _ = writeln!(reply, "-unavailable while locked"); }
+        }
+    }
+
+    pub fn suspend_session(&mut self, mut reply: Option<UnixStream>) {
+        let error = if self.lock.active || self.lock.suspend.is_some() {
+            "already locked or locking".to_owned()
+        } else if let Err(e) = self.launch_locker() {
+            format!("cannot start locker: {e}")
+        } else {
+            self.lock.suspend = Some((Instant::now(), reply));
+            return;
+        };
+        log(&error);
+        if let Some(r) = &mut reply { let _ = writeln!(r, "-{error}"); }
+    }
+
+    // Only power down after the trusted lock has excluded ordinary clients
+    // and the previous framebuffer has been cleared on every connector.
+    fn check_suspend(&mut self) {
+        let Some((start, _)) = &self.lock.suspend else { return };
+        let secure = self.lock.active && self.lock.pending.is_none();
+        if !secure && start.elapsed() < Duration::from_secs(7) && self.lock.child.is_some() {
+            return;
+        }
+        let Some((_, mut reply)) = self.lock.suspend.take() else { return };
+        if secure {
+            udev::power(self, false);
+            if let Some(r) = &mut reply { let _ = writeln!(r, "+session locked"); }
+        } else {
+            log("suspend failed: lock not confirmed");
+            if let Some(r) = &mut reply { let _ = writeln!(r, "-lock not confirmed"); }
+        }
+    }
+
     pub fn launch_locker(&mut self) -> std::io::Result<()> {
         if self.desktop.is_none() || matches!(self.backend, Some(Backend::Embedded(_))) {
             return Ok(());
@@ -107,6 +160,7 @@ impl State {
             self.lock.confirm();
             self.redraw();
         }
+        self.check_suspend();
         self.lock_focus();
     }
     pub fn lock_focus(&mut self) {
@@ -150,6 +204,7 @@ impl SessionLockHandler for State {
         if matches!(self.backend, Some(Backend::Udev(_))) {
             if udev::blank_for_lock(self) {
                 self.lock.confirm();
+                self.check_suspend();
             }
         }
         self.redraw();

@@ -301,6 +301,26 @@ impl Launcher {
             if let Some((score, marks)) = found(&q, &terminal.name) {
                 ranked.push((score + 10 + self.worth(&terminal.id), Item { marks, ..terminal }));
             }
+            if q.eq_ignore_ascii_case("end session confirm") {
+                ranked.push((10000, Item {
+                    tag: "WM".into(), name: "End Session".into(),
+                    detail: "Disconnect all applications and log out".into(), hint: "END".into(),
+                    id: String::new(), go: Go::Shell("starwm session end --confirm".into()), marks: Vec::new(),
+                }));
+            }
+            for (name, detail, cmd) in [
+                ("Suspend Session", "Lock displays and keep applications running", "session suspend"),
+                ("Save Session", "Save a window layout checkpoint", "session save"),
+                ("Restore Session", "Apply saved positions and reopen configured apps", "session restore"),
+                ("Restart Desktop", "Reload Playtronics and keep applications running", "restart"),
+            ] {
+                if let Some((score, marks)) = found(&q, name) {
+                    ranked.push((score, Item {
+                        tag: "WM".into(), name: name.into(), detail: detail.into(), hint: "SESSION".into(),
+                        id: format!("session:{cmd}"), go: Go::Shell(format!("starwm {cmd}")), marks,
+                    }));
+                }
+            }
             for a in &self.apps {
                 let by_name = found(&q, &a.name);
                 let word = a.exec.split_whitespace().next().unwrap_or_default().rsplit('/').next().unwrap_or_default();

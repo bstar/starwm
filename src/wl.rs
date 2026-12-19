@@ -378,6 +378,8 @@ pub struct State {
     pub screens: Vec<crate::monitors::Monitor>,
     pub published: HashMap<String, outputs::Published>,
     pub spanning: bool,
+    pub session_control: Option<smithay::reexports::calloop::channel::Sender<crate::session::desktop::SessionRequest>>,
+    pub session_started: bool,
     pub active: usize,
     pub host: Host,
     /// Client surface to its mirror on the host.
@@ -2090,6 +2092,7 @@ pub fn run(command: &[String]) -> Res<()> {
 
 pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -> Res<()> {
     let inhibit = link.as_ref().map(|link| link.inhibit.clone()).unwrap_or_default();
+    let session_control = link.as_ref().and_then(|link| link.control.clone());
     let portal = link.as_ref().and_then(|link| link.portal.clone());
     let (conn, initial, changes, native, autostart) = match link {
         Some(link) => (
@@ -2175,6 +2178,8 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
         published: HashMap::new(),
         active: 0,
         spanning,
+        session_control,
+        session_started: false,
         host: Host {
             conn: conn.clone(),
             qh: qh.clone(),

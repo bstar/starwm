@@ -340,6 +340,7 @@ pub struct Desk {
     ticked: Instant,
     /// The launcher, while it is up.
     placement: placement::Placement,
+    recovery: recovery::Recovery,
     launcher: Option<launcher::Launcher>,
     launch: Layer,
     launch_key: String,
@@ -406,6 +407,7 @@ impl Desk {
             clock: shown,
             ticked: Instant::now(),
             placement: Default::default(),
+            recovery: Default::default(),
             launcher: None,
             launch: Layer::new(host),
             launch_key: String::new(),
@@ -960,6 +962,7 @@ macro_rules! desk_ref {
 }
 
 mod placement;
+mod recovery;
 
 /// What is done to the compositor's state here: its own are in the library.
 trait Ext {
@@ -1166,6 +1169,13 @@ impl Ext for State {
         }
         let text = String::from_utf8_lossy(&line);
         let words: Vec<&str> = text.lines().next().unwrap_or("").split('\x1f').filter(|w| !w.is_empty()).collect();
+        match words.as_slice() {
+            ["session-end", "--confirm"] => return recovery::request(self, "end", stream),
+            [word] if word.starts_with("session-") && *word != "session-end" => {
+                return recovery::request(self, &word[8..], stream);
+            }
+            _ => {}
+        }
         if matches!(words.as_slice(), ["restart-desktop"] | ["restart-config"]) {
             // After the swap only the new library may interpret the opaque Desk.
             match self.restart_desktop(words[0] == "restart-config") {
@@ -1710,6 +1720,8 @@ impl Ext for State {
             return;
         }
         d.ticked = Instant::now();
+        recovery::tick(self);
+        let Some(d) = &mut desk!(self) else { return };
         // The docked programs are started once there is a display to give them.
         if d.dock_start && !self.display_name.is_empty() {
             d.dock_start = false;
