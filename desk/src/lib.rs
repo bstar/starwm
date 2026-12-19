@@ -43,6 +43,9 @@ const GRIP: i32 = 8;
 const CORNER: i32 = 20;
 const DOCK: i32 = 44;
 const DOCK_GAP: i32 = 8;
+/// A held key repeats after so many milliseconds, so many times a second.
+const KEY_DELAY: i32 = 280;
+const KEY_RATE: i32 = 40;
 const WORKSPACES: usize = 4;
 const MENU_W: i32 = 232;
 const MENU_ROW: i32 = 28;
@@ -1537,6 +1540,7 @@ impl Ext for State {
         let mut d = Desk::new(&self.host);
         d.dock_start = true;
         desk!(self) = Some(Box::new(d));
+        self.keyboard.change_repeat_info(KEY_RATE, KEY_DELAY);
         if self.host.root_scale.is_none() {
             self.host.root_scale = self.host.fractional.as_ref().map(|f| f.get_fractional_scale(&self.host.root, &self.host.qh, ()));
         }
@@ -2243,12 +2247,12 @@ impl Ext for State {
             return;
         }
         let Some(handle) = &self.loop_handle else { return };
-        let again = handle.insert_source(Timer::from_duration(Duration::from_millis(380)), move |_, _, state: &mut State| {
+        let again = handle.insert_source(Timer::from_duration(Duration::from_millis(KEY_DELAY as u64)), move |_, _, state: &mut State| {
             if !desk!(state).as_ref().is_some_and(|d| d.held == held && d.launcher.is_some()) {
                 return TimeoutAction::Drop;
             }
             state.launcher_key(sym);
-            TimeoutAction::ToDuration(Duration::from_millis(36))
+            TimeoutAction::ToDuration(Duration::from_millis(1000 / KEY_RATE as u64))
         });
         if let Err(e) = again {
             eprintln!("starwm: key repeat: {e}");
@@ -2468,6 +2472,7 @@ fn resume(state: &mut State, kept: &str) {
     d.scale = words.next().and_then(|w| w.parse().ok()).unwrap_or(state.scale);
     state.scale = d.scale;
     desk!(state) = Some(Box::new(d));
+    state.keyboard.change_repeat_info(KEY_RATE, KEY_DELAY);
     for w in &mut state.windows {
         w.shell.seen = None;
     }
