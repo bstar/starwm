@@ -80,6 +80,22 @@ pub fn write(docks: &[Dock]) -> String {
 }
 
 /// The name each docked program goes by on its edge: `L`, or `R1` and `R2`
+/// An edge shows one program at a time, at its full height: put away all
+/// but one of each edge, `keep` if it is out and else the first that is.
+/// Says whether any was put away.
+pub fn only(docks: &mut [Dock], keep: Option<usize>) -> bool {
+    let mut any = false;
+    for edge in [Edge::Left, Edge::Right] {
+        let kept = keep.filter(|&i| docks.get(i).is_some_and(|k| k.edge == edge && k.shown)).or(docks.iter().position(|k| k.edge == edge && k.shown));
+        for (i, k) in docks.iter_mut().enumerate() {
+            if k.edge == edge && k.shown && Some(i) != kept {
+                (k.shown, any) = (false, true);
+            }
+        }
+    }
+    any
+}
+
 /// where there are more.
 pub fn labels(docks: &[Dock]) -> Vec<String> {
     let count = |e: Edge| docks.iter().filter(|d| d.edge == e).count();
@@ -397,6 +413,17 @@ mod tests {
         assert_eq!(parse(&["win", "wait", "btop", "--timeout", "3"]), Ok(Ask::WinWait { who: "btop".into(), seconds: 3 }));
         assert_eq!(snap("right", (300, 36, 921, 900)), (760, 36, 461, 900));
         assert_eq!(snap("bottom-left", (0, 36, 1000, 901)), (0, 486, 500, 451));
+    }
+
+    #[test]
+    fn one_to_an_edge() {
+        let dock = |app: &str, edge, shown| Dock { app: app.into(), edge, size: 300, span: None, shown, run: String::new() };
+        let mut docks = vec![dock("a", Edge::Left, true), dock("b", Edge::Right, true), dock("c", Edge::Left, true), dock("d", Edge::Right, false)];
+        assert!(only(&mut docks, Some(2)));
+        assert_eq!(docks.iter().map(|k| k.shown).collect::<Vec<_>>(), [false, true, true, false]);
+        // Nothing more to do, and one that is put away is not brought out.
+        assert!(!only(&mut docks, Some(3)));
+        assert_eq!(docks.iter().filter(|k| k.shown).count(), 2);
     }
 
     #[test]

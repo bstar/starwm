@@ -46,8 +46,8 @@ const DOCK_GAP: i32 = 8;
 /// The handle a docked program is put away and brought back by.
 const HANDLE_W: i32 = 12;
 const HANDLE_H: i32 = 64;
-/// How wide the rail of icons at an edge with docked programs is.
-const RAIL: i32 = 44;
+/// How tall the rail of icons under an edge's docked programs is.
+const RAIL: i32 = 40;
 /// How long a docked program takes to slide away or back, in milliseconds.
 const SLIDE: u64 = 200;
 /// How wide the strip is that a docked program's width is dragged by.
@@ -404,7 +404,11 @@ impl Desk {
             scrim: Layer::new(host),
             typed: Vec::new(),
             held: 0,
-            docks: ctl::read(&std::fs::read_to_string(ctl::path()).unwrap_or_default()),
+            docks: {
+                let mut docks = ctl::read(&std::fs::read_to_string(ctl::path()).unwrap_or_default());
+                ctl::only(&mut docks, None);
+                docks
+            },
             dock_start: false,
             subs: Vec::new(),
             waits: Vec::new(),
@@ -415,12 +419,11 @@ impl Desk {
 }
 
 /// The screen under the bar, all the way down: where docked programs go.
-/// An edge with programs docked at it has a rail of their icons, and
-/// they go beside that.
+/// Where docked programs go: the screen under the bar, down to the rails
+/// of their icons at the foot.
 fn tall(size: (i32, i32), docks: &[ctl::Dock]) -> ctl::Rect {
-    let rail = |edge| if docks.iter().any(|k| k.edge == edge) { RAIL } else { 0 };
-    let (left, right) = (rail(ctl::Edge::Left), rail(ctl::Edge::Right));
-    (left, BAR, (size.0 - left - right).max(64), (size.1 - BAR).max(64))
+    let rail = if docks.is_empty() { 0 } else { RAIL };
+    (0, BAR, size.0, (size.1 - BAR - rail).max(64))
 }
 
 /// The picture a docked program has in the rail, in a box 20 across
@@ -448,26 +451,33 @@ fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
     }
 }
 
-/// The rail of one edge: an icon for each program docked there, lit while
-/// the program is out.
-fn draw_rail(p: &Palette, s: f32, h: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>) -> (Cv, Vec<Zone>) {
-    let w = RAIL as f32;
-    let mut cv = Cv::new(RAIL, h, s);
-    cv.fill(0.0, 0.0, w, h as f32, p.panel);
-    cv.vline(if edge == ctl::Edge::Left { w - 1.0 } else { 0.0 }, 0.0, h as f32, p.line);
+/// How wide a rail is at the least: its icons side by side.
+fn rail_width(icons: usize) -> i32 {
+    12 + 38 * icons as i32
+}
+
+/// The rail of one edge, under what is docked there: an icon for each
+/// program, lit while the program is out.
+fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>) -> (Cv, Vec<Zone>) {
+    let (wf, h) = (w as f32, RAIL as f32);
+    let mut cv = Cv::new(w, RAIL, s);
+    cv.fill(0.0, 0.0, wf, h, p.panel);
+    cv.hline(0.0, 0.0, wf, p.line);
+    cv.vline(if edge == ctl::Edge::Left { wf - 1.0 } else { 0.0 }, 0.0, h, p.line);
     let mut zones = Vec::new();
-    let mut y = 6.0;
+    // From the screen's edge inward on the left; ending at it on the right.
+    let mut x = if edge == ctl::Edge::Left { 6.0 } else { wf - rail_width(items.len()) as f32 + 6.0 };
     for (i, app, shown) in items {
         if hover == Some(Act::Handle(*i)) {
-            cv.rrect(5.0, y, w - 10.0, 34.0, 5.0, p.raise);
+            cv.rrect(x, 5.0, 38.0, h - 9.0, 5.0, p.raise);
         }
         if *shown {
-            // A mark on the side its program is.
-            cv.rrect(if edge == ctl::Edge::Left { w - 3.0 } else { 1.0 }, y + 8.0, 2.0, 18.0, 1.0, p.acc);
+            // A mark toward its program, above.
+            cv.rrect(x + 10.0, 1.0, 18.0, 2.0, 1.0, p.acc);
         }
-        draw_icon(&mut cv, app, w / 2.0, y + 17.0, if *shown { p.fg } else { p.dim });
-        zones.push(((0.0, y - 2.0, w, 38.0), Act::Handle(*i)));
-        y += 38.0;
+        draw_icon(&mut cv, app, x + 19.0, h / 2.0 + 1.0, if *shown { p.fg } else { p.dim });
+        zones.push(((x, 0.0, 38.0, h), Act::Handle(*i)));
+        x += 38.0;
     }
     (cv, zones)
 }
@@ -1311,6 +1321,9 @@ impl Ext for State {
                     Some(i) => d.docks.insert(i + 1, k),
                     None => d.docks.push(k),
                 }
+                // It is the one of its edge that is out.
+                let at = d.docks.iter().position(|k| k.app == name);
+                ctl::only(&mut d.docks, at);
                 save_docks(&d.docks);
                 if let Some(s) = &found {
                     if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == s) {
@@ -1326,10 +1339,12 @@ impl Ext for State {
                 let labels = ctl::labels(&d.docks);
                 let i = d.docks.iter().zip(&labels).position(|(k, l)| k.app == app || l.eq_ignore_ascii_case(&app)).ok_or(format!("`{app}` is not docked"))?;
                 d.docks[i].shown = !d.docks[i].shown;
+                // Brought out, it takes the place of the one that was.
+                let swapped = ctl::only(&mut d.docks, Some(i));
                 let k = d.docks[i].clone();
                 save_docks(&d.docks);
                 let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
-                if running {
+                if running && !swapped {
                     // It slides there.
                     if let Some(d) = desk!(self).as_mut() {
                         d.slides.insert(k.app.clone(), (Instant::now(), k.shown));
@@ -1960,10 +1975,10 @@ impl Ext for State {
                     if y <= BAR {
                         f.title.hide();
                     }
-                    if x <= RAIL {
+                    if x <= 0 {
                         f.left.hide();
                     }
-                    if x + ww >= sw - RAIL {
+                    if x + ww >= sw {
                         f.right.hide();
                     }
                 }
@@ -2017,7 +2032,13 @@ impl Ext for State {
         // Centred on the screen; it lies over what is docked once it is wide enough.
         d.dock.put((sw - d.dock_w) / 2, sh - DOCK - DOCK_GAP);
 
-        // The rails.
+        // A handle on the inner edge of each docked program that is up.
+        let running = |app: &str| self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
+        let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| (k.shown || slide_at(&d.slides, &k.app).is_some()) && running(&k.app)).collect();
+        let beside = tall((sw, sh), &d.docks);
+        let mut shown = ctl::layout(&up, beside).1;
+        slid(&mut shown, &d.docks, &d.slides);
+        // The rails: as wide as what is docked above them, or as their icons.
         for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
             let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
             let (layer, was, zones) = &mut d.rails[side];
@@ -2027,22 +2048,17 @@ impl Ext for State {
                 zones.clear();
                 continue;
             }
+            let above = shown.iter().filter(|c| items.iter().any(|i| i.1 == c.0)).map(|c| c.1 .2).max().unwrap_or(0);
+            let w = above.max(rail_width(items.len()));
             let hover = d.hover.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
-            let key = format!("{s}|{sh}|{items:?}|{hover:?}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
+            let key = format!("{s}|{w}|{items:?}|{hover:?}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
             if key != *was {
-                let (cv, at) = draw_rail(&pal, s, sh - BAR, edge, &items, hover);
-                layer.show(host, &cv, RAIL, sh - BAR);
+                let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover);
+                layer.show(host, &cv, w, RAIL);
                 (*zones, *was) = (at, key);
             }
-            layer.put(if side == 0 { 0 } else { sw - RAIL }, BAR);
+            layer.put(if side == 0 { 0 } else { sw - w }, sh - RAIL);
         }
-
-        // A handle on the inner edge of each docked program that is up.
-        let running = |app: &str| self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
-        let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| (k.shown || slide_at(&d.slides, &k.app).is_some()) && running(&k.app)).collect();
-        let beside = tall((sw, sh), &d.docks);
-        let mut shown = ctl::layout(&up, beside).1;
-        slid(&mut shown, &d.docks, &d.slides);
         let mut kept = HashSet::new();
         d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
         let mut edged = HashSet::new();
