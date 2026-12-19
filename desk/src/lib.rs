@@ -26,6 +26,7 @@ pub mod clock;
 pub mod ctl;
 pub mod draw;
 pub mod launcher;
+mod reveal;
 pub mod palette;
 
 use draw::{fit, measure, Cv, Font};
@@ -2494,6 +2495,7 @@ impl Ext for State {
 
     /// Start a program on this desktop, by a shell command.
     fn desk_run(&mut self, command: &str) {
+        reveal::launch(self, command);
         // The shell leaves it running and goes, so nothing is left to wait for.
         let started = std::process::Command::new("sh")
             .arg("-c")
@@ -2676,6 +2678,7 @@ impl Ext for State {
             }
         }
         self.desk_hide();
+        reveal::show(self, surface);
         self.window_at_top(surface);
         self.focus(Some(surface.clone()));
     }
@@ -2793,7 +2796,11 @@ impl Ext for State {
                 toplevel.with_pending_state(|s| s.size = s.size.or(Some(size.into())));
             }
         }
-        let seen = self.bounds(surface).map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h));
+        let mapped = self.mirrors.get(&surface.id()).is_some_and(|m| m.dims.0 > 0 && m.dims.1 > 0);
+        let seen = self.bounds(surface).filter(|_| mapped).map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h));
+        if seen.is_some() && self.windows[i].shell.seen.is_none() {
+            reveal::show(self, surface);
+        }
         if self.windows[i].shell.seen != seen {
             self.windows[i].shell.seen = seen;
             self.desk_mark();
