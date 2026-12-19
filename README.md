@@ -369,10 +369,13 @@ changes, so a script has nothing to poll.
 
 #### Docked programs
 
-A program can be kept at the left or right edge of the screen. It has no
-title strip, cannot be moved, closed from the frame or maximized, is there
+A program can be kept at the left or right edge of the screen, from under
+the bar to the bottom. It has no title strip, is not marked when it has
+the focus, cannot be moved, closed from the frame or maximized, is there
 on every workspace, and the windows have the room that is left: they open,
-maximize and are moved aside within it.
+maximize and are moved aside within it. The tab on its inner edge puts it
+away, and stays at the screen's edge to bring it back. The dock at the foot
+of the screen lies over what is docked once it is wide enough to reach it.
 
     starwm dock staramp right --size 380
     starwm dock starmessages --below staramp
