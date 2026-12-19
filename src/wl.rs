@@ -79,6 +79,7 @@ pub use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_w
 
 pub mod deskhost;
 pub mod outputs;
+mod presentation;
 pub mod xwl;
 
 pub type Res<T> = Result<T, String>;
@@ -284,6 +285,9 @@ pub struct Drag {
 }
 
 pub struct Host {
+    presentation: Option<presentation::Protocol>,
+    output_names: HashMap<wayland_client::backend::ObjectId, String>,
+    bound_outputs: HashMap<u32, houtput::WlOutput>,
     pub conn: Connection,
     pub qh: QueueHandle<State>,
     pub compositor: WlCompositor,
@@ -341,6 +345,7 @@ impl Host {
 }
 
 pub struct State {
+    presentation: Option<smithay::wayland::presentation::PresentationState>,
     pub dh: DisplayHandle,
     pub compositor: CompositorState,
     pub shm: ShmState,
@@ -602,6 +607,7 @@ impl State {
         if !callbacks.is_empty() {
             m.host.frame(&qh, callbacks);
         }
+        presentation::forward(&self.host, surface, &m.host);
         m.host.commit();
         self.reap();
     }
@@ -1535,7 +1541,24 @@ impl ShmBuf {
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(state: &mut Self, registry: &wl_registry::WlRegistry, event: wl_registry::Event, _: &GlobalListContents, _: &Connection, qh: &QueueHandle<Self>) {
+        // A sync_output event can only name an output we have bound.
+        match event {
+            wl_registry::Event::Global { name, interface, version } if interface == "wl_output" => {
+                state.host.bound_outputs.entry(name).or_insert_with(|| registry.bind(name, version.min(4), qh, ()));
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                if let Some(output) = state.host.bound_outputs.remove(&name) {
+                    state.host.refresh.remove(&output.id());
+                    state.host.output_names.remove(&output.id());
+                    if output.version() >= 3 {
+                        output.release();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 macro_rules! ignore_events {
@@ -1625,6 +1648,9 @@ impl Dispatch<HCallback, Vec<SCallback>> for State {
 
 impl Dispatch<houtput::WlOutput, ()> for State {
     fn event(state: &mut Self, output: &houtput::WlOutput, event: houtput::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let houtput::Event::Name { ref name } = event {
+            state.host.output_names.insert(output.id(), name.clone());
+        }
         if let houtput::Event::Mode { flags: WEnum::Value(flags), refresh, .. } = event {
             if flags.contains(houtput::Mode::Current) && refresh > 0 {
                 state.host.refresh.insert(output.id(), refresh);
@@ -2029,9 +2055,10 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     let relative: Option<hrelmgr::ZwpRelativePointerManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let _seat: Option<hseat::WlSeat> = globals.bind(&qh, 5..=8, ()).ok();
     // Their refresh rates, for games that pace themselves by the output's.
+    let mut bound_outputs = HashMap::new();
     for g in globals.contents().clone_list() {
         if g.interface == "wl_output" {
-            globals.registry().bind::<houtput::WlOutput, _, _>(g.name, g.version.min(4), &qh, ());
+            bound_outputs.insert(g.name, globals.registry().bind(g.name, g.version.min(4), &qh, ()));
         }
     }
 
@@ -2057,6 +2084,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     let keyboard = seat.add_keyboard(XkbConfig::default(), 600, 25).map_err(|e| format!("keyboard: {e:?}"))?;
     let pointer = seat.add_pointer();
     let mut state = State {
+        presentation: None,
         compositor: CompositorState::new::<State>(&dh),
         shm: ShmState::new::<State>(&dh, vec![]),
         dmabuf: DmabufState::new(),
@@ -2081,7 +2109,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
         spanning,
         host: Host {
             conn: conn.clone(),
-            qh,
+            qh: qh.clone(),
             compositor,
             subcompositor,
             shm,
@@ -2103,6 +2131,9 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
             shown_at: Instant::now(),
             show_waiting: false,
             pointer_at: (0.0, 0.0),
+            presentation: globals.bind(&qh, 1..=2, ()).ok(),
+            output_names: HashMap::new(),
+            bound_outputs,
             refresh: HashMap::new(),
             hz: 60_000,
             root_viewport,

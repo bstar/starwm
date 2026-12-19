@@ -1,6 +1,7 @@
 //! One native Wayland window per host output, sharing a renderer and seat.
 //! The host chooses the actual fullscreen sizes. Keep damage and frame
 //! callbacks separate so a slow monitor doesn't pace the other windows.
+mod presentation;
 use super::{render, Backend, Res, State};
 use smithay::backend::egl::{
     context::{GlAttributes, PixelFormatRequirements},
@@ -62,6 +63,7 @@ struct Head {
 }
 
 pub struct Embedded {
+    presentation: Option<presentation::Link>,
     heads: Vec<Head>,
     pub renderer: GlesRenderer,
     display: EGLDisplay,
@@ -128,7 +130,8 @@ fn sync(state: &mut State, events: &ActiveEventLoop) -> Res<()> {
             .map_err(|e| e.to_string())?;
             let renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| e.to_string())?;
             state.dmabuf_global = Some(state.dmabuf.create_global::<State>(&state.dh, renderer.dmabuf_formats()));
-            state.backend = Some(Backend::Embedded(Embedded { heads: vec![], display, renderer }));
+            let presentation = presentation::Link::new(events.owned_display_handle(), state);
+            state.backend = Some(Backend::Embedded(Embedded { heads: vec![], display, renderer, presentation }));
         }
         let Some(Backend::Embedded(e)) = &mut state.backend else { unreachable!() };
         let h = if let Some(i) = e.heads.iter().position(|h| h.monitor == m) {
@@ -216,6 +219,11 @@ pub fn pump(pump: &mut Pump<()>, state: &mut State) {
         }
         _ => {}
     });
+    if let Some(Backend::Embedded(e)) = &mut state.backend {
+        if let Some(link) = &mut e.presentation {
+            link.dispatch();
+        }
+    }
 }
 
 fn handle(state: &mut State, id: WindowId, event: WindowEvent) {
@@ -288,6 +296,9 @@ fn draw(state: &mut State, id: WindowId) {
         let result = h.damage.render_output(&mut e.renderer, &mut fb, age, &elements, render::CLEAR).map_err(|e| format!("{e:?}"))?;
         if result.damage.is_some() {
             drop(fb);
+            if let Some(link) = &e.presentation {
+                link.request(&h.window, render::feedback(state, &h.output, &result.states));
+            }
             h.window.pre_present_notify();
             h.surface.swap_buffers(None).map_err(|e| format!("{e:?}"))?;
         }

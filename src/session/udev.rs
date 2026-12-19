@@ -16,7 +16,11 @@ use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::drm::compositor::{DrmCompositor, FrameFlags};
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
-use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode};
+use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode};
+use smithay::desktop::utils::OutputPresentationFeedback;
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
+use smithay::utils::Monotonic;
+use smithay::wayland::presentation::Refresh;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::input::InputEvent;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
@@ -38,7 +42,7 @@ use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 use super::outputs::{self, Rotate, Rule};
 use super::{edid, log, render, Backend, Res, State};
 
-type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, OutputPresentationFeedback, DrmDeviceFd>;
 
 /// One monitor.
 pub struct Screen {
@@ -55,6 +59,9 @@ pub struct Screen {
     dirty: bool,
     /// A draw is waiting for the loop to be idle.
     pending: bool,
+    // At most one fallback wakeup when a callback-only commit does not flip.
+    idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
+    trace: bool,
 }
 
 pub struct Udev {
@@ -172,8 +179,8 @@ pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<(
         })
         .map_err(|e| e.to_string())?;
     handle
-        .insert_source(drm_events, |event, _, state| match event {
-            DrmEvent::VBlank(crtc) => shown(state, crtc),
+        .insert_source(drm_events, |event, metadata, state| match event {
+            DrmEvent::VBlank(crtc) => shown(state, crtc, metadata.take()),
             DrmEvent::Error(e) => log(format!("monitor: {e}")),
         })
         .map_err(|e| e.to_string())?;
@@ -362,7 +369,7 @@ fn scan_with(state: &mut State, u: &mut Udev) {
         ));
         u.screens.insert(
             crtc,
-            Screen { output, global, compositor, connector: info.handle(), name, mode: chosen, rule, queued: false, dirty: true, pending: false },
+            Screen { output, global, compositor, connector: info.handle(), name, mode: chosen, rule, queued: false, dirty: true, pending: false, idle_timer: None, trace: std::env::var_os("STARWM_WL_STATS").is_some() },
         );
     }
 }
@@ -411,39 +418,100 @@ pub fn schedule(state: &mut State, output: &Output) {
     state.handle.insert_idle(move |state| draw(state, crtc));
 }
 
-/// A monitor has shown its last frame: draw the next if anything changed.
-fn shown(state: &mut State, crtc: crtc::Handle) {
+/// Convert millihertz without rounding fractional refresh rates to whole Hz.
+fn period(mhz: u32) -> Duration {
+    Duration::from_nanos(1_000_000_000_000 / u64::from(mhz.max(1000)))
+}
+
+/// A real page flip retires the queued commit and paces just this CRTC.
+fn shown(state: &mut State, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
     let Some(Backend::Udev(u)) = &mut state.backend else { return };
     let Some(s) = u.screens.get_mut(&crtc) else { return };
-    if let Err(e) = s.compositor.frame_submitted() {
-        log(format!("{}: {e:?}", s.name));
+    match s.compositor.frame_submitted() {
+        Ok(Some(mut feedback)) => {
+            if let Some(DrmEventMetadata {
+                time: DrmEventTime::Monotonic(time),
+                sequence,
+            }) = metadata
+            {
+                let interval = period(s.mode.refresh);
+                let refresh = if s.compositor.vrr_enabled() {
+                    Refresh::variable(interval)
+                } else {
+                    Refresh::fixed(interval)
+                };
+                if s.trace {
+                    log(format!(
+                        "flip {} seq={sequence} monotonic_ns={} interval_ns={}",
+                        s.name,
+                        time.as_nanos(),
+                        interval.as_nanos()
+                    ));
+                }
+                feedback.presented::<_, Monotonic>(
+                    time,
+                    refresh,
+                    u64::from(sequence),
+                    Kind::Vsync | Kind::HwClock | Kind::HwCompletion,
+                );
+            } else {
+                feedback.discarded();
+            }
+        }
+        Ok(None) => {}
+        Err(e) => log(format!("{}: {e:?}", s.name)),
     }
     s.queued = false;
     let output = s.output.clone();
-    if s.dirty {
+    let dirty = s.dirty;
+    render::send_frames(state, &output);
+    if dirty {
         draw(state, crtc);
-    } else {
-        render::send_frames(state, &output);
     }
 }
 
 fn draw(state: &mut State, crtc: crtc::Handle) {
-    let Some(Backend::Udev(mut u)) = state.backend.take() else { return };
-    let mut idle_frames = None;
+    let Some(Backend::Udev(mut u)) = state.backend.take() else {
+        return;
+    };
+
     if let Some(s) = u.screens.get_mut(&crtc) {
         s.pending = false;
         if u.active && !s.queued && s.dirty {
             s.dirty = false;
             let output = s.output.clone();
             let elements = render::elements(state, &mut u.renderer, &output, true);
-            match s.compositor.render_frame(&mut u.renderer, &elements, render::CLEAR, FrameFlags::DEFAULT) {
+            match s
+                .compositor
+                .render_frame(&mut u.renderer, &elements, render::CLEAR, FrameFlags::DEFAULT)
+            {
                 Ok(frame) => {
                     if frame.is_empty {
-                        // Nothing to show: the programs are told the frame
-                        // passed when the monitor would have shown it.
-                        idle_frames = Some((output.clone(), s.mode.refresh));
+                        // No KMS commit means no new presentation timestamp.
+                        // Never carry a skipped commit's requests into a later flip.
+                        render::feedback(state, &output, &frame.states).discarded();
+                        if s.idle_timer.is_none() {
+                            s.idle_timer = state
+                                .handle
+                                .insert_source(Timer::from_duration(period(s.mode.refresh)), move |_, _, state| {
+                                    if let Some(Backend::Udev(u)) = &mut state.backend {
+                                        if let Some(screen) = u.screens.get_mut(&crtc).filter(|s| s.output == output) {
+                                            screen.idle_timer = None;
+                                            if u.active && !screen.queued {
+                                                render::send_frames(state, &output);
+                                            }
+                                        }
+                                    }
+                                    TimeoutAction::Drop
+                                })
+                                .ok();
+                        }
                     } else {
-                        match s.compositor.queue_frame(()) {
+                        let feedback = render::feedback(state, &output, &frame.states);
+                        if let Some(timer) = s.idle_timer.take() {
+                            state.handle.remove(timer);
+                        }
+                        match s.compositor.queue_frame(feedback) {
                             Ok(()) => s.queued = true,
                             Err(e) => log(format!("{}: {e:?}", s.name)),
                         }
@@ -451,20 +519,19 @@ fn draw(state: &mut State, crtc: crtc::Handle) {
                 }
                 Err(e) => log(format!("{}: cannot draw: {e:?}", s.name)),
             }
-            if s.queued {
-                let o = output.clone();
-                state.backend = Some(Backend::Udev(u));
-                render::send_frames(state, &o);
-                return;
-            }
         }
     }
     state.backend = Some(Backend::Udev(u));
-    if let Some((output, mhz)) = idle_frames {
-        let period = Duration::from_micros(1_000_000_000 / u64::from(mhz.max(1000)));
-        let _ = state.handle.insert_source(Timer::from_duration(period), move |_, _, state| {
-            render::send_frames(state, &output);
-            TimeoutAction::Drop
-        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fractional_output_periods_are_in_nanoseconds() {
+        assert_eq!(period(143_988).as_nanos(), 6_945_023);
+        assert_eq!(period(59_967).as_nanos(), 16_675_838);
+        assert!(period(143_988) < period(59_967) / 2);
     }
 }

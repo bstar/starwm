@@ -55,6 +55,7 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let previous = self.desktop_leaf(surface);
         on_commit_buffer_handler::<Self>(surface);
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
@@ -69,7 +70,35 @@ impl CompositorHandler for State {
         }
         self.popups.commit(surface);
         self.initial_configure(surface);
-        self.redraw();
+        if let Some(rect) = previous.filter(|r| self.desktop_leaf(surface) == Some(*r)) {
+            // A stable video buffer cannot damage a different head. Moves,
+            // unmaps and parent commits still invalidate the complete tree.
+            for output in self.outputs() {
+                if self.space.output_geometry(&output).is_some_and(|g| g.overlaps(rect)) {
+                    super::udev::schedule(self, &output);
+                }
+            }
+        } else {
+            self.redraw();
+        }
+    }
+}
+
+impl State {
+    fn desktop_leaf(&self, surface: &WlSurface) -> Option<Rectangle<i32, Logical>> {
+        use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+        use smithay::wayland::compositor::get_children;
+        if self.desktop.is_none() || !matches!(self.backend, Some(Backend::Udev(_))) || self.space.outputs().count() < 2 {
+            return None;
+        }
+        let parent = get_parent(surface)?;
+        let root = self.space.elements().find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &parent))?;
+        if !get_children(surface).is_empty() || is_sync_subsurface(surface) {
+            return None;
+        }
+        let view = with_states(surface, |s| s.data_map.get::<RendererSurfaceStateUserData>()?.lock().ok()?.view())?;
+        let origin = self.space.element_location(root)? - root.geometry().loc;
+        Some(Rectangle::new(origin + view.offset, view.dst))
     }
 }
 

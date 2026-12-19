@@ -2,6 +2,11 @@
 //! pointer over them.
 
 use std::collections::HashMap;
+use smithay::backend::renderer::element::{Id, RenderElementStates};
+use smithay::desktop::{utils::OutputPresentationFeedback, Window};
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as PresentationKind;
+use smithay::reexports::wayland_server::{backend::ObjectId, Resource};
+use smithay::wayland::presentation::PresentationFeedbackCachedState;
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement};
@@ -146,51 +151,116 @@ pub fn elements(state: &mut State, renderer: &mut GlesRenderer, output: &Output,
 /// The colour behind every window: the desktops draw their own.
 pub const CLEAR: [f32; 4] = [0.18, 0.18, 0.2, 1.0];
 
-/// Tell what is on a monitor that it has been shown, so each program draws
-/// its next frame in time for the monitor's next refresh.
+/// Use the same owner for presentation and frame callbacks. In particular,
+/// a spanning desktop's root output says nothing about a video subsurface.
+fn owners(state: &State, w: &Window) -> HashMap<ObjectId, Output> {
+    use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+    use smithay::wayland::compositor::{with_surface_tree_downward, SurfaceAttributes, TraversalAction};
+    let Some(top) = w.toplevel() else { return HashMap::new() };
+    let Some(origin) = state.space.element_location(w).map(|p| p - w.geometry().loc) else {
+        return HashMap::new();
+    };
+    let mut primary = HashMap::new();
+    with_surface_tree_downward(
+        top.wl_surface(),
+        origin,
+        |surface, data, at| {
+            let view = data
+                .data_map
+                .get::<RendererSurfaceStateUserData>()
+                .and_then(|s| s.lock().unwrap().view());
+            let Some(view) = view else {
+                return TraversalAction::SkipChildren;
+            };
+            let pos = *at + view.offset;
+            if !data
+                .cached_state
+                .get::<SurfaceAttributes>()
+                .current()
+                .frame_callbacks
+                .is_empty()
+                || !data
+                    .cached_state
+                    .get::<PresentationFeedbackCachedState>()
+                    .current()
+                    .callbacks
+                    .is_empty()
+            {
+                let r = smithay::utils::Rectangle::new(pos, view.dst);
+                let owner = state
+                    .space
+                    .outputs()
+                    .filter_map(|o| {
+                        let area = r.intersection(state.space.output_geometry(o)?)?.size;
+                        Some((i64::from(area.w) * i64::from(area.h), o))
+                    })
+                    .max_by_key(|(area, _)| *area);
+                if let Some((_, o)) = owner {
+                    primary.insert(surface.id(), o.clone());
+                }
+            }
+            TraversalAction::DoChildren(pos)
+        },
+        |_, _, _| {},
+        |_, _, _| true,
+    );
+    primary
+}
+
+/// Snapshot feedback before queuing the KMS frame. Requests committed while
+/// waiting for the flip belong to a later frame, even on the same surface.
+pub fn feedback(state: &State, output: &Output, states: &RenderElementStates) -> OutputPresentationFeedback {
+    let mut feedback = OutputPresentationFeedback::new(output);
+    for w in state.space.elements_for_output(output) {
+        let primary = owners(state, w);
+        w.take_presentation_feedback(
+            &mut feedback,
+            |s, data| {
+                let owner = primary.get(&s.id())?;
+                if owner != output {
+                    return None;
+                }
+                if !states.element_was_presented(Id::from_wayland_resource(s)) {
+                    // Occluded on the owning head. Drop only this commit's feedback.
+                    data.cached_state
+                        .get::<PresentationFeedbackCachedState>()
+                        .current()
+                        .callbacks
+                        .drain(..)
+                        .for_each(|c| c.discarded());
+                    return None;
+                }
+                Some(owner.clone())
+            },
+            |_, _| PresentationKind::empty(),
+        );
+    }
+    for layer in smithay::desktop::layer_map_for_output(output).layers() {
+        layer.take_presentation_feedback(
+            &mut feedback,
+            |s, _| {
+                states
+                    .element_was_presented(Id::from_wayland_resource(s))
+                    .then(|| output.clone())
+            },
+            |_, _| PresentationKind::empty(),
+        );
+    }
+    feedback
+}
+
 pub fn send_frames(state: &State, output: &Output) {
     let now = state.started.elapsed();
     let throttle = Some(std::time::Duration::from_secs(1));
     for w in state.space.elements_for_output(output) {
         if state.desktop.is_none() || state.space.outputs().count() == 1 {
             w.send_frame(output, now, throttle, |_, _| Some(output.clone()));
-            continue;
+        } else {
+            let primary = owners(state, w);
+            // Smithay's overdue fallback also fires on the first call, even
+            // if this is the wrong CRTC. Only the owner may drain callbacks.
+            w.send_frame(output, now, None, |s, _| primary.get(&s.id()).cloned());
         }
-        // A desktop toplevel spans all outputs. Each child surface should
-        // receive callbacks at the rate of the output it is mostly on.
-        use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
-        use smithay::reexports::wayland_server::Resource;
-        use smithay::wayland::compositor::{with_surface_tree_downward, SurfaceAttributes, TraversalAction};
-        let Some(top) = w.toplevel() else { continue };
-        let Some(origin) = state.space.element_geometry(w).map(|r| r.loc) else { continue };
-        let mut primary = HashMap::new();
-        with_surface_tree_downward(
-            top.wl_surface(),
-            origin,
-            |surface, data, at| {
-                let view = data.data_map.get::<RendererSurfaceStateUserData>().and_then(|s| s.lock().unwrap().view());
-                let Some(view) = view else { return TraversalAction::SkipChildren };
-                let pos = *at + view.offset;
-                if !data.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.is_empty() {
-                    let r = smithay::utils::Rectangle::new(pos, view.dst);
-                    let owner = state
-                        .space
-                        .outputs()
-                        .filter_map(|o| {
-                            let area = r.intersection(state.space.output_geometry(o)?)?.size;
-                            Some((i64::from(area.w) * i64::from(area.h), o))
-                        })
-                        .max_by_key(|(area, _)| *area);
-                    if let Some((_, o)) = owner {
-                        primary.insert(surface.id(), o.clone());
-                    }
-                }
-                TraversalAction::DoChildren(pos)
-            },
-            |_, _, _| {},
-            |_, _, _| true,
-        );
-        w.send_frame(output, now, throttle, |s, _| primary.get(&s.id()).cloned());
     }
     for l in smithay::desktop::layer_map_for_output(output).layers() {
         l.send_frame(output, now, throttle, |_, _| Some(output.clone()));

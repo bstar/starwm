@@ -108,7 +108,7 @@ pub struct State {
     pub activation: XdgActivationState,
     pub _viewporter: ViewporterState,
     pub _fractional: FractionalScaleManagerState,
-    pub _presentation: PresentationState,
+    pub _presentation: Option<PresentationState>,
     pub _constraints: PointerConstraintsState,
     pub _relative: RelativePointerManagerState,
 
@@ -379,7 +379,9 @@ pub fn run(args: &[String]) -> Res<()> {
         activation: XdgActivationState::new::<State>(&dh),
         _viewporter: ViewporterState::new::<State>(&dh),
         _fractional: FractionalScaleManagerState::new::<State>(&dh),
-        _presentation: PresentationState::new::<State>(&dh, libc::CLOCK_MONOTONIC as u32),
+        // DRM supplies flip timestamps. Embedded outputs enable this later
+        // only when their host can supply real presentation feedback.
+        _presentation: (!windowed).then(|| PresentationState::new::<State>(&dh, libc::CLOCK_MONOTONIC as u32)),
         _constraints: PointerConstraintsState::new::<State>(&dh),
         _relative: RelativePointerManagerState::new::<State>(&dh),
         seat,
