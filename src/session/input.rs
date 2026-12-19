@@ -2,8 +2,8 @@
 //! and what it hands on to the window they are meant for.
 
 use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
-    PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent,
+    PointerButtonEvent, PointerMotionEvent,
 };
 use smithay::input::keyboard::{keysyms, FilterResult, ModifiersState};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
@@ -73,15 +73,19 @@ impl State {
     fn on_key<B: InputBackend>(&mut self, event: B::KeyboardKeyEvent) {
         let serial = SERIAL_COUNTER.next_serial();
         let time = Event::time_msec(&event);
-        let state = event.state();
+        self.key(event.key_code(), event.state(), time, serial);
+    }
+
+    pub fn key(&mut self, key: smithay::backend::input::Keycode, state: KeyState, time: u32, serial: smithay::utils::Serial) {
+        let themed = self.desktop.is_some();
         let Some(keyboard) = self.seat.get_keyboard() else { return };
-        let action = keyboard.input(self, event.key_code(), state, serial, time, |_, mods, handle| {
+        let action = keyboard.input(self, key, state, serial, time, |_, mods, handle| {
             if state != KeyState::Pressed {
                 return FilterResult::Forward;
             }
             match handle.modified_syms().iter().chain(handle.raw_syms().iter()).find_map(|s| shortcut(mods, s.raw())) {
-                Some(a) => FilterResult::Intercept(a),
-                None => FilterResult::Forward,
+                Some(a) if !themed || matches!(a, Action::Vt(_) | Action::Quit) => FilterResult::Intercept(a),
+                _ => FilterResult::Forward,
             }
         });
         if let Some(a) = action {
@@ -102,7 +106,9 @@ impl State {
             Action::Fullscreen => {
                 if let Some(w) = focused {
                     let on = w.toplevel().is_some_and(|t| {
-                        t.with_pending_state(|s| s.states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Fullscreen))
+                        t.with_pending_state(|s| {
+                            s.states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Fullscreen)
+                        })
                     });
                     if on {
                         self.unset_fullscreen(&w);
@@ -160,17 +166,17 @@ impl State {
     }
 
     fn on_motion_absolute<B: InputBackend>(&mut self, event: B::PointerMotionAbsoluteEvent) {
-        // Only the windowed session has one monitor to be absolute within.
-        let Some(o) = self.space.outputs().next().cloned() else { return };
-        let Some(geo) = self.space.output_geometry(&o) else { return };
+        // Unassigned absolute devices span the logical desktop. Project
+        // positions in gaps onto a real output.
+        let Some(geo) = self.space.outputs().filter_map(|o| self.space.output_geometry(o)).reduce(|a, b| a.merge(b)) else { return };
         let to = event.position_transformed(geo.size) + geo.loc.to_f64();
-        self.move_pointer(to, Event::time_msec(&event));
+        self.move_pointer(self.clamp(to), Event::time_msec(&event));
         if let Some(p) = self.seat.get_pointer() {
             p.frame(self);
         }
     }
 
-    fn move_pointer(&mut self, to: Point<f64, Logical>, time: u32) {
+    pub fn move_pointer(&mut self, to: Point<f64, Logical>, time: u32) {
         self.pointer = to;
         if self.drag.is_some() {
             self.drag_motion();
@@ -193,9 +199,12 @@ impl State {
     }
 
     fn on_button<B: InputBackend>(&mut self, event: B::PointerButtonEvent) {
+        self.button(event.button_code(), event.state(), Event::time_msec(&event));
+    }
+
+    pub fn button(&mut self, button: u32, state: ButtonState, time: u32) {
         let serial = SERIAL_COUNTER.next_serial();
-        let button = event.button_code();
-        let pressed = event.state() == ButtonState::Pressed;
+        let pressed = state == ButtonState::Pressed;
         if button == LEFT {
             self.left_down = pressed;
         }
@@ -204,7 +213,7 @@ impl State {
         if pressed {
             let under = self.space.element_under(self.pointer).map(|(w, _)| w.clone());
             if let Some(w) = &under {
-                if mods.logo && (button == LEFT || button == RIGHT) {
+                if self.desktop.is_none() && mods.logo && (button == LEFT || button == RIGHT) {
                     let edges = (button == RIGHT).then(|| self.edges_near(w));
                     self.focus(Some(w));
                     self.start_drag(w.clone(), edges);
@@ -226,10 +235,7 @@ impl State {
                 return;
             }
         }
-        pointer.button(
-            self,
-            &ButtonEvent { button, state: event.state(), serial, time: Event::time_msec(&event) },
-        );
+        pointer.button(self, &ButtonEvent { button, state, serial, time });
         pointer.frame(self);
     }
 

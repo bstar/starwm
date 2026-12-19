@@ -3,15 +3,16 @@
 //! It drives the monitors and input devices itself (DRM/KMS, libinput,
 //! a seat from libseat) and composites every window with the GPU. Each
 //! monitor has its own mode, place, scale and turn, and is drawn at its
-//! own pace. Programs that only speak X11 run through xwayland-satellite,
-//! which makes their windows ordinary Wayland windows: STAR/WM itself has
-//! no X in it.
+//! own pace. The themed desktop serves native Wayland clients. Only the
+//! optional bare session starts xwayland-satellite for X11 applications.
 //!
 //! Started from a console or a login screen it takes the screen. Started
 //! inside another Wayland session (or with `--window`) it runs in a window
 //! of that session instead, to try it without logging out.
 
+pub mod desktop;
 pub mod edid;
+pub mod embedded;
 pub mod input;
 pub mod outputs;
 pub mod render;
@@ -71,6 +72,7 @@ pub enum Backend {
     Udev(udev::Udev),
     /// A window of another Wayland session.
     Winit(winit::Winit),
+    Embedded(embedded::Embedded),
 }
 
 /// A window being moved or resized with the pointer.
@@ -114,6 +116,7 @@ pub struct State {
     pub space: Space<Window>,
     pub popups: PopupManager,
     pub backend: Option<Backend>,
+    pub desktop: Option<desktop::Desktop>,
     pub cursor: CursorImageStatus,
     pub cursor_images: render::Cursors,
     pub pointer: Point<f64, Logical>,
@@ -190,6 +193,7 @@ impl State {
                 }
             }
             Some(Backend::Winit(w)) => w.backend.window().request_redraw(),
+            Some(Backend::Embedded(e)) => e.redraw(),
             None => {}
         }
     }
@@ -200,28 +204,7 @@ impl State {
 
     /// Start a program in the session.
     pub fn spawn(&self, line: &str) {
-        let mut cmd = Command::new("/bin/sh");
-        cmd.arg("-c").arg(line).env("WAYLAND_DISPLAY", &self.socket).stdin(Stdio::null());
-        match &self.x_display {
-            Some(d) => {
-                cmd.env("DISPLAY", d);
-            }
-            None => {
-                cmd.env_remove("DISPLAY");
-            }
-        }
-        // Programs are Wayland's here, whatever toolkit they use.
-        for var in ["GDK_BACKEND", "QT_QPA_PLATFORM", "SDL_VIDEODRIVER", "CLUTTER_BACKEND"] {
-            cmd.env_remove(var);
-        }
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-        match cmd.spawn() {
-            Ok(mut child) => {
-                std::thread::spawn(move || child.wait());
-            }
-            Err(e) => log(format!("cannot start `{line}`: {e}")),
-        }
+        spawn(line, &self.socket, self.x_display.as_deref());
     }
 
     /// Ask a window to close.
@@ -270,26 +253,51 @@ fn start_x(state: &mut State) {
 
 /// Tell the user's services where the session is, so the desktop portal,
 /// notifications and the like reach it.
-fn announce(state: &State) {
+pub fn announce(socket: &str, x: bool) {
     let mut vars = vec!["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP"];
-    if state.x_display.is_some() {
+    if x {
         vars.push("DISPLAY");
     }
     if crate::config::on_path("dbus-update-activation-environment") {
-        let _ = Command::new("dbus-update-activation-environment").arg("--systemd").args(&vars).status();
+        let _ = Command::new("dbus-update-activation-environment").env("WAYLAND_DISPLAY", socket).arg("--systemd").args(&vars).status();
     } else if crate::config::on_path("systemctl") {
-        let _ = Command::new("systemctl").args(["--user", "import-environment"]).args(&vars).status();
+        let _ = Command::new("systemctl").env("WAYLAND_DISPLAY", socket).args(["--user", "import-environment"]).args(&vars).status();
+    }
+}
+
+fn spawn(line: &str, socket: &str, x_display: Option<&str>) {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c").arg(line).env("WAYLAND_DISPLAY", socket).stdin(Stdio::null());
+    match x_display {
+        Some(d) => {
+            cmd.env("DISPLAY", d);
+        }
+        None => {
+            cmd.env_remove("DISPLAY");
+        }
+    }
+    // Programs are Wayland's here, whatever toolkit they use.
+    for var in ["GDK_BACKEND", "QT_QPA_PLATFORM", "SDL_VIDEODRIVER", "CLUTTER_BACKEND"] {
+        cmd.env_remove(var);
+    }
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+    match cmd.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => log(format!("cannot start `{line}`: {e}")),
     }
 }
 
 /// What runs at the start, one command a line, from
 /// `$XDG_CONFIG_HOME/starwm/autostart`.
-fn autostart(state: &State) {
+pub fn autostart(socket: &str, x_display: Option<&str>) {
     let path = crate::config::config_home().join("starwm/autostart");
     for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
         let line = line.trim();
         if !line.is_empty() && !line.starts_with('#') {
-            state.spawn(line);
+            spawn(line, socket, x_display);
         }
     }
 }
@@ -297,9 +305,16 @@ fn autostart(state: &State) {
 pub fn run(args: &[String]) -> Res<()> {
     let mut windowed = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
     let mut command = Vec::new();
+    let mut bare = false;
+    let mut all = false;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
+            "--bare" => bare = true,
+            "--all-outputs" => {
+                all = true;
+                windowed = true;
+            }
             "--window" => windowed = true,
             "--screen" => windowed = false,
             "--" => {
@@ -313,16 +328,21 @@ pub fn run(args: &[String]) -> Res<()> {
     let display: Display<State> = Display::new().map_err(|e| e.to_string())?;
     let dh = display.handle();
 
-    let socket = ListeningSocketSource::new_auto().map_err(|e| format!("no Wayland socket: {e}"))?;
-    let socket_name = socket.socket_name().to_string_lossy().into_owned();
-    event_loop
-        .handle()
-        .insert_source(socket, |stream, _, state| {
-            if let Err(e) = state.dh.insert_client(stream, Arc::new(ClientState::default())) {
-                log(format!("a client could not connect: {e}"));
-            }
-        })
-        .map_err(|e| e.to_string())?;
+    let socket_name = if bare {
+        let socket = ListeningSocketSource::new_auto().map_err(|e| format!("no Wayland socket: {e}"))?;
+        let socket_name = socket.socket_name().to_string_lossy().into_owned();
+        event_loop
+            .handle()
+            .insert_source(socket, |stream, _, state| {
+                if let Err(e) = state.dh.insert_client(stream, Arc::new(ClientState::default())) {
+                    log(format!("a client could not connect: {e}"));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        socket_name
+    } else {
+        String::new()
+    };
     event_loop
         .handle()
         .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
@@ -366,6 +386,7 @@ pub fn run(args: &[String]) -> Res<()> {
         space: Space::default(),
         popups: PopupManager::default(),
         backend: None,
+        desktop: None,
         cursor: CursorImageStatus::default_named(),
         cursor_images: render::Cursors::load(),
         pointer: (0.0, 0.0).into(),
@@ -377,27 +398,38 @@ pub fn run(args: &[String]) -> Res<()> {
         dh,
     };
 
-    if windowed {
+    if all && (!windowed || bare) {
+        return Err("--all-outputs needs the nested desktop".into());
+    }
+    let mut pump = if all { Some(embedded::start(&mut state, &event_loop)?) } else { None };
+    if windowed && !all {
         winit::start(&mut state, &event_loop)?;
-    } else {
+    } else if !windowed {
+        std::env::set_var("XDG_SESSION_TYPE", "wayland");
         std::env::set_var("XDG_CURRENT_DESKTOP", "starwm");
         std::env::set_var("XDG_SESSION_DESKTOP", "starwm");
         udev::start(&mut state, &event_loop)?;
     }
-    // Only now: the window it runs in, if it does, is the other session's.
-    std::env::set_var("WAYLAND_DISPLAY", &socket_name);
-    std::env::set_var("XDG_SESSION_TYPE", "wayland");
-    log(format!("on {socket_name}"));
+    let thread = if bare {
+        // Only now: the window it runs in, if it does, is the other session's.
+        std::env::set_var("WAYLAND_DISPLAY", &socket_name);
+        std::env::set_var("XDG_SESSION_TYPE", "wayland");
+        log(format!("on {socket_name}"));
 
-    start_x(&mut state);
-    if !windowed {
-        announce(&state);
-    }
-    autostart(&state);
-    if !command.is_empty() {
-        let line = command.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
-        state.spawn(&line);
-    }
+        start_x(&mut state);
+        if !windowed {
+            announce(&socket_name, state.x_display.is_some());
+        }
+        autostart(&socket_name, state.x_display.as_deref());
+        if !command.is_empty() {
+            let line = command.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
+            state.spawn(&line);
+        }
+
+        None
+    } else {
+        Some(state.start_desktop(command, !windowed)?)
+    };
 
     // Windows and popups that are gone are let go of now and then.
     event_loop
@@ -409,13 +441,24 @@ pub fn run(args: &[String]) -> Res<()> {
         })
         .map_err(|e| e.to_string())?;
 
+    if let Some(p) = &mut pump {
+        embedded::pump(p, &mut state);
+    }
     event_loop
-        .run(None, &mut state, |state| {
+        .run(if all { Some(Duration::from_millis(100)) } else { None }, &mut state, |state| {
+            if let Some(p) = &mut pump {
+                embedded::pump(p, state);
+            }
             state.space.refresh();
             state.popups.cleanup();
             let _ = state.dh.flush_clients();
         })
         .map_err(|e| e.to_string())?;
+    drop(event_loop);
+    drop(state);
+    if let Some(t) = thread {
+        return t.join().map_err(|_| "desktop thread failed".to_string())?;
+    }
     Ok(())
 }
 

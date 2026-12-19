@@ -1926,6 +1926,7 @@ dependencies = [
  "smithay",
  "ttf-parser",
  "wayland-client",
+ "wayland-egl",
  "wayland-protocols",
  "weezl",
  "x11rb",

@@ -152,7 +152,45 @@ pub fn send_frames(state: &State, output: &Output) {
     let now = state.started.elapsed();
     let throttle = Some(std::time::Duration::from_secs(1));
     for w in state.space.elements_for_output(output) {
-        w.send_frame(output, now, throttle, |_, _| Some(output.clone()));
+        if state.desktop.is_none() || state.space.outputs().count() == 1 {
+            w.send_frame(output, now, throttle, |_, _| Some(output.clone()));
+            continue;
+        }
+        // A desktop toplevel spans all outputs. Each child surface should
+        // receive callbacks at the rate of the output it is mostly on.
+        use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+        use smithay::reexports::wayland_server::Resource;
+        use smithay::wayland::compositor::{with_surface_tree_downward, SurfaceAttributes, TraversalAction};
+        let Some(top) = w.toplevel() else { continue };
+        let Some(origin) = state.space.element_geometry(w).map(|r| r.loc) else { continue };
+        let mut primary = HashMap::new();
+        with_surface_tree_downward(
+            top.wl_surface(),
+            origin,
+            |surface, data, at| {
+                let view = data.data_map.get::<RendererSurfaceStateUserData>().and_then(|s| s.lock().unwrap().view());
+                let Some(view) = view else { return TraversalAction::SkipChildren };
+                let pos = *at + view.offset;
+                if !data.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.is_empty() {
+                    let r = smithay::utils::Rectangle::new(pos, view.dst);
+                    let owner = state
+                        .space
+                        .outputs()
+                        .filter_map(|o| {
+                            let area = r.intersection(state.space.output_geometry(o)?)?.size;
+                            Some((i64::from(area.w) * i64::from(area.h), o))
+                        })
+                        .max_by_key(|(area, _)| *area);
+                    if let Some((_, o)) = owner {
+                        primary.insert(surface.id(), o.clone());
+                    }
+                }
+                TraversalAction::DoChildren(pos)
+            },
+            |_, _, _| {},
+            |_, _, _| true,
+        );
+        w.send_frame(output, now, throttle, |s, _| primary.get(&s.id()).cloned());
     }
     for l in smithay::desktop::layer_map_for_output(output).layers() {
         l.send_frame(output, now, throttle, |_, _| Some(output.clone()));

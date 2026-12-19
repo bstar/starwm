@@ -51,7 +51,7 @@ pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<(
                 w.whole = 2;
                 let o = w.output.clone();
                 smithay::desktop::layer_map_for_output(&o).arrange();
-                state.redraw();
+                state.layout_changed();
             }
             WinitEvent::Input(e) => state.process_input(e),
             WinitEvent::Redraw => draw(state),

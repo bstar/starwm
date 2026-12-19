@@ -2,7 +2,7 @@
 //!
 //! Without a word about it, a monitor runs at its native resolution, the
 //! one it says it prefers, at the fastest refresh it offers there, and the
-//! monitors stand side by side in the order they were found. The file
+//! monitors stand side by side in connector name order. The file
 //! `$XDG_CONFIG_HOME/starwm/outputs` says otherwise, one monitor a line:
 //!
 //! ```text
@@ -184,7 +184,8 @@ pub fn logical_size(mode: Mode, rotate: Rotate, scale: f64) -> (i32, i32) {
         Rotate::Quarter | Rotate::ThreeQuarters => (mode.h, mode.w),
         _ => (mode.w, mode.h),
     };
-    ((w as f64 / scale).round() as i32, (h as f64 / scale).round() as i32)
+    // Match Smithay Space::output_geometry, including the last partial pixel.
+    ((w as f64 / scale).ceil() as i32, (h as f64 / scale).ceil() as i32)
 }
 
 /// Where each monitor goes. Those placed by the file are where it says;
@@ -254,6 +255,7 @@ mod tests {
     fn turned_monitors_take_their_turned_size() {
         assert_eq!(logical_size(m(2560, 2880, 60, true), Rotate::Quarter, 1.0), (2880, 2560));
         assert_eq!(logical_size(m(3840, 2160, 144, true), Rotate::None, 1.5), (2560, 1440));
+        assert_eq!(logical_size(m(1366, 768, 60, true), Rotate::None, 1.25), (1093, 615));
     }
 
     #[test]

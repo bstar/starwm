@@ -303,6 +303,7 @@ impl DmabufHandler for State {
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: smithay::backend::allocator::dmabuf::Dmabuf, notifier: ImportNotifier) {
         let ok = match &mut self.backend {
             Some(Backend::Udev(u)) => u.renderer().is_some_and(|r| r.import_dmabuf(&dmabuf, None).is_ok()),
+            Some(Backend::Embedded(w)) => w.renderer.import_dmabuf(&dmabuf, None).is_ok(),
             Some(Backend::Winit(w)) => w.backend.renderer().import_dmabuf(&dmabuf, None).is_ok(),
             None => false,
         };
@@ -322,7 +323,9 @@ impl XdgShellHandler for State {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let window = Window::new_wayland_window(surface.clone());
         let at = self.output_at(self.pointer).map(|o| self.usable(&o).loc).unwrap_or_default();
-        self.unplaced.insert(surface.wl_surface().id());
+        if self.desktop.is_none() {
+            self.unplaced.insert(surface.wl_surface().id());
+        }
         self.space.map_element(window.clone(), at, true);
         self.focus(Some(&window));
     }
@@ -413,6 +416,7 @@ impl XdgShellHandler for State {
     fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
         let output = output.and_then(|o| Output::from_resource(&o));
         match self.toplevel_window(&surface) {
+            Some(w) if self.desktop.is_some() => self.fit_desktop(&w),
             Some(w) => self.set_fullscreen(&w, output),
             None => {
                 surface.send_configure();

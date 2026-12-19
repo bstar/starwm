@@ -49,6 +49,7 @@ smithay = { version = "0.7", default-features = false, features = [
 # `starwm session`: the pointer's pictures from the cursor theme.
 xcursor = "0.3"
 wayland-client = "0.31"
+wayland-egl = "0.32"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 calloop-wayland-source = "0.4"
 

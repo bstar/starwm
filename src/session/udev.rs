@@ -227,7 +227,7 @@ fn scan(state: &mut State) {
     }
     state.backend = Some(Backend::Udev(u));
     place(state);
-    state.redraw();
+    state.layout_changed();
 }
 
 fn scan_with(state: &mut State, u: &mut Udev) {
