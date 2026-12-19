@@ -374,9 +374,10 @@ the bar to the bottom. It has no title strip, is not marked when it has
 the focus, cannot be moved, closed from the frame or maximized, is there
 on every workspace, and the windows have the room that is left: they open,
 maximize and are moved aside within it. It has a line only on its inner side, which is dragged for its
-width. The tab there slides it
-away, and stays at the screen's edge to bring it back; so does its button
-in the bar, which is ringed in the accent while the program is out. The dock at the foot
+width, and a tab there that slides it away. An edge with programs docked
+at it has a rail of their icons, each lit while its program is out: a
+press puts the program away or brings it back, as does its button in the
+bar. The dock at the foot
 of the screen lies over what is docked once it is wide enough to reach it.
 
     starwm dock staramp right --size 380
