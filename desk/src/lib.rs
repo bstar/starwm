@@ -1160,6 +1160,14 @@ impl Ext for State {
         }
         let text = String::from_utf8_lossy(&line);
         let words: Vec<&str> = text.lines().next().unwrap_or("").split('\x1f').filter(|w| !w.is_empty()).collect();
+        if matches!(words.as_slice(), ["restart-desktop"] | ["restart-config"]) {
+            // After the swap only the new library may interpret the opaque Desk.
+            match self.restart_desktop(words[0] == "restart-config") {
+                Ok(()) => { let _ = writeln!(stream, "+Playtronics restarted"); }
+                Err(e) => { let _ = writeln!(stream, "-{e}"); }
+            }
+            return;
+        }
         let said = match ctl::parse(&words) {
             Ok(ctl::Ask::Events) => {
                 // What there is now, then each change as it comes.
@@ -2853,15 +2861,21 @@ fn opening_size(sizes: &[(String, (i32, i32))], app: &str) -> Option<(i32, i32)>
 
 /// Take the desktop down for another build of it to take up: the windows
 /// stay as they are, and what only the desktop knew is said in words.
-fn suspend(state: &mut State) -> String {
-    let Some(d) = desk!(state).take() else { return String::new() };
-    format!("{} {}", d.workspace, d.scale)
+fn suspend(state: &mut State) -> starwm::wl::deskhost::Handoff {
+    let Some(d) = desk!(state).take() else { return Default::default() };
+    starwm::wl::deskhost::Handoff {
+        subs: d.subs,
+        waits: d.waits,
+        layout: format!("{} {}", d.workspace, d.scale),
+    }
 }
 
 /// Take up where the build before this one left off.
-fn resume(state: &mut State, kept: &str) {
-    let mut words = kept.split_whitespace();
+fn resume(state: &mut State, kept: starwm::wl::deskhost::Handoff) {
+    let mut words = kept.layout.split_whitespace();
     let mut d = Desk::new(&state.host);
+    d.subs = kept.subs;
+    d.waits = kept.waits;
     d.workspace = words.next().and_then(|w| w.parse().ok()).filter(|n| *n < WORKSPACES).unwrap_or(0);
     d.scale = words.next().and_then(|w| w.parse().ok()).unwrap_or(state.scale);
     state.scale = d.scale;

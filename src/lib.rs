@@ -63,8 +63,8 @@ usage:
                               (started automatically)
   starwm settings [SCHEME]    edit the running scheme's settings in a window of
                               its own look (the desktop's menu opens it)
-  starwm restart              restart the window manager on $DISPLAY in
-                              place (new build or config); windows stay open
+  starwm restart              restart the Wayland desktop or X11 WM in place
+  starwm restart --config     reuse the running Wayland code and reread settings
   starwm help
 
 schemes: nextstep, warp, win7, leopard, win311, win98, winnt4, winxp, macos9, hoary, suse,
@@ -284,6 +284,21 @@ pub fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("settings: {e}")),
         },
+        Some("restart") if std::env::var_os("STARWM_SOCKET").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland") =>
+        {
+            let config = match &args[1..] {
+                [] => false,
+                [flag] if flag == "--config" => true,
+                _ => return fail("usage: starwm restart [--config]"),
+            };
+            match wl::deskhost::restart(config) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(format!("restart: {e}")),
+            }
+        }
+        Some("restart") if args.len() != 1 => fail("usage: starwm restart"),
         Some("restart") => match request_restart() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(e),

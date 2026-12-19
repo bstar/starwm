@@ -61,6 +61,14 @@ pub struct Shell {
     pub kept: std::collections::BTreeMap<String, String>,
 }
 
+/// Connections belong to the session and must outlive the desktop library.
+#[derive(Default)]
+pub struct Handoff {
+    pub layout: String,
+    pub subs: Vec<UnixStream>,
+    pub waits: Vec<(UnixStream, String, Instant)>,
+}
+
 /// What a desktop does when asked.
 pub struct Vt {
     pub adopt: fn(&mut State, &mut Shell) -> (i32, i32),
@@ -90,8 +98,8 @@ pub struct Vt {
     pub tick: fn(&mut State),
     /// Take the desktop down, the windows left as they are, and say what
     /// the next one loaded is to take up.
-    pub suspend: fn(&mut State) -> String,
-    pub resume: fn(&mut State, &str),
+    pub suspend: fn(&mut State) -> Handoff,
+    pub resume: fn(&mut State, Handoff),
 }
 
 static LOADED: AtomicPtr<Vt> = AtomicPtr::new(std::ptr::null_mut());
@@ -153,7 +161,7 @@ pub fn load() -> Res<&'static Vt> {
     };
     let built: extern "C" fn() -> u64 = unsafe { std::mem::transmute(sym(c"starwm_desk_built")?) };
     if built() != build() {
-        return Err(format!("{} was built against another build of starwm: restart `starwm wayland` to take both", from.display()));
+        return Err(format!("{} was built against another build of starwm: use `starwm restart --config` for settings or start a new session for core changes", from.display()));
     }
     let table: extern "C" fn() -> *const Vt = unsafe { std::mem::transmute(sym(c"starwm_desk")?) };
     let vt = table();
@@ -256,8 +264,21 @@ fn socket() -> Res<UnixStream> {
 /// write out what it says for as long as it goes on. The answer starts
 /// with `+`, or with `-` when it is why not.
 pub fn ask(words: &[String]) -> Res<()> {
+    exchange(socket()?, words)
+}
+
+/// Never use socket()'s newest-session fallback for a restart.
+pub fn restart(config: bool) -> Res<()> {
+    let path = std::env::var_os("STARWM_SOCKET").map(PathBuf::from)
+        .or_else(|| std::env::var("WAYLAND_DISPLAY").ok().map(|d| socket_path(&d)))
+        .ok_or("set STARWM_SOCKET or WAYLAND_DISPLAY to select the session")?;
+    let stream = UnixStream::connect(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+    exchange(stream, &[if config { "restart-config" } else { "restart-desktop" }.into()])
+}
+
+fn exchange(mut s: UnixStream, words: &[String]) -> Res<()> {
     use std::io::{Read, Write};
-    let mut s = socket()?;
     let line = words.iter().map(|w| w.replace(['\n', '\x1f'], " ")).collect::<Vec<_>>().join("\x1f");
     s.write_all(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())?;
     let mut mark = [0u8; 1];
@@ -329,11 +350,15 @@ impl State {
     /// Put the desktop as it was last built in place of the one that is up.
     /// The new one is loaded first: if it cannot be, the old one stays.
     pub fn desk_reload(&mut self) -> Res<()> {
+        self.restart_desktop(false)
+    }
+
+    pub fn restart_desktop(&mut self, config: bool) -> Res<()> {
         let old = vt();
-        let new = load()?;
+        let new = if config { old.ok_or("no desktop loaded")? } else { load()? };
         if self.desk.is_some() {
             let kept = old.map(|v| (v.suspend)(self)).unwrap_or_default();
-            (new.resume)(self, &kept);
+            (new.resume)(self, kept);
         }
         Ok(())
     }

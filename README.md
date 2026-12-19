@@ -400,14 +400,18 @@ desktop.
 Playtronics is a library of its own, loaded by the running compositor, and
 can be loaded again while it runs:
 
-    cargo build --release && starwm reload
+    starwm restart --config
+    cargo build --release --workspace --locked && starwm restart
 
-The windows, their places, slots and workspaces, and the programs in them
-are kept: only the bar, the dock and the frames are taken down and drawn by
-the new build. This covers what is in `desk/`. A change to anything under
-`src/` makes another build of the compositor itself, which a running one
-cannot become: `starwm reload` then says so and leaves everything as it
-is, until `starwm wayland` is started again.
+The first command rereads settings using the running Playtronics code. The
+second loads a rebuilt desktop library. Both keep the Wayland server, open
+applications, workspaces and window positions alive. Restart targets
+`STARWM_SOCKET` or the current `WAYLAND_DISPLAY` and leaves other sessions alone.
+The older `starwm reload` command uses a shared state file.
+
+Changes under `src/` rebuild the compositor core. A running session rejects a
+desktop built for another core before suspending the old desktop. Use
+`starwm restart --config` for settings until the next login.
 
 ### As a session of its own
 
