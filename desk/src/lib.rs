@@ -473,7 +473,6 @@ fn draw_foot(p: &Palette, s: f32, w: i32, focused: bool) -> Cv {
     let mut cv = Cv::new(w, FOOT, s);
     cv.rrect(0.0, -12.0, wf, h + 12.0, 6.0, p.panel);
     cv.ring(0.0, -12.0, wf, h + 12.0, 6.0, if focused { p.acc } else { p.line });
-    cv.hline(1.0, 0.0, wf - 2.0, p.line);
     cv
 }
 
