@@ -80,6 +80,9 @@ pub use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_w
 pub mod deskhost;
 pub mod outputs;
 mod presentation;
+mod interaction;
+mod idle;
+mod sync;
 pub mod xwl;
 
 pub type Res<T> = Result<T, String>;
@@ -159,6 +162,7 @@ impl Drop for ShmBuf {
 pub enum HostBuf {
     /// A client's dmabuf, passed through: the host's release is the client's.
     Client(SBuffer),
+    Explicit(sync::Release),
     /// A copy of a client's shared-memory buffer.
     Copy(Arc<AtomicBool>),
 }
@@ -345,6 +349,11 @@ impl Host {
 }
 
 pub struct State {
+    idle: idle::Idle,
+    syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    recent_input: interaction::InputHistory,
+    popups: smithay::desktop::PopupManager,
+    activation: smithay::wayland::xdg_activation::XdgActivationState,
     presentation: Option<smithay::wayland::presentation::PresentationState>,
     pub dh: DisplayHandle,
     pub compositor: CompositorState,
@@ -441,6 +450,9 @@ impl CompositorHandler for State {
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
+        if self.syncobj.is_some() {
+            compositor::add_pre_commit_hook::<Self, _>(surface, sync::acquire);
+        }
         let host = self.host.compositor.create_surface(&self.host.qh, ());
         let viewport = self.host.viewporter.as_ref().map(|v| v.get_viewport(&host, &self.host.qh, ()));
         if self.desk.is_some() {
@@ -465,14 +477,14 @@ impl CompositorHandler for State {
         };
         let sub = self.host.subcompositor.get_subsurface(&child.host, &parent.host, &self.host.qh, ());
         log(|| format!("{:?} becomes a subsurface", surface.id()));
-        // Every surface commits on its own: a game's frames never wait for
-        // its parent's.
-        sub.set_desync();
+        // Mirror the effective sync mode before each commit. New Wayland
+        // subsurfaces start synchronized with the parent.
         self.mirrors.get_mut(&surface.id()).unwrap().sub = Some(sub);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
         self.stats.commits += 1;
+        self.popups.commit(surface);
         self.x_commit(surface);
         self.forward(surface);
         self.drag_commit(surface);
@@ -595,6 +607,11 @@ impl State {
         // A window's place is ours to say; a subsurface's, its client's.
         if compositor::get_parent(surface).is_some() {
             if let Some(sub) = &m.sub {
+                if compositor::is_sync_subsurface(surface) {
+                    sub.set_sync();
+                } else {
+                    sub.set_desync();
+                }
                 sub.set_position(location.x, location.y);
             }
         }
@@ -655,8 +672,11 @@ impl State {
     pub fn host_buffer(&mut self, surface: &WlSurface, b: &SBuffer) -> Option<HBuffer> {
         if let Ok(dmabuf) = get_dmabuf(b) {
             self.stats.dmabufs += 1;
-            if let Some(hb) = self.passed.get(&b.id()) {
-                return Some(hb.clone());
+            let release = self.syncobj.as_ref().and_then(|_| sync::take_release(surface));
+            if release.is_none() {
+                if let Some(hb) = self.passed.get(&b.id()) {
+                    return Some(hb.clone());
+                }
             }
             let host = self.host.dmabuf.as_ref()?;
             let params = host.create_params(&self.host.qh, ());
@@ -676,11 +696,16 @@ impl State {
                 dmabuf.format().code as u32,
                 flags,
                 &self.host.qh,
-                HostBuf::Client(b.clone()),
+                match release {
+                    Some(point) => HostBuf::Explicit(sync::Release { buffer: dmabuf.clone(), point }),
+                    None => HostBuf::Client(b.clone()),
+                },
             );
             params.destroy();
             log(|| format!("dmabuf {}x{} {:?} passed through", size.w, size.h, dmabuf.format().code));
-            self.passed.insert(b.id(), hb.clone());
+            if matches!(hb.data::<HostBuf>(), Some(HostBuf::Client(_))) {
+                self.passed.insert(b.id(), hb.clone());
+            }
             return Some(hb);
         }
         // Shared memory: hand the host the client's own memory, as with a
@@ -838,6 +863,9 @@ impl State {
         while let Some(p) = compositor::get_parent(&s) {
             s = p;
         }
+        if let Some(popup) = self.popups.find_popup(&s) {
+            s = smithay::desktop::find_popup_root_surface(&popup).ok()?;
+        }
         self.windows.iter().any(|w| w.toplevel.wl_surface() == &s).then_some(s)
     }
 
@@ -845,7 +873,8 @@ impl State {
         let Some(parent) = popup.get_parent_surface().and_then(|p| self.toplevel_of(&p)) else { return pos.get_geometry() };
         let r = self.window_rect(&parent);
         let (x, y, w, h) = self.screens[self.monitor_for(&parent)].rect;
-        pos.get_unconstrained_geometry(smithay::utils::Rectangle::new((x - r.0, y - r.1).into(), (w, h).into()))
+        let offset = smithay::desktop::get_popup_toplevel_coords(&smithay::desktop::PopupKind::Xdg(popup.clone()));
+        pos.get_unconstrained_geometry(smithay::utils::Rectangle::new((x - r.0 - offset.x, y - r.1 - offset.y).into(), (w, h).into()))
     }
 
     pub fn time(&self) -> u32 {
@@ -944,18 +973,21 @@ impl XdgShellHandler for State {
         m.sub = Some(sub);
         popup.with_pending_state(|s| s.geometry = geometry);
         let _ = popup.send_configure();
+        let _ = self.popups.track_popup(smithay::desktop::PopupKind::Xdg(popup));
     }
 
-    fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
+    fn grab(&mut self, popup: PopupSurface, seat: WlSeat, serial: Serial) {
+        self.grab_menu(popup, seat, serial);
+    }
 
-    fn move_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, _: Serial) {
+    fn move_request(&mut self, toplevel: ToplevelSurface, seat: WlSeat, serial: Serial) {
         log(|| format!("move request, button down {}", self.pointer.is_grabbed()));
-        if self.pointer.is_grabbed() {
+        if self.valid_drag(toplevel.wl_surface(), &seat, serial) {
             self.start_drag(toplevel.wl_surface(), None, true);
         }
     }
 
-    fn resize_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, _: Serial, edges: sxdg_toplevel::ResizeEdge) {
+    fn resize_request(&mut self, toplevel: ToplevelSurface, seat: WlSeat, serial: Serial, edges: sxdg_toplevel::ResizeEdge) {
         use sxdg_toplevel::ResizeEdge as E;
         let e = match edges {
             E::Top => (0, -1),
@@ -969,7 +1001,7 @@ impl XdgShellHandler for State {
             _ => return,
         };
         log(|| format!("resize request {e:?}, button down {}", self.pointer.is_grabbed()));
-        if self.pointer.is_grabbed() {
+        if self.valid_drag(toplevel.wl_surface(), &seat, serial) {
             self.start_drag(toplevel.wl_surface(), Some(e), true);
         }
     }
@@ -1064,6 +1096,7 @@ impl XdgShellHandler for State {
 
     fn popup_destroyed(&mut self, popup: PopupSurface) {
         self.retire_xdg_role(popup.wl_surface());
+        self.popups.cleanup();
     }
 
     fn toplevel_destroyed(&mut self, toplevel: ToplevelSurface) {
@@ -1615,13 +1648,17 @@ impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for State {
 }
 
 impl Dispatch<HBuffer, HostBuf> for State {
-    fn event(_: &mut Self, _: &HBuffer, event: wayland_client::protocol::wl_buffer::Event, data: &HostBuf, _: &Connection, _: &QueueHandle<Self>) {
+    fn event(state: &mut Self, buffer: &HBuffer, event: wayland_client::protocol::wl_buffer::Event, data: &HostBuf, _: &Connection, _: &QueueHandle<Self>) {
         if let wayland_client::protocol::wl_buffer::Event::Release = event {
             match data {
                 HostBuf::Client(b) => {
                     if b.is_alive() {
                         b.release();
                     }
+                }
+                HostBuf::Explicit(release) => {
+                    release.retire(state);
+                    buffer.destroy();
                 }
                 HostBuf::Copy(busy) => busy.store(false, Ordering::Release),
             }
@@ -1773,6 +1810,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 pointer.frame(state);
             }
             wl_pointer::Event::Motion { time, surface_x, surface_y } => {
+                state.idle.notify.notify_activity(&state.seat);
                 state.stats.motion += 1;
                 state.stats_pointer();
                 state.host.pointer_at = (surface_x, surface_y);
@@ -1784,6 +1822,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 state.pointer_motion(time);
             }
             wl_pointer::Event::Button { time, button, state: WEnum::Value(b), .. } => {
+                state.idle.notify.notify_activity(&state.seat);
                 let pressed = b == wl_pointer::ButtonState::Pressed;
                 if !pressed && state.drag.is_some() && !state.end_drag() {
                     return;
@@ -1835,9 +1874,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     smithay::backend::input::ButtonState::Released
                 };
                 log(|| format!("button {button} {pressed} over {:?} at {:?}", state.pointer_focus().map(|(s, _)| s.id()), state.host.pointer_at));
-                pointer.button(state, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time, button, state: st });
+                let serial = SERIAL_COUNTER.next_serial();
+                if pressed {
+                    let target = pointer.current_focus();
+                    state.recent_input.record(serial, target);
+                }
+                pointer.button(state, &ButtonEvent { serial, time, button, state: st });
             }
             wl_pointer::Event::Axis { time, axis: WEnum::Value(axis), value } => {
+                state.idle.notify.notify_activity(&state.seat);
                 let a = match axis {
                     wl_pointer::Axis::HorizontalScroll => smithay::backend::input::Axis::Horizontal,
                     _ => smithay::backend::input::Axis::Vertical,
@@ -1967,13 +2012,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 }
             }
             wl_keyboard::Event::Key { time, key, state: WEnum::Value(k), .. } => {
+                state.idle.notify.notify_activity(&state.seat);
                 let st = if k == wl_keyboard::KeyState::Pressed {
                     smithay::backend::input::KeyState::Pressed
                 } else {
                     smithay::backend::input::KeyState::Released
                 };
                 let pressed = k == wl_keyboard::KeyState::Pressed;
-                let ours = keyboard.input(state, (key + 8).into(), st, SERIAL_COUNTER.next_serial(), time, |state, mods, handle| {
+                let serial = SERIAL_COUNTER.next_serial();
+                let ours = keyboard.input(state, (key + 8).into(), st, serial, time, |state, mods, handle| {
                     let held = mods.ctrl && state.command_in(mods);
                     match state.desk_takes(key, handle.modified_sym().raw(), pressed, held) {
                         Some(k) => FilterResult::Intercept(k),
@@ -1982,6 +2029,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 });
                 if let Some(k) = ours {
                     state.desk_key(k);
+                } else if pressed {
+                    state.recent_input.record(serial, keyboard.current_focus());
                 }
             }
             // The host's word on modifiers is final: some keyboards (virtual
@@ -2084,6 +2133,11 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     let keyboard = seat.add_keyboard(XkbConfig::default(), 600, 25).map_err(|e| format!("keyboard: {e:?}"))?;
     let pointer = seat.add_pointer();
     let mut state = State {
+        idle: idle::Idle::new(&dh, event_loop.handle()),
+        syncobj: None,
+        recent_input: Default::default(),
+        popups: Default::default(),
+        activation: smithay::wayland::xdg_activation::XdgActivationState::new::<State>(&dh),
         presentation: None,
         compositor: CompositorState::new::<State>(&dh),
         shm: ShmState::new::<State>(&dh, vec![]),
@@ -2192,6 +2246,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
     state.output_size();
     if state.host.dmabuf.is_some() && !state.host.formats.is_empty() {
+        state.syncobj = sync::enable(&dh);
         let formats = state.host.formats.clone();
         log(|| format!("{} dmabuf formats from the host", formats.len()));
         // Tell GPU clients which render node the host uses.
@@ -2277,6 +2332,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
         state.scheme_tick();
         state.desk_tick();
         state.desk_sync();
+        state.update_idle();
         state.dh.flush_clients().map_err(|e| e.to_string())?;
         let _ = state.host.conn.flush();
         if let Some(c) = &mut child {

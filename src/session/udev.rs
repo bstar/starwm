@@ -62,6 +62,7 @@ pub struct Screen {
     // At most one fallback wakeup when a callback-only commit does not flip.
     idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     trace: bool,
+    queued_at: Option<std::time::Instant>,
 }
 
 pub struct Udev {
@@ -369,7 +370,7 @@ fn scan_with(state: &mut State, u: &mut Udev) {
         ));
         u.screens.insert(
             crtc,
-            Screen { output, global, compositor, connector: info.handle(), name, mode: chosen, rule, queued: false, dirty: true, pending: false, idle_timer: None, trace: std::env::var_os("STARWM_WL_STATS").is_some() },
+            Screen { output, global, compositor, connector: info.handle(), name, mode: chosen, rule, queued: false, dirty: true, pending: false, idle_timer: None, queued_at: None, trace: std::env::var_os("STARWM_WL_STATS").is_some() },
         );
     }
 }
@@ -427,6 +428,7 @@ fn period(mhz: u32) -> Duration {
 fn shown(state: &mut State, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
     let Some(Backend::Udev(u)) = &mut state.backend else { return };
     let Some(s) = u.screens.get_mut(&crtc) else { return };
+    let elapsed = s.queued_at.take().map(|t| t.elapsed().as_micros());
     match s.compositor.frame_submitted() {
         Ok(Some(mut feedback)) => {
             if let Some(DrmEventMetadata {
@@ -442,7 +444,7 @@ fn shown(state: &mut State, crtc: crtc::Handle, metadata: Option<DrmEventMetadat
                 };
                 if s.trace {
                     log(format!(
-                        "flip {} seq={sequence} monotonic_ns={} interval_ns={}",
+                        "flip {} seq={sequence} monotonic_ns={} interval_ns={} queue_to_event_us={elapsed:?}",
                         s.name,
                         time.as_nanos(),
                         interval.as_nanos()
@@ -480,12 +482,25 @@ fn draw(state: &mut State, crtc: crtc::Handle) {
         if u.active && !s.queued && s.dirty {
             s.dirty = false;
             let output = s.output.clone();
+            let start = s.trace.then(std::time::Instant::now);
             let elements = render::elements(state, &mut u.renderer, &output, true);
             match s
                 .compositor
                 .render_frame(&mut u.renderer, &elements, render::CLEAR, FrameFlags::DEFAULT)
             {
                 Ok(frame) => {
+                    if let Some(start) = start {
+                        use smithay::backend::drm::compositor::PrimaryPlaneElement;
+                        let primary = match &frame.primary_element {
+                            PrimaryPlaneElement::Element(_) => "scanout",
+                            PrimaryPlaneElement::Swapchain(_) => "composed",
+                        };
+                        log(format!(
+                            "draw {} draw_wall_us={} empty={} primary={primary} overlays={} cursor={} elements={}",
+                            s.name, start.elapsed().as_micros(), frame.is_empty, frame.overlay_elements.len(),
+                            frame.cursor_element.is_some(), elements.len(),
+                        ));
+                    }
                     if frame.is_empty {
                         // No KMS commit means no new presentation timestamp.
                         // Never carry a skipped commit's requests into a later flip.
@@ -512,7 +527,10 @@ fn draw(state: &mut State, crtc: crtc::Handle) {
                             state.handle.remove(timer);
                         }
                         match s.compositor.queue_frame(feedback) {
-                            Ok(()) => s.queued = true,
+                            Ok(()) => {
+                                s.queued = true;
+                                s.queued_at = s.trace.then(std::time::Instant::now);
+                            }
                             Err(e) => log(format!("{}: {e:?}", s.name)),
                         }
                     }

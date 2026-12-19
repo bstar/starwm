@@ -309,6 +309,18 @@ impl State {
         }
     }
 
+    fn drag_authorized(&self, target: &WlSurface, seat: &WlSeat, serial: Serial) -> bool {
+        if !self.left_down || Seat::<State>::from_resource(seat).as_ref() != Some(&self.seat) {
+            return false;
+        }
+        let Some(pointer) = self.seat.get_pointer() else { return false };
+        let Some((mut root, _)) = pointer.grab_start_data().and_then(|data| data.focus) else { return false };
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        pointer.has_grab(serial) && &root == target
+    }
+
     fn toplevel_window(&self, surface: &ToplevelSurface) -> Option<Window> {
         self.window_of(surface.wl_surface())
     }
@@ -399,15 +411,15 @@ impl XdgShellHandler for State {
         }
     }
 
-    fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, _serial: Serial) {
+    fn move_request(&mut self, surface: ToplevelSurface, seat: WlSeat, serial: Serial) {
         if let Some(w) = self.toplevel_window(&surface) {
-            if self.left_down {
+            if self.drag_authorized(surface.wl_surface(), &seat, serial) {
                 self.start_drag(w, None);
             }
         }
     }
 
-    fn resize_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, _serial: Serial, edges: xdg_toplevel::ResizeEdge) {
+    fn resize_request(&mut self, surface: ToplevelSurface, seat: WlSeat, serial: Serial, edges: xdg_toplevel::ResizeEdge) {
         use xdg_toplevel::ResizeEdge as E;
         let e = match edges {
             E::Top => (0, -1),
@@ -421,7 +433,7 @@ impl XdgShellHandler for State {
             _ => return,
         };
         if let Some(w) = self.toplevel_window(&surface) {
-            if self.left_down {
+            if self.drag_authorized(surface.wl_surface(), &seat, serial) {
                 self.start_drag(w, Some(e));
             }
         }
