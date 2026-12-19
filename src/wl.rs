@@ -845,6 +845,15 @@ impl State {
             (w.x, w.y) = (x, y);
         }
         self.update_membership(surface);
+        // A client-only root commit here can reach scanout before the frame
+        // has moved. Coalesce drag samples until the desktop commits both.
+        if self.desk.is_some() && self.drag.as_ref().is_some_and(|d| d.edges.is_none() && d.surface == *surface) {
+            if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
+                w.shell.move_pending = true;
+                self.desk_mark();
+                return;
+            }
+        }
         let (x, y) = self.desk_spot(surface, x, y);
         if let Some(m) = self.mirrors.get_mut(&surface.id()) {
             m.put(x, y);

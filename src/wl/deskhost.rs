@@ -49,6 +49,8 @@ pub struct Shell {
     pub hidden: bool,
     /// The frame is ours to draw; else the program draws its own.
     pub framed: bool,
+    /// Publish the last drag position alongside its decorations.
+    pub move_pending: bool,
     /// Whether the program would leave its frame to us, if it has said.
     pub decor: Option<bool>,
     /// Where it was, and how large, before it was maximized.

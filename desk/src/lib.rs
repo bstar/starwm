@@ -238,7 +238,13 @@ impl Frame {
     fn new(host: &Host, surface: WlSurface) -> Frame {
         // Made bottom to top.
         let grip = Layer::new(host);
-        Frame { surface, grip, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false }
+        let frame = Frame { surface, grip, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false };
+        // Keep all decoration commits latched until the parent publishes
+        // the matching client position, including on desync-capable hosts.
+        for layer in frame.layers() {
+            layer.sub.set_sync();
+        }
+        frame
     }
 
     fn layers(&self) -> [&Layer; 5] {
@@ -1867,7 +1873,6 @@ impl Ext for State {
         let (sw, sh) = host.size;
         let (pal, s) = (d.pal, d.scale);
         let focus = self.keyboard.current_focus().filter(|f| f.is_alive());
-        let drag = self.drag.as_ref().map(|g| (g.surface.id(), g.edges.is_some()));
 
         // Which windows are away, and which one is told it is in focus.
         for w in &mut self.windows {
@@ -1939,11 +1944,8 @@ impl Ext for State {
             let foot = if t > 0 && b > 0 { FOOT } else { b };
             f.outer = (x - b, y - t - b, ww + 2 * b, wh + t + b + foot);
             if t > 0 {
-                // A window being moved says where it is, not how large.
-                let readout = match &drag {
-                    Some((moving, false)) if *moving == id => format!("X {x}  Y {}", y - t),
-                    _ => size,
-                };
+                // Pure translation can reuse the entire title buffer.
+                let readout = size;
                 let on = |from: &Option<(HostId, Act)>| from.as_ref().filter(|(h, _)| *h == f.title.id()).map(|(_, a)| *a);
                 let (hover, pressed) = (on(&d.hover), on(&d.press));
                 let key = format!("{ww}|{b}|{active}|{}|{}|{maximized}|{title}|{readout}|{hover:?}|{pressed:?}|{}|{s}", w.shell.slot, w.shell.pinned, pal.name.len() as u32 ^ pal.acc ^ pal.panel);
@@ -2209,7 +2211,25 @@ impl Ext for State {
                 d.hits.insert(l.id(), Hit::Grip(f.surface.clone()));
             }
         }
+        // Only synchronize client buffers for this transaction. Independent
+        // redraws (video, cursor etc.) must not wait for another desktop tick.
+        let mut moved = Vec::new();
+        for w in &mut self.windows {
+            if !std::mem::take(&mut w.shell.move_pending) || w.shell.hidden {
+                continue;
+            }
+            if let Some(m) = self.mirrors.get_mut(&w.toplevel.wl_surface().id()) {
+                if let Some(sub) = m.sub.clone() {
+                    sub.set_sync();
+                    m.put(w.x, w.y);
+                    moved.push(sub);
+                }
+            }
+        }
         host.root.commit();
+        for sub in moved {
+            sub.set_desync();
+        }
     }
 
     // ---- what the user does ---------------------------------------------
