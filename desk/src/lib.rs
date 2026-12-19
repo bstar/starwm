@@ -1683,3 +1683,22 @@ mod tests {
         assert!(key(0xff0d).is_none());
     }
 }
+        // Before it is first told anything, a program can be told the size
+        // to open at.
+        let toplevel = &self.windows[i].toplevel;
+        if !toplevel.is_initial_configure_sent() {
+            let app = compositor::with_states(surface, |s| s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone())).unwrap_or_default();
+            let sizes = desk_ref!(self).as_ref().map(|d| d.cfg.sizes.clone()).unwrap_or_default();
+            let (_, _, ww, wh) = self.desk_work();
+            if let Some((w, h)) = opening_size(&sizes, &app) {
+                let size = (w.min(ww - 96).max(160), h.min(wh - TITLE - 48).max(120));
+                toplevel.with_pending_state(|s| s.size = s.size.or(Some(size.into())));
+            }
+        }
+/// The size a program's windows open at, when it is not left to pick one:
+/// what the config says for it, and for kitty, which opens small, a size
+/// to work at.
+fn opening_size(sizes: &[(String, (i32, i32))], app: &str) -> Option<(i32, i32)> {
+    sizes.iter().find(|(a, _)| a.eq_ignore_ascii_case(app)).map(|s| s.1).or((app == "kitty").then_some((1200, 760)))
+}
+

@@ -82,15 +82,18 @@ pub struct Config {
     /// One of the palettes' names, or `auto`.
     pub palette: String,
     pub command_key: CommandKey,
-    /// What RUN starts; unset, kitty, or the first terminal found.
+    /// The terminal; unset, kitty, or the first terminal found.
     pub terminal: Option<String>,
     /// Programs kept in the dock: what each is called and its command.
     pub dock: Vec<(String, String)>,
+    /// The size a program's windows open at, by its app id, in place of
+    /// the one it would pick.
+    pub sizes: Vec<(String, (i32, i32))>,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { palette: "graphite".into(), command_key: CommandKey::Alt, terminal: None, dock: Vec::new() }
+        Config { palette: "graphite".into(), command_key: CommandKey::Alt, terminal: None, dock: Vec::new(), sizes: Vec::new() }
     }
 }
 
@@ -99,12 +102,17 @@ pub fn default_text() -> String {
      #\n\
      # palette     = graphite|paper|phosphor|cobalt|auto   the colours; auto follows the Omarchy theme\n\
      # command_key = alt|super|none   modifier for moving (left button) and sizing (right button) a window\n\
-     #                           from anywhere, and, with Ctrl, for a window's letter and a workspace's number\n\
-     # terminal    = COMMAND     what RUN starts; left out, kitty, or without it the first of $TERMINAL, foot, alacritty, ghostty\n\
+     #                           from anywhere, and, with Ctrl, for a window's letter, a workspace's number,\n\
+     #                           Space for the launcher and Return for a terminal\n\
+     # terminal    = COMMAND     the terminal (Ctrl+Alt+Return, and first in the launcher); left out, kitty, or without it the first of $TERMINAL, foot, alacritty, ghostty\n\
      #\n\
      # dock [NAME =] COMMAND\n\
      #     A program kept in the dock, after RUN. NAME is what its button says;\n\
      #     left out, the command's first word.\n\
+     #\n\
+     # size APP = WIDTHxHEIGHT\n\
+     #     The size a program's windows open at, by its app id, in place of the\n\
+     #     one it would pick. Without a line of its own, kitty opens at 1200x760.\n\
      \n\
      palette = graphite\n\
      command_key = alt\n"
@@ -130,6 +138,18 @@ pub fn parse(text: &str) -> Config {
             let word = command.split_whitespace().next().unwrap_or(command);
             let name = if name.is_empty() { word.rsplit('/').next().unwrap_or(word) } else { name };
             cfg.dock.push((name.to_string(), command.to_string()));
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("size ") {
+            let size = rest.split_once('=').and_then(|(app, size)| {
+                let (w, h) = size.trim().split_once(['x', 'X'])?;
+                Some((app.trim().to_string(), (w.trim().parse::<i32>().ok()?, h.trim().parse::<i32>().ok()?)))
+            });
+            if let Some((app, (w, h))) = size {
+                if !app.is_empty() && w > 0 && h > 0 {
+                    cfg.sizes.push((app, (w, h)));
+                }
+            }
             continue;
         }
         let Some((k, v)) = line.split_once('=') else { continue };
@@ -212,7 +232,8 @@ mod tests {
 
     #[test]
     fn reads_keys_and_dock_lines() {
-        let c = parse("palette = Cobalt\ncommand_key = super\nterminal = foot -e fish\ndock Files = nautilus --new-window\ndock /usr/bin/foot\ndock env A=1 prog\n");
+        let c = parse("palette = Cobalt\ncommand_key = super\nterminal = foot -e fish\ndock Files = nautilus --new-window\ndock /usr/bin/foot\ndock env A=1 prog\nsize kitty = 1400x900\nsize foot = wide\n");
+        assert_eq!(c.sizes, vec![("kitty".to_string(), (1400, 900))]);
         assert_eq!(c.palette, "cobalt");
         assert_eq!(c.command_key, CommandKey::Super);
         assert_eq!(c.terminal.as_deref(), Some("foot -e fish"));
