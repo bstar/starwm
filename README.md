@@ -70,6 +70,9 @@ git-ignored; imported icons live in your data directory).
     nix shell nixpkgs#cargo nixpkgs#rustc -c cargo build --release
 
 The binary is `target/release/starwm`. It needs only an X server at run time.
+Beside it are `libstarwm.so`, which is nearly all of it, `libstarwm_desk.so`
+(Playtronics), and a copy of Rust's standard library, which the three share:
+the four stay together. A link to the binary from elsewhere is enough.
 
 ## Import the original icons
 
@@ -311,6 +314,18 @@ name in the bar opens a menu of the other desktops and of its palettes.
 The file is followed as it changes. On a plain X display (`starwm`,
 `starwm nested`) there is nothing of Playtronics to run, and the default
 scheme runs in its place.
+
+Playtronics is a library of its own, loaded by the running compositor, and
+can be loaded again while it runs:
+
+    cargo build --release && starwm reload
+
+The windows, their places, slots and workspaces, and the programs in them
+are kept: only the bar, the dock and the frames are taken down and drawn by
+the new build. This covers what is in `desk/`. A change to anything under
+`src/` makes another build of the compositor itself, which a running one
+cannot become: `starwm reload` then says so and leaves everything as it
+is, until `starwm wayland` is started again.
 
 ### As a session of its own
 
