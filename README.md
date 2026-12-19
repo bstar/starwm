@@ -346,6 +346,17 @@ one started last is the one asked. `STARWM_SOCKET` names another.
     starwm win focus WHO         by letter, or by some of its title or app
     starwm win move WHO X,Y [--size WxH]
     starwm win close WHO
+    starwm win minimize WHO
+    starwm win maximize WHO [on|off]
+    starwm win pin WHO [on|off]  on every workspace
+    starwm win to WHO N          to workspace N
+    starwm win snap WHO PART     left, right, top, bottom, the four corners
+                                 (top-left ...), center, full
+    starwm win wait WHO [--timeout S]
+                                 answers with its letter once there is such
+                                 a window; fails after S seconds (10)
+    starwm run COMMAND...        start a program on the desktop
+    starwm launcher              open the launcher, or put it away
     starwm ws N
     starwm palette NAME
     starwm clock [12|24]         how the clock reads, or set it; also
