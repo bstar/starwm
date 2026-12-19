@@ -374,9 +374,9 @@ the bar to the bottom. It has no title strip, is not marked when it has
 the focus, cannot be moved, closed from the frame or maximized, is there
 on every workspace, and the windows have the room that is left: they open,
 maximize and are moved aside within it. It has a line only on its inner side, which is dragged for its
-width, and a tab there that slides it away. An edge with programs docked
-at it has a rail of their icons, each lit while its program is out: a
-press puts the program away or brings it back, as does its button in the
+width, and a tab there that slides it away. Under each edge with docked
+programs is a rail of their icons, the one that is out lit: a press on an
+icon brings that program out, or puts it away, as does its button in the
 bar. The dock at the foot
 of the screen lies over what is docked once it is wide enough to reach it.
 
@@ -391,8 +391,9 @@ A program named is started in kitty (`kitty --class starwm.dock.NAME -e
 NAME`), which is how STAR/AMP, STAR/MESSAGES and STAR/CORD run; `--run
 COMMAND` starts something else, where `{class}` stands for the app id its
 window must have. A single letter docks the open window with that letter
-as it is. Those of one edge are one above the other and share its height;
-`--span N` gives one a height of its own. What is docked is kept in
+as it is. An edge shows one of its programs at a time, at its full
+height: the one picked in its rail takes the place of the one that was
+out, which keeps running. What is docked is kept in
 `$XDG_STATE_HOME/starwm/playtronics/docks` and started again with the
 desktop.
 
