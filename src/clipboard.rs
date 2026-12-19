@@ -62,14 +62,86 @@ pub fn spawn() {
     }
 }
 
+/// Start the bridge between the Wayland display `inner`, ours, and the
+/// session around it. It ends with the process that started it.
+pub fn spawn_between(inner: &str) {
+    let Some(outer) = std::env::var_os("WAYLAND_DISPLAY") else { return };
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut cmd = Command::new(exe);
+    cmd.arg("clipboard").arg(inner).arg(outer).stdin(Stdio::null());
+    die_with_parent(&mut cmd);
+    match cmd.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => eprintln!("starwm: cannot start the clipboard bridge: {e}"),
+    }
+}
+
+/// Keep the text clipboards of two Wayland displays in step.
+pub fn run_between(a: &str, b: &str) -> Res<()> {
+    // The text both sides were last brought to.
+    let last = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let mut ends = Vec::new();
+    for (from, to) in [(a.to_string(), b.to_string()), (b.to_string(), a.to_string())] {
+        let mut cmd = Command::new("wl-paste");
+        cmd.env("WAYLAND_DISPLAY", &from)
+            .args(["--type", "text", "--watch", "echo"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        die_with_parent(&mut cmd);
+        let mut child = cmd.spawn()?;
+        let out = child.stdout.take().ok_or("no pipe")?;
+        let last = last.clone();
+        ends.push(std::thread::spawn(move || {
+            for _ in BufReader::new(out).lines().map_while(Result::ok) {
+                let Some(text) = text_on(Some(&from)) else { continue };
+                {
+                    let mut last = last.lock().unwrap();
+                    if *last == text {
+                        continue;
+                    }
+                    *last = text.clone();
+                }
+                set_text_on(Some(&to), &text);
+            }
+            let _ = child.wait();
+        }));
+    }
+    // Either watcher ending means a display went away.
+    if let Some(end) = ends.into_iter().next() {
+        let _ = end.join();
+    }
+    Ok(())
+}
+
 /// The text on the Wayland clipboard, if it holds text.
 fn wayland_text() -> Option<Vec<u8>> {
-    let out = Command::new("wl-paste").args(["--no-newline", "--type", "text"]).stderr(Stdio::null()).output().ok()?;
+    text_on(None)
+}
+
+fn text_on(display: Option<&str>) -> Option<Vec<u8>> {
+    let mut cmd = Command::new("wl-paste");
+    if let Some(d) = display {
+        cmd.env("WAYLAND_DISPLAY", d);
+    }
+    let out = cmd.args(["--no-newline", "--type", "text"]).stderr(Stdio::null()).output().ok()?;
     (out.status.success() && !out.stdout.is_empty() && out.stdout.len() <= LIMIT).then_some(out.stdout)
 }
 
 fn set_wayland_text(text: &[u8]) {
-    let child = Command::new("wl-copy")
+    set_text_on(None, text)
+}
+
+fn set_text_on(display: Option<&str>, text: &[u8]) {
+    let mut cmd = Command::new("wl-copy");
+    if let Some(d) = display {
+        cmd.env("WAYLAND_DISPLAY", d);
+    }
+    let child = cmd
         .args(["--type", "text/plain;charset=utf-8"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

@@ -253,6 +253,10 @@ pub fn main() -> ExitCode {
                 Err(e) => fail(format!("wayland: {e}")),
             }
         }
+        Some("clipboard") if args.len() >= 3 => match clipboard::run_between(&args[1], &args[2]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(format!("clipboard: {e}")),
+        },
         Some("clipboard") => match clipboard::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("clipboard: {e}")),

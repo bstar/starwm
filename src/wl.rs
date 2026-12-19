@@ -43,6 +43,10 @@ pub use smithay::wayland::relative_pointer::RelativePointerManagerState;
 pub use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
 };
+pub use smithay::wayland::selection::data_device::set_data_device_focus;
+pub use smithay::wayland::selection::ext_data_control as ext_control;
+pub use smithay::wayland::selection::primary_selection::{set_primary_focus, PrimarySelectionHandler, PrimarySelectionState};
+pub use smithay::wayland::selection::wlr_data_control as wlr_control;
 pub use smithay::wayland::selection::SelectionHandler;
 pub use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
@@ -350,6 +354,9 @@ pub struct State {
     pub _outputs: OutputManagerState,
     pub _viewporter: ViewporterState,
     pub data_device: DataDeviceState,
+    pub primary: PrimarySelectionState,
+    pub wlr_control: wlr_control::DataControlState,
+    pub ext_control: ext_control::DataControlState,
     pub _constraints: PointerConstraintsState,
     pub _relative: RelativePointerManagerState,
     /// A client's pointer lock or confinement, held on the host for it.
@@ -1214,6 +1221,13 @@ impl SeatHandler for State {
         &mut self.seat_state
     }
 
+    // What is copied is offered to the program the keyboard is in.
+    fn focus_changed(&mut self, seat: &Seat<State>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|s| self.dh.get_client(s.id()).ok());
+        set_data_device_focus(&self.dh, seat, client.clone());
+        set_primary_focus(&self.dh, seat, client);
+    }
+
     fn cursor_image(&mut self, _: &Seat<State>, image: CursorImageStatus) {
         self.cursor = image;
         self.host.shape = None;
@@ -1224,10 +1238,29 @@ impl SeatHandler for State {
 
 impl OutputHandler for State {}
 
-// Copy and paste between the programs in here; the host's clipboard is not
-// bridged yet.
+// Copy and paste between the programs in here. `starwm clipboard` carries
+// the text to and from the session around, through the data control
+// protocols.
 impl SelectionHandler for State {
     type SelectionUserData = ();
+}
+
+impl PrimarySelectionHandler for State {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary
+    }
+}
+
+impl wlr_control::DataControlHandler for State {
+    fn data_control_state(&self) -> &wlr_control::DataControlState {
+        &self.wlr_control
+    }
+}
+
+impl ext_control::DataControlHandler for State {
+    fn data_control_state(&self) -> &ext_control::DataControlState {
+        &self.ext_control
+    }
 }
 
 impl DataDeviceHandler for State {
@@ -1360,6 +1393,9 @@ delegate_seat!(State);
 delegate_output!(State);
 delegate_viewporter!(State);
 delegate_data_device!(State);
+smithay::delegate_primary_selection!(State);
+smithay::delegate_data_control!(State);
+smithay::delegate_ext_data_control!(State);
 delegate_pointer_constraints!(State);
 delegate_relative_pointer!(State);
 smithay::delegate_xdg_decoration!(State);
@@ -1968,6 +2004,9 @@ pub fn run(command: &[String]) -> Res<()> {
         _outputs: OutputManagerState::new_with_xdg_output::<State>(&dh),
         _viewporter: ViewporterState::new::<State>(&dh),
         data_device: DataDeviceState::new::<State>(&dh),
+        primary: PrimarySelectionState::new::<State>(&dh),
+        wlr_control: wlr_control::DataControlState::new::<State, _>(&dh, None, |_| true),
+        ext_control: ext_control::DataControlState::new::<State, _>(&dh, None, |_| true),
         _constraints: PointerConstraintsState::new::<State>(&dh),
         _relative: RelativePointerManagerState::new::<State>(&dh),
         held: HashMap::new(),
@@ -2090,6 +2129,7 @@ pub fn run(command: &[String]) -> Res<()> {
         }
         Err(e) => eprintln!("starwm: {}: {e}", at.display()),
     }
+    crate::clipboard::spawn_between(&name);
     if state.desk.is_none() && std::env::var_os("STARWM_WL_BARE").is_none() {
         xwl::start(&mut state, &event_loop.handle(), &name)?;
     }
