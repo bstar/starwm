@@ -309,10 +309,16 @@ name in the bar opens a menu of the other desktops and of its palettes.
     palette = graphite|paper|phosphor|cobalt|auto
     command_key = alt|super|none
     terminal = COMMAND
+    clock = 24|12
+    seconds = off|on
+    date = day|us|iso|off
     size APP = WIDTHxHEIGHT
     dock [NAME =] COMMAND
 
-The file is followed as it changes. `size` is the size a program's windows
+The file is followed as it changes. A press on the clock, with either
+button, opens a menu of how it reads: twenty-four hours or twelve with AM
+and PM, with or without the seconds, and the date as `FRI 18 DEC`,
+`FRI DEC 18`, `2026-12-18` or not at all. `size` is the size a program's windows
 open at, by its app id (`size kitty = 1400x900`); with none set kitty opens
 at 1200x760, and other programs at the size they ask for.
 
@@ -342,6 +348,8 @@ one started last is the one asked. `STARWM_SOCKET` names another.
     starwm win close WHO
     starwm ws N
     starwm palette NAME
+    starwm clock [12|24]         how the clock reads, or set it; also
+                                 `clock seconds on|off`, `clock date day|us|iso|off`
     starwm msg help              all of them
 
 `events` first says how things are (the workspace, the palette, the window
