@@ -8,6 +8,7 @@
 //! built against this very build is taken.
 
 use std::ffi::{c_void, CStr, CString};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
@@ -54,6 +55,10 @@ pub struct Shell {
     pub restore: Option<(i32, i32, i32, i32)>,
     /// Its bounds when it last drew.
     pub seen: Option<(i32, i32, i32, i32)>,
+    /// Whatever else a desktop keeps about it, by name: what it means is
+    /// the desktop's to say, so that a later one can keep more without a
+    /// new build of this.
+    pub kept: std::collections::BTreeMap<String, String>,
 }
 
 /// What a desktop does when asked.
@@ -64,6 +69,8 @@ pub struct Vt {
     pub commit: fn(&mut State, &WlSurface),
     pub decorate: fn(&mut State, &ToplevelSurface, bool),
     pub enter: fn(&mut State),
+    /// Whether a window stays where the desktop has put it.
+    pub fixed: fn(&State, &WlSurface) -> bool,
     pub focus_top: fn(&mut State),
     pub ground: fn(&mut State),
     pub key: fn(&mut State, Key),
@@ -73,6 +80,9 @@ pub struct Vt {
     pub minimize: fn(&mut State, &WlSurface),
     pub pointer: fn(&mut State),
     pub pointer_left: fn(&mut State),
+    /// Someone has come to the command socket: what they ask and what
+    /// they are told is between them and the desktop.
+    pub request: fn(&mut State, UnixStream),
     pub scale: fn(&mut State, f32),
     pub spot: fn(&State, &WlSurface, i32, i32) -> (i32, i32),
     pub sync: fn(&mut State),
@@ -216,7 +226,79 @@ pub fn ask_reload() -> Res<String> {
     Err("no `starwm wayland` answered".into())
 }
 
+/// Where the compositor on a display listens for commands.
+pub fn socket_path(display: &str) -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join(format!("starwm-{display}.sock"))
+}
+
+/// A running compositor to talk to: the one named, the one this program
+/// runs in, or the one started last that still answers.
+fn socket() -> Res<UnixStream> {
+    if let Some(p) = std::env::var_os("STARWM_SOCKET") {
+        return UnixStream::connect(&p).map_err(|e| format!("{}: {e}", PathBuf::from(p).display()));
+    }
+    let own = std::env::var("WAYLAND_DISPLAY").ok().map(|d| socket_path(&d));
+    if let Some(s) = own.as_ref().and_then(|p| UnixStream::connect(p).ok()) {
+        return Ok(s);
+    }
+    let dir = socket_path("x").parent().map(PathBuf::from).unwrap_or_default();
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("starwm-") && n.ends_with(".sock")))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    found.sort();
+    found.iter().rev().find_map(|(_, p)| UnixStream::connect(p).ok()).ok_or_else(|| "no `starwm wayland` is listening".into())
+}
+
+/// `starwm msg WORDS`: say them to the running compositor's desktop, and
+/// write out what it says for as long as it goes on. The answer starts
+/// with `+`, or with `-` when it is why not.
+pub fn ask(words: &[String]) -> Res<()> {
+    use std::io::{Read, Write};
+    let mut s = socket()?;
+    let line = words.iter().map(|w| w.replace(['\n', '\x1f'], " ")).collect::<Vec<_>>().join("\x1f");
+    s.write_all(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())?;
+    let mut mark = [0u8; 1];
+    if s.read(&mut mark).map_err(|e| e.to_string())? == 0 {
+        return Err("no answer".into());
+    }
+    if mark[0] != b'+' {
+        let mut why = String::new();
+        let _ = s.read_to_string(&mut why);
+        return Err(why.trim().to_string());
+    }
+    let mut out = std::io::stdout().lock();
+    let mut buf = [0u8; 4096];
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => return Ok(()),
+            Ok(n) => {
+                if out.write_all(&buf[..n]).and_then(|_| out.flush()).is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
 impl State {
+    /// Someone at the command socket: the desktop's to answer.
+    pub fn desk_request(&mut self, mut stream: UnixStream) {
+        use std::io::Write;
+        match vt().filter(|_| self.desk.is_some()) {
+            Some(v) => (v.request)(self, stream),
+            None => {
+                let _ = stream.write_all(b"-Playtronics is not the desktop that is up\n");
+            }
+        }
+    }
+
+    pub fn desk_fixed(&self, surface: &WlSurface) -> bool {
+        vt().is_some_and(|v| self.desk.is_some() && (v.fixed)(self, surface))
+    }
+
     /// The window's bounds within its surface: what it says they are, or
     /// all of what it shows.
     pub fn bounds(&self, surface: &WlSurface) -> Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>> {

@@ -36,8 +36,11 @@ usage:
                               Wayland session (experimental: no chrome yet);
                               programs' GPU frames pass straight to the host
   starwm scheme [ID]          switch the running desktop to another scheme
-  starwm reload               load Playtronics again as last built, the windows kept
                               (windows stay open), or list the schemes
+  starwm reload               load Playtronics again as last built, the windows kept
+  starwm msg WORDS            say something to Playtronics (`starwm msg help` lists
+                              what); dock, undock, win, ws, palette, status and
+                              events go without `msg`
   starwm import [ID] SOURCE [MORE...]
                               copy the original icons and fonts out of a
                               disk image of that system (default nextstep);
@@ -262,6 +265,13 @@ pub fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(e),
         },
+        Some(word @ ("msg" | "dock" | "undock" | "win" | "ws" | "palette" | "status" | "events" | "quiet" | "mode")) => {
+            let words = if word == "msg" { &args[1..] } else { &args[..] };
+            match wl::deskhost::ask(words) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(e),
+            }
+        }
         Some("reload") => match wl::deskhost::ask_reload() {
             Ok(_) => ExitCode::SUCCESS,
             Err(e) => fail(format!("reload: {e}")),

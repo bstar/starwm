@@ -1,0 +1,323 @@
+//! What is said to the desktop over its socket, and the programs docked at
+//! the screen's edges: what is asked, and where each one goes. Nothing here
+//! touches a window.
+
+use std::path::PathBuf;
+
+/// The width a docked program has when none is said.
+pub const SIZE: i32 = 380;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edge {
+    Left,
+    Right,
+}
+
+impl Edge {
+    pub fn name(self) -> &'static str {
+        match self {
+            Edge::Left => "left",
+            Edge::Right => "right",
+        }
+    }
+
+    pub fn named(word: &str) -> Option<Edge> {
+        match word {
+            "left" | "l" => Some(Edge::Left),
+            "right" | "r" => Some(Edge::Right),
+            _ => None,
+        }
+    }
+}
+
+/// A program kept at an edge of the screen. Those of one edge are one
+/// above the other, in the order they are listed.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Dock {
+    pub app: String,
+    pub edge: Edge,
+    /// How wide.
+    pub size: i32,
+    /// How tall, when it is not to share what the others leave.
+    pub span: Option<i32>,
+    pub shown: bool,
+    /// What starts it; empty for a window docked as it was found.
+    pub run: String,
+}
+
+/// The app id a docked program's window is known by.
+pub fn class(app: &str) -> String {
+    format!("starwm.dock.{app}")
+}
+
+/// What starts a program so that its window is known for the docked one:
+/// the STAR programs run in a terminal, which is told the name.
+pub fn command(app: &str) -> String {
+    format!("kitty --class {} -o confirm_os_window_close=0 -e {app}", class(app))
+}
+
+/// Where what is docked is kept from one run to the next.
+pub fn path() -> PathBuf {
+    starwm::config::state_home().join("starwm/playtronics/docks")
+}
+
+pub fn read(text: &str) -> Vec<Dock> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let app = f.next().filter(|a| !a.is_empty())?.to_string();
+            let edge = Edge::named(f.next()?)?;
+            let size = f.next()?.parse().ok()?;
+            let span = f.next()?.parse().ok().filter(|s| *s > 0);
+            let shown = f.next()? == "shown";
+            Some(Dock { app, edge, size, span, shown, run: f.next().unwrap_or("").to_string() })
+        })
+        .collect()
+}
+
+pub fn write(docks: &[Dock]) -> String {
+    docks.iter().map(|d| format!("{}\t{}\t{}\t{}\t{}\t{}\n", d.app, d.edge.name(), d.size, d.span.unwrap_or(0), if d.shown { "shown" } else { "hidden" }, d.run)).collect()
+}
+
+/// The name each docked program goes by on its edge: `L`, or `R1` and `R2`
+/// where there are more.
+pub fn labels(docks: &[Dock]) -> Vec<String> {
+    let count = |e: Edge| docks.iter().filter(|d| d.edge == e).count();
+    let (mut l, mut r) = (0, 0);
+    docks
+        .iter()
+        .map(|d| {
+            let (letter, n) = match d.edge {
+                Edge::Left => ('L', {
+                    l += 1;
+                    l
+                }),
+                Edge::Right => ('R', {
+                    r += 1;
+                    r
+                }),
+            };
+            if count(d.edge) > 1 {
+                format!("{letter}{n}")
+            } else {
+                letter.to_string()
+            }
+        })
+        .collect()
+}
+
+pub type Rect = (i32, i32, i32, i32);
+
+/// Where the docked programs that are up go within `area`, and what is
+/// left of it for the windows. A third of the width is the most an edge
+/// takes.
+pub fn layout(up: &[&Dock], area: Rect) -> (Rect, Vec<(String, Rect)>) {
+    let (ax, ay, aw, ah) = area;
+    let mut cells = Vec::new();
+    let mut taken = [0, 0];
+    for (side, edge) in [Edge::Left, Edge::Right].into_iter().enumerate() {
+        let column: Vec<&&Dock> = up.iter().filter(|d| d.edge == edge).collect();
+        let Some(width) = column.iter().map(|d| d.size).max() else { continue };
+        let width = width.clamp(120, (aw / 3).max(120));
+        taken[side] = width;
+        let x = if edge == Edge::Left { ax } else { ax + aw - width };
+        // Those with a height of their own have it; the rest share what is
+        // left, and with none of those the last has it all.
+        let free = column.iter().filter(|d| d.span.is_none()).count() as i32;
+        let fixed: i32 = column.iter().filter_map(|d| d.span).sum();
+        let share = if free > 0 { ((ah - fixed) / free).max(80) } else { 0 };
+        let mut y = ay;
+        for (i, d) in column.iter().enumerate() {
+            let last = i + 1 == column.len();
+            let h = if last { (ay + ah - y).max(80) } else { d.span.unwrap_or(share).min(ay + ah - y - 80).max(80) };
+            cells.push((d.app.clone(), (x, y, width, h)));
+            y += h;
+        }
+    }
+    ((ax + taken[0], ay, (aw - taken[0] - taken[1]).max(64), ah), cells)
+}
+
+/// What can be asked.
+#[derive(PartialEq, Debug)]
+pub enum Ask {
+    Help,
+    DockList { json: bool },
+    Dock { app: String, edge: Option<Edge>, size: Option<i32>, span: Option<i32>, below: Option<String>, run: Option<String> },
+    DockToggle(String),
+    Undock(String),
+    WinList { json: bool },
+    WinFocus(String),
+    WinClose(String),
+    WinMove { who: String, at: Option<(i32, i32)>, size: Option<(i32, i32)> },
+    Workspace(usize),
+    Palette(String),
+    Status { json: bool },
+    Events,
+}
+
+pub const HELP: &str = "\
+dock APP left|right [--size N] [--span N] [--below APP] [--run COMMAND]
+                             keep a program at an edge (staramp, starmessages,
+                             starcord, or an open window by its letter)
+dock toggle APP              put it away, or back where it was
+dock list [--json]           what is docked, where, how big
+undock APP                   back to a window among the others
+win list [--json]            letter, workspace, app, place and title
+win focus WHO                by letter, or by some of its title or app
+win move WHO X,Y [--size WxH]
+win close WHO
+ws N                         switch workspace
+palette NAME                 graphite, paper, phosphor, cobalt or auto
+status [--json]              one snapshot of everything
+events                       a line of JSON for each change, until stopped
+";
+
+fn pair(word: &str, by: char) -> Option<(i32, i32)> {
+    let (a, b) = word.split_once(by)?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+/// What a line of words asks for.
+pub fn parse(words: &[&str]) -> Result<Ask, String> {
+    // Options are taken out, and what is left is by place.
+    let mut rest = Vec::new();
+    let (mut json, mut size, mut span, mut below, mut run) = (false, None, None, None, None);
+    let mut i = 0;
+    while i < words.len() {
+        let word = words[i];
+        i += 1;
+        if !word.starts_with("--") {
+            rest.push(word);
+            continue;
+        }
+        if word == "--json" {
+            json = true;
+            continue;
+        }
+        let value = words.get(i).copied().ok_or(format!("{word} needs a value"))?;
+        i += 1;
+        match word {
+            "--size" => size = Some(value),
+            "--span" => span = Some(value),
+            "--below" => below = Some(value.to_string()),
+            "--run" => run = Some(value.to_string()),
+            w => return Err(format!("no option `{w}`")),
+        }
+    }
+    let number = |w: Option<&str>, what: &str| match w {
+        Some(w) => w.parse::<i32>().ok().filter(|n| *n > 0).map(Some).ok_or(format!("{what} is a number of pixels, not `{w}`")),
+        None => Ok(None),
+    };
+    let who = |n: usize, what: &str| rest.get(n).map(|w| w.to_string()).ok_or(format!("{what}: which one?"));
+    match rest.as_slice() {
+        [] | ["help"] => Ok(Ask::Help),
+        ["dock"] | ["dock", "list"] => Ok(Ask::DockList { json }),
+        ["dock", "toggle", app] => Ok(Ask::DockToggle(app.to_string())),
+        ["dock", app] | ["dock", app, _] => {
+            let edge = match rest.get(2) {
+                Some(w) => Some(Edge::named(w).ok_or(format!("an edge is left or right, not `{w}`"))?),
+                None => None,
+            };
+            if edge.is_none() && below.is_none() {
+                return Err(format!("dock {app}: at which edge, left or right?"));
+            }
+            Ok(Ask::Dock { app: app.to_string(), edge, size: number(size, "--size")?, span: number(span, "--span")?, below, run })
+        }
+        ["undock", app] => Ok(Ask::Undock(app.to_string())),
+        ["win"] | ["win", "list"] => Ok(Ask::WinList { json }),
+        ["win", "focus", ..] => Ok(Ask::WinFocus(who(2, "win focus")?)),
+        ["win", "close", ..] => Ok(Ask::WinClose(who(2, "win close")?)),
+        ["win", "move", ..] => {
+            let at = match rest.get(3) {
+                Some(w) => Some(pair(w, ',').ok_or(format!("a place is X,Y, not `{w}`"))?),
+                None => None,
+            };
+            let size = match size {
+                Some(w) => Some(pair(w, 'x').filter(|s| s.0 > 0 && s.1 > 0).ok_or(format!("a size is WxH, not `{w}`"))?),
+                None => None,
+            };
+            if at.is_none() && size.is_none() {
+                return Err("win move WHO X,Y [--size WxH]".into());
+            }
+            Ok(Ask::WinMove { who: who(2, "win move")?, at, size })
+        }
+        ["ws", n] => n.parse::<usize>().ok().filter(|n| *n > 0).map(|n| Ask::Workspace(n - 1)).ok_or(format!("no workspace `{n}`")),
+        ["palette", name] => Ok(Ask::Palette(name.to_lowercase())),
+        ["status"] => Ok(Ask::Status { json }),
+        ["events"] => Ok(Ask::Events),
+        _ => Err(format!("not understood: {}\n{HELP}", rest.join(" "))),
+    }
+}
+
+/// A string as JSON has it.
+pub fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dock(app: &str, edge: Edge, size: i32, span: Option<i32>) -> Dock {
+        Dock { app: app.into(), edge, size, span, shown: true, run: command(app) }
+    }
+
+    #[test]
+    fn asked() {
+        assert_eq!(
+            parse(&["dock", "staramp", "right", "--size", "380"]),
+            Ok(Ask::Dock { app: "staramp".into(), edge: Some(Edge::Right), size: Some(380), span: None, below: None, run: None })
+        );
+        assert_eq!(
+            parse(&["dock", "starmessages", "--below", "staramp"]),
+            Ok(Ask::Dock { app: "starmessages".into(), edge: None, size: None, span: None, below: Some("staramp".into()), run: None })
+        );
+        assert!(parse(&["dock", "staramp"]).is_err());
+        assert!(parse(&["dock", "staramp", "top"]).is_err());
+        assert_eq!(parse(&["dock", "list", "--json"]), Ok(Ask::DockList { json: true }));
+        assert_eq!(parse(&["dock", "toggle", "starcord"]), Ok(Ask::DockToggle("starcord".into())));
+        assert_eq!(parse(&["win", "move", "A", "96,150", "--size", "820x500"]), Ok(Ask::WinMove { who: "A".into(), at: Some((96, 150)), size: Some((820, 500)) }));
+        assert_eq!(parse(&["ws", "2"]), Ok(Ask::Workspace(1)));
+        assert!(parse(&["ws", "0"]).is_err());
+        assert!(parse(&["win", "focus"]).is_err());
+        assert!(parse(&["dance"]).is_err());
+    }
+
+    #[test]
+    fn kept() {
+        let docks = vec![dock("starcord", Edge::Left, 300, None), dock("staramp", Edge::Right, 380, Some(236)), Dock { shown: false, run: String::new(), ..dock("B", Edge::Right, 380, None) }];
+        assert_eq!(read(&write(&docks)), docks);
+        assert_eq!(labels(&docks), ["L", "R1", "R2"]);
+    }
+
+    #[test]
+    fn placed() {
+        let (cord, amp, msg) = (dock("starcord", Edge::Left, 300, None), dock("staramp", Edge::Right, 380, Some(236)), dock("starmessages", Edge::Right, 360, None));
+        let (work, cells) = layout(&[&cord, &amp, &msg], (0, 36, 1600, 900));
+        assert_eq!(work, (300, 36, 920, 900));
+        assert_eq!(cells, [("starcord".to_string(), (0, 36, 300, 900)), ("staramp".to_string(), (1220, 36, 380, 236)), ("starmessages".to_string(), (1220, 272, 380, 664))]);
+        // Nothing docked, nothing taken.
+        assert_eq!(layout(&[], (0, 36, 1600, 900)).0, (0, 36, 1600, 900));
+        // An edge never has more than a third.
+        let wide = dock("staramp", Edge::Right, 2000, None);
+        assert_eq!(layout(&[&wide], (0, 0, 1200, 800)).0, (0, 0, 800, 800));
+    }
+
+    #[test]
+    fn quoted() {
+        assert_eq!(quote("a \"b\"\n\\"), r#""a \"b\"\n\\""#);
+    }
+}

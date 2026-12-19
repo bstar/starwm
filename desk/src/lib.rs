@@ -10,7 +10,9 @@
 //! something it shows has changed, and only what differs from what is up is
 //! redrawn: nothing else here draws.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant, SystemTime};
 
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
@@ -20,6 +22,7 @@ use starwm::scheme::playtronics::{self as settings, CommandKey, Config};
 use starwm::wl::deskhost::{suggest_scale, Key, Shell, Vt};
 use starwm::wl::*;
 
+pub mod ctl;
 pub mod draw;
 pub mod launcher;
 pub mod palette;
@@ -200,13 +203,15 @@ struct Frame {
     outer: (i32, i32, i32, i32),
     /// What the foot was drawn from.
     foot_key: String,
+    /// Around a window that stays where it is: nothing of it is a handle.
+    fixed: bool,
 }
 
 impl Frame {
     fn new(host: &Host, surface: WlSurface) -> Frame {
         // Made bottom to top.
         let grip = Layer::new(host);
-        Frame { surface, grip, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new() }
+        Frame { surface, grip, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false }
     }
 
     fn layers(&self) -> [&Layer; 5] {
@@ -298,6 +303,16 @@ pub struct Desk {
     typed: Vec<u32>,
     /// Counts the keys held: one that repeats stops when it moves on.
     held: u64,
+    /// The programs kept at the screen's edges.
+    docks: Vec<ctl::Dock>,
+    /// Those are still to be started: when the desktop comes up, not when
+    /// one build of it takes over from another.
+    dock_start: bool,
+    /// Who is told of each change, and what was last told.
+    subs: Vec<UnixStream>,
+    said: BTreeMap<&'static str, String>,
+    /// The room the maximized windows were last fitted to.
+    room: ctl::Rect,
 }
 
 impl Desk {
@@ -342,6 +357,11 @@ impl Desk {
             scrim: Layer::new(host),
             typed: Vec::new(),
             held: 0,
+            docks: ctl::read(&std::fs::read_to_string(ctl::path()).unwrap_or_default()),
+            dock_start: false,
+            subs: Vec::new(),
+            said: BTreeMap::new(),
+            room: (0, 0, 0, 0),
         }
     }
 }
@@ -364,6 +384,28 @@ fn now() -> (String, String) {
 fn zone_at(zones: &[Zone], x: f64, y: f64) -> Option<Act> {
     let (x, y) = (x as f32, y as f32);
     zones.iter().find(|((zx, zy, zw, zh), _)| x >= *zx && x < zx + zw && y >= *zy && y < zy + zh).map(|z| z.1)
+}
+
+fn app_of(surface: &WlSurface) -> String {
+    compositor::with_states(surface, |s| s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone())).unwrap_or_default()
+}
+
+/// The docked program a window is, if it is one.
+fn docked(shell: &Shell) -> Option<&str> {
+    shell.kept.get("dock").map(String::as_str)
+}
+
+/// Whether a program of that name could be started.
+fn on_path(name: &str) -> bool {
+    !name.contains('/') && std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+fn save_docks(docks: &[ctl::Dock]) {
+    let at = ctl::path();
+    let done = at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&at, ctl::write(docks)));
+    if let Err(e) = done {
+        eprintln!("starwm: cannot write {}: {e}", at.display());
+    }
 }
 
 fn title_of(surface: &WlSurface) -> String {
@@ -731,6 +773,17 @@ trait Ext {
     fn launcher_repeat(&mut self, sym: u32);
     fn launcher_go(&mut self, i: usize);
     fn desk_terminal(&mut self, run: Option<&str>);
+    fn desk_area(&self) -> ctl::Rect;
+    fn dock_cells(&self) -> (ctl::Rect, Vec<(String, ctl::Rect)>);
+    fn docks_settle(&mut self);
+    fn desk_fixed(&self, surface: &WlSurface) -> bool;
+    fn desk_request(&mut self, stream: UnixStream);
+    fn desk_answer(&mut self, ask: ctl::Ask) -> Result<String, String>;
+    fn window_by(&self, who: &str) -> Result<WlSurface, String>;
+    fn windows_json(&self) -> String;
+    fn docks_json(&self) -> String;
+    fn events_now(&self) -> Vec<(&'static str, String)>;
+    fn events_say(&mut self);
 }
 
 impl Ext for State {
@@ -740,10 +793,420 @@ impl Ext for State {
         }
     }
 
-    /// The room windows have: between the bar and the dock.
+    /// The room windows have: between the bar and the dock, and between
+    /// the programs docked at the sides.
     fn desk_work(&self) -> (i32, i32, i32, i32) {
+        self.dock_cells().0
+    }
+
+    fn desk_area(&self) -> ctl::Rect {
         let (w, h) = self.host.size;
         (0, BAR, w, (h - BAR - DOCK - 2 * DOCK_GAP).max(64))
+    }
+
+    /// The room left to the windows, and where each docked program that
+    /// is up goes.
+    fn dock_cells(&self) -> (ctl::Rect, Vec<(String, ctl::Rect)>) {
+        let area = self.desk_area();
+        let Some(d) = desk_ref!(self).as_ref() else { return (area, Vec::new()) };
+        let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown && self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app))).collect();
+        ctl::layout(&up, area)
+    }
+
+    /// Put each docked program's window where it goes, at the size it has
+    /// there, and fit the maximized windows to the room that leaves.
+    fn docks_settle(&mut self) {
+        let (work, cells) = self.dock_cells();
+        let Some(d) = desk!(self).as_mut() else { return };
+        let refit = std::mem::replace(&mut d.room, work) != work;
+        let mut places = Vec::new();
+        for w in &mut self.windows {
+            let surface = w.toplevel.wl_surface().clone();
+            let Some(app) = docked(&w.shell).map(str::to_string) else {
+                let maximized = w.toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Maximized));
+                if refit && maximized {
+                    let t = if w.shell.framed { TITLE } else { 0 };
+                    w.toplevel.with_pending_state(|s| s.size = Some((work.2, work.3 - t).into()));
+                    if w.toplevel.is_initial_configure_sent() {
+                        w.toplevel.send_pending_configure();
+                    }
+                    places.push((surface, work.0, work.1 + t));
+                } else if refit && !maximized && !w.shell.hidden {
+                    // One the docked programs would now cover moves aside,
+                    // as far as there is room to.
+                    if let Some(g) = geometry(&surface).filter(|g| g.size.w > 0) {
+                        let left = w.x + g.loc.x;
+                        let to = left.min(work.0 + work.2 - g.size.w - 1).max(work.0 + 1);
+                        if to != left {
+                            places.push((surface, to, w.y + g.loc.y));
+                        }
+                    }
+                }
+                continue;
+            };
+            let Some(k) = d.docks.iter().find(|k| k.app == app) else {
+                // No longer docked, by whatever way.
+                w.shell.kept.remove("dock");
+                w.shell.kept.remove("dock.asked");
+                (w.shell.pinned, w.shell.minimized) = (false, false);
+                continue;
+            };
+            (w.shell.pinned, w.shell.minimized) = (true, !k.shown);
+            let Some((_, (x, y, cw, ch))) = cells.iter().find(|c| c.0 == app) else { continue };
+            // Its edge lines are within its cell.
+            let want = (cw - 2, ch - 2);
+            let asked = format!("{}x{}", want.0, want.1);
+            if w.shell.kept.get("dock.asked") != Some(&asked) {
+                w.toplevel.with_pending_state(|s| {
+                    s.size = Some(want.into());
+                    s.states.unset(xdg_toplevel_state::Maximized);
+                    for t in [xdg_toplevel_state::TiledLeft, xdg_toplevel_state::TiledRight, xdg_toplevel_state::TiledTop, xdg_toplevel_state::TiledBottom] {
+                        s.states.set(t);
+                    }
+                });
+                if w.toplevel.is_initial_configure_sent() {
+                    w.toplevel.send_pending_configure();
+                }
+                w.shell.kept.insert("dock.asked".into(), asked);
+            }
+            places.push((surface, x + 1, y + 1));
+        }
+        for (surface, x, y) in places {
+            let g = self.bounds(&surface).map_or((0, 0), |g| (g.loc.x, g.loc.y));
+            let to = (x - g.0, y - g.1);
+            if self.windows.iter().any(|w| w.toplevel.wl_surface() == &surface && (w.x, w.y) != to) {
+                self.place(&surface, to.0, to.1);
+            }
+        }
+    }
+
+    fn desk_fixed(&self, surface: &WlSurface) -> bool {
+        self.windows.iter().any(|w| w.toplevel.wl_surface() == surface && docked(&w.shell).is_some())
+    }
+
+    /// Someone at the command socket: a line of words, and an answer that
+    /// starts with `+`, or with `-` when it is why not.
+    fn desk_request(&mut self, mut stream: UnixStream) {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+        let (mut line, mut buf) = (Vec::new(), [0u8; 1024]);
+        while !line.contains(&b'\n') && line.len() < 1 << 16 {
+            match stream.read(&mut buf) {
+                Ok(n) if n > 0 => line.extend_from_slice(&buf[..n]),
+                _ => break,
+            }
+        }
+        let text = String::from_utf8_lossy(&line);
+        let words: Vec<&str> = text.lines().next().unwrap_or("").split('\x1f').filter(|w| !w.is_empty()).collect();
+        let said = match ctl::parse(&words) {
+            Ok(ctl::Ask::Events) => {
+                // What there is now, then each change as it comes.
+                let now: String = self.events_now().iter().map(|(k, v)| format!("{{\"event\":\"{k}\",\"value\":{v}}}\n")).collect();
+                if stream.write_all(format!("+{now}").as_bytes()).is_ok() && stream.set_nonblocking(true).is_ok() {
+                    if let Some(d) = desk!(self).as_mut() {
+                        d.subs.push(stream);
+                    }
+                }
+                return;
+            }
+            Ok(ask) => self.desk_answer(ask),
+            Err(e) => Err(e),
+        };
+        let said = match said {
+            Ok(t) if t.is_empty() || t.ends_with('\n') => format!("+{t}"),
+            Ok(t) => format!("+{t}\n"),
+            Err(e) => format!("-{e}\n"),
+        };
+        let _ = stream.write_all(said.as_bytes());
+        self.desk_mark();
+    }
+
+    /// The window meant: by its letter, or by some of its title or app.
+    fn window_by(&self, who: &str) -> Result<WlSurface, String> {
+        let mut letter = who.chars();
+        let slot = match (letter.next(), letter.next()) {
+            (Some(c), None) if c.is_ascii_alphabetic() => Some(c.to_ascii_uppercase()),
+            _ => None,
+        };
+        let low = who.to_lowercase();
+        self.windows
+            .iter()
+            .find(|w| Some(w.shell.slot) == slot)
+            .or_else(|| self.windows.iter().find(|w| app_of(w.toplevel.wl_surface()).to_lowercase().contains(&low)))
+            .or_else(|| self.windows.iter().find(|w| title_of(w.toplevel.wl_surface()).to_lowercase().contains(&low)))
+            .map(|w| w.toplevel.wl_surface().clone())
+            .ok_or(format!("no window `{who}`"))
+    }
+
+    fn windows_json(&self) -> String {
+        let focus = self.keyboard.current_focus();
+        let each: Vec<String> = self
+            .windows
+            .iter()
+            .map(|w| {
+                let s = w.toplevel.wl_surface();
+                let g = self.bounds(s).map_or((0, 0, 0, 0), |g| (w.x + g.loc.x, w.y + g.loc.y, g.size.w, g.size.h));
+                format!(
+                    "{{\"slot\":\"{}\",\"title\":{},\"app\":{},\"workspace\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"focused\":{},\"minimized\":{},\"pinned\":{},\"docked\":{}}}",
+                    w.shell.slot,
+                    ctl::quote(&title_of(s)),
+                    ctl::quote(&app_of(s)),
+                    w.shell.workspace + 1,
+                    g.0,
+                    g.1,
+                    g.2,
+                    g.3,
+                    focus.as_ref() == Some(s),
+                    w.shell.minimized,
+                    w.shell.pinned,
+                    docked(&w.shell).map_or("null".to_string(), ctl::quote),
+                )
+            })
+            .collect();
+        format!("[{}]", each.join(","))
+    }
+
+    fn docks_json(&self) -> String {
+        let Some(d) = desk_ref!(self).as_ref() else { return "[]".into() };
+        let labels = ctl::labels(&d.docks);
+        let each: Vec<String> = d
+            .docks
+            .iter()
+            .zip(labels)
+            .map(|(k, label)| {
+                let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
+                format!(
+                    "{{\"label\":\"{label}\",\"app\":{},\"edge\":\"{}\",\"size\":{},\"span\":{},\"shown\":{},\"running\":{running}}}",
+                    ctl::quote(&k.app),
+                    k.edge.name(),
+                    k.size,
+                    k.span.map_or("null".to_string(), |s| s.to_string()),
+                    k.shown
+                )
+            })
+            .collect();
+        format!("[{}]", each.join(","))
+    }
+
+    /// What is told of, each under its name.
+    fn events_now(&self) -> Vec<(&'static str, String)> {
+        let Some(d) = desk_ref!(self).as_ref() else { return Vec::new() };
+        let focus = self.keyboard.current_focus();
+        let focus = self.windows.iter().find(|w| focus.as_ref() == Some(w.toplevel.wl_surface())).map_or("null".to_string(), |w| format!("\"{}\"", w.shell.slot));
+        vec![("workspace", (d.workspace + 1).to_string()), ("palette", ctl::quote(&d.pal_name)), ("focus", focus), ("windows", self.windows_json()), ("docks", self.docks_json())]
+    }
+
+    /// Tell those listening what has changed since they were last told.
+    fn events_say(&mut self) {
+        if desk_ref!(self).as_ref().is_none_or(|d| d.subs.is_empty()) {
+            return;
+        }
+        let now = self.events_now();
+        let Some(d) = desk!(self).as_mut() else { return };
+        for (k, v) in now {
+            if d.said.get(k) == Some(&v) {
+                continue;
+            }
+            let line = format!("{{\"event\":\"{k}\",\"value\":{v}}}\n");
+            // One who no longer listens, or cannot keep up, is let go.
+            d.subs.retain_mut(|s| s.write_all(line.as_bytes()).is_ok());
+            d.said.insert(k, v);
+        }
+    }
+
+    /// Do what was asked over the socket, and say how it went.
+    fn desk_answer(&mut self, ask: ctl::Ask) -> Result<String, String> {
+        use ctl::Ask;
+        let layer = desk_ref!(self).as_ref().map(|d| d.bar.id()).ok_or("no desktop")?;
+        match ask {
+            Ask::Help | Ask::Events => Ok(ctl::HELP.into()),
+            Ask::DockList { json: true } => Ok(self.docks_json()),
+            Ask::DockList { json: false } => {
+                let d = desk_ref!(self).as_ref().ok_or("no desktop")?;
+                let lines = d.docks.iter().zip(ctl::labels(&d.docks)).map(|(k, label)| {
+                    let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
+                    let state = if !running { "not running" } else if k.shown { "shown" } else { "hidden" };
+                    format!("{label:<3} {:<14} {:<6} {:<5} {state}\n", k.app, k.edge.name(), k.size)
+                });
+                Ok(lines.collect())
+            }
+            Ask::Dock { app, edge, size, span, below, run } => {
+                // An open window by its letter, or a program by its name.
+                let found = if app.len() == 1 { Some(self.window_by(&app)?) } else { None };
+                let name = match &found {
+                    Some(s) => Some(app_of(s)).filter(|a| !a.is_empty()).unwrap_or(format!("window-{}", app.to_uppercase())),
+                    None => app.clone(),
+                };
+                let d = desk!(self).as_mut().ok_or("no desktop")?;
+                let old = d.docks.iter().position(|k| k.app == name).map(|i| d.docks.remove(i));
+                let after = match &below {
+                    Some(b) => Some(d.docks.iter().position(|k| &k.app == b).ok_or(format!("`{b}` is not docked"))?),
+                    None => None,
+                };
+                let edge = edge.or(after.map(|i| d.docks[i].edge)).or(old.as_ref().map(|k| k.edge)).ok_or("left or right?")?;
+                let run = match (run, &old, &found) {
+                    (Some(r), ..) => r.replace("{class}", &ctl::class(&name)),
+                    (None, Some(k), None) if !k.run.is_empty() => k.run.clone(),
+                    (None, _, Some(_)) => String::new(),
+                    (None, _, None) if on_path(&name) => ctl::command(&name),
+                    (None, _, None) => return Err(format!("no program `{name}` to run, and no window by that letter")),
+                };
+                let k = ctl::Dock { app: name.clone(), edge, size: size.or(old.as_ref().map(|k| k.size)).unwrap_or(ctl::SIZE), span: span.or(old.as_ref().and_then(|k| k.span)), shown: true, run: run.clone() };
+                let said = format!("{name} docked {}, {} wide", edge.name(), k.size);
+                match after {
+                    Some(i) => d.docks.insert(i + 1, k),
+                    None => d.docks.push(k),
+                }
+                save_docks(&d.docks);
+                if let Some(s) = &found {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == s) {
+                        w.shell.kept.insert("dock".into(), name.clone());
+                    }
+                } else if !self.windows.iter().any(|w| docked(&w.shell) == Some(&name)) {
+                    self.desk_run(&run);
+                }
+                Ok(said)
+            }
+            Ask::DockToggle(app) => {
+                let d = desk!(self).as_mut().ok_or("no desktop")?;
+                let labels = ctl::labels(&d.docks);
+                let i = d.docks.iter().zip(&labels).position(|(k, l)| k.app == app || l.eq_ignore_ascii_case(&app)).ok_or(format!("`{app}` is not docked"))?;
+                d.docks[i].shown = !d.docks[i].shown;
+                let k = d.docks[i].clone();
+                save_docks(&d.docks);
+                let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
+                if k.shown && !running && !k.run.is_empty() {
+                    self.desk_run(&k.run);
+                }
+                self.docks_settle();
+                self.desk_hide();
+                if !k.shown {
+                    self.desk_focus_top();
+                }
+                Ok(format!("{} {}", k.app, if k.shown { "shown" } else { "hidden" }))
+            }
+            Ask::Undock(app) => {
+                let (wx, wy, ww, wh) = self.desk_area();
+                let d = desk!(self).as_mut().ok_or("no desktop")?;
+                let labels = ctl::labels(&d.docks);
+                let i = d.docks.iter().zip(&labels).position(|(k, l)| k.app == app || l.eq_ignore_ascii_case(&app)).ok_or(format!("`{app}` is not docked"))?;
+                let k = d.docks.remove(i);
+                save_docks(&d.docks);
+                let workspace = d.workspace;
+                let mut freed = None;
+                for w in self.windows.iter_mut().filter(|w| docked(&w.shell) == Some(&k.app)) {
+                    w.shell.kept.remove("dock");
+                    w.shell.kept.remove("dock.asked");
+                    (w.shell.pinned, w.shell.minimized, w.shell.workspace) = (false, false, workspace);
+                    w.toplevel.with_pending_state(|s| {
+                        for t in [xdg_toplevel_state::TiledLeft, xdg_toplevel_state::TiledRight, xdg_toplevel_state::TiledTop, xdg_toplevel_state::TiledBottom] {
+                            s.states.unset(t);
+                        }
+                        s.size = Some((900.min(ww - 96).max(160), 560.min(wh - TITLE - 48).max(120)).into());
+                    });
+                    if w.toplevel.is_initial_configure_sent() {
+                        w.toplevel.send_pending_configure();
+                    }
+                    freed = Some(w.toplevel.wl_surface().clone());
+                }
+                if let Some(s) = freed {
+                    self.place(&s, wx + (ww - 900).max(96) / 2, wy + TITLE + 48);
+                    self.desk_hide();
+                    self.window_at_top(&s);
+                    self.focus(Some(s));
+                }
+                Ok(format!("{} is a window again", k.app))
+            }
+            Ask::WinList { json: true } => Ok(self.windows_json()),
+            Ask::WinList { json: false } => {
+                let lines = self.windows.iter().map(|w| {
+                    let s = w.toplevel.wl_surface();
+                    let g = self.bounds(s).map_or((0, 0, 0, 0), |g| (w.x + g.loc.x, w.y + g.loc.y, g.size.w, g.size.h));
+                    let place = match docked(&w.shell) {
+                        Some(_) => "docked".to_string(),
+                        None => (w.shell.workspace + 1).to_string(),
+                    };
+                    format!("{}  {place:<6} {:<22} {:>5},{:<5} {:>4}x{:<4}  {}\n", w.shell.slot, app_of(s), g.0, g.1, g.2, g.3, title_of(s))
+                });
+                Ok(lines.collect())
+            }
+            Ask::WinFocus(who) => {
+                let s = self.window_by(&who)?;
+                self.desk_show(&s);
+                Ok(String::new())
+            }
+            Ask::WinClose(who) => {
+                let s = self.window_by(&who)?;
+                if let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &s) {
+                    w.toplevel.send_close();
+                }
+                Ok(String::new())
+            }
+            Ask::WinMove { who, at, size } => {
+                let s = self.window_by(&who)?;
+                if self.desk_fixed(&s) {
+                    return Err(format!("`{who}` is docked: undock it first"));
+                }
+                let g = self.bounds(&s).map_or((0, 0), |g| (g.loc.x, g.loc.y));
+                let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &s) else { return Err(format!("no window `{who}`")) };
+                let t = if w.shell.framed { TITLE } else { 0 };
+                if let Some(size) = size {
+                    w.toplevel.with_pending_state(|st| {
+                        st.states.unset(xdg_toplevel_state::Maximized);
+                        st.size = Some(size.into());
+                    });
+                    if w.toplevel.is_initial_configure_sent() {
+                        w.toplevel.send_pending_configure();
+                    }
+                }
+                if let Some((x, y)) = at {
+                    // The place is the frame's corner, as the readout has it.
+                    self.place(&s, x - g.0, y + t - g.1);
+                }
+                Ok(String::new())
+            }
+            Ask::Workspace(n) if n < WORKSPACES => {
+                self.desk_workspace(n);
+                Ok(String::new())
+            }
+            Ask::Workspace(n) => Err(format!("there are {WORKSPACES} workspaces, and no {}", n + 1)),
+            Ask::Palette(name) => {
+                let i = palette::NAMES.iter().position(|n| *n == name).ok_or(format!("no palette `{name}`: {}", palette::NAMES.join(", ")))?;
+                self.desk_act(Act::Palette(i), &layer);
+                Ok(String::new())
+            }
+            Ask::Status { json } => {
+                let d = desk_ref!(self).as_ref().ok_or("no desktop")?;
+                let (x, y, w, h) = self.desk_work();
+                let focus = self.keyboard.current_focus();
+                let focus = self.windows.iter().find(|w| focus.as_ref() == Some(w.toplevel.wl_surface())).map(|w| w.shell.slot);
+                if json {
+                    return Ok(format!(
+                        "{{\"desktop\":\"playtronics\",\"palette\":{},\"workspace\":{},\"workspaces\":{WORKSPACES},\"scale\":{},\"screen\":[{},{}],\"work\":[{x},{y},{w},{h}],\"focus\":{},\"windows\":{},\"docks\":{}}}",
+                        ctl::quote(&d.pal_name),
+                        d.workspace + 1,
+                        d.scale,
+                        self.host.size.0,
+                        self.host.size.1,
+                        focus.map_or("null".to_string(), |c| format!("\"{c}\"")),
+                        self.windows_json(),
+                        self.docks_json()
+                    ));
+                }
+                Ok(format!(
+                    "desktop    playtronics\npalette    {}\nworkspace  {} of {WORKSPACES}\nscale      {}\nscreen     {}x{}\nwork area  {x},{y} {w}x{h}\nfocus      {}\nwindows    {}\ndocked     {}\n",
+                    d.pal_name,
+                    d.workspace + 1,
+                    d.scale,
+                    self.host.size.0,
+                    self.host.size.1,
+                    focus.map_or("none".to_string(), |c| c.to_string()),
+                    self.windows.len(),
+                    d.docks.iter().map(|k| k.app.as_str()).collect::<Vec<_>>().join(" ")
+                ))
+            }
+        }
     }
 
     /// A new window's slot and place.
@@ -870,6 +1333,15 @@ impl Ext for State {
             return;
         }
         d.ticked = Instant::now();
+        // The docked programs are started once there is a display to give them.
+        if d.dock_start && !self.display_name.is_empty() {
+            d.dock_start = false;
+            let runs: Vec<String> = d.docks.iter().filter(|k| k.shown && !k.run.is_empty() && !self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app))).map(|k| k.run.clone()).collect();
+            for run in runs {
+                self.desk_run(&run);
+            }
+        }
+        let Some(d) = &mut desk!(self) else { return };
         let clock = now();
         if clock != d.clock {
             (d.clock, d.dirty) = (clock, true);
@@ -909,7 +1381,9 @@ impl Ext for State {
         if self._fractional.is_none() {
             self._fractional = Some(FractionalScaleManagerState::new::<State>(&self.dh));
         }
-        desk!(self) = Some(Box::new(Desk::new(&self.host)));
+        let mut d = Desk::new(&self.host);
+        d.dock_start = true;
+        desk!(self) = Some(Box::new(d));
         if self.host.root_scale.is_none() {
             self.host.root_scale = self.host.fractional.as_ref().map(|f| f.get_fractional_scale(&self.host.root, &self.host.qh, ()));
         }
@@ -999,6 +1473,9 @@ impl Ext for State {
             return;
         }
         d.dirty = false;
+        self.docks_settle();
+        self.events_say();
+        let Some(d) = desk!(self).as_mut() else { return };
         let host = &self.host;
         let (sw, sh) = host.size;
         let (pal, s) = (d.pal, d.scale);
@@ -1043,7 +1520,8 @@ impl Ext for State {
             let title = title_of(surface);
             let active = focus.as_ref() == Some(surface);
             occupied[w.shell.workspace.min(WORKSPACES - 1)] = true;
-            if w.shell.pinned || w.shell.workspace == d.workspace {
+            let fixed = docked(&w.shell).is_some();
+            if !fixed && (w.shell.pinned || w.shell.workspace == d.workspace) {
                 entries.push(Entry { slot: w.shell.slot, title: if title.is_empty() { "Untitled".into() } else { title.clone() }, focused: active, minimized: w.shell.minimized });
             }
             let (maximized, fullscreen) =
@@ -1067,7 +1545,8 @@ impl Ext for State {
             }
             let f = d.frames.entry(id.clone()).or_insert_with(|| Frame::new(host, surface.clone()));
             let b = if maximized { 0 } else { 1 };
-            let t = if w.shell.framed { TITLE } else { 0 };
+            let t = if w.shell.framed && !fixed { TITLE } else { 0 };
+            f.fixed = fixed;
             let edge = if active { pal.acc } else { pal.line };
             let foot = if t > 0 && b > 0 { FOOT } else { b };
             f.outer = (x - b, y - t - b, ww + 2 * b, wh + t + b + foot);
@@ -1241,7 +1720,7 @@ impl Ext for State {
             d.hits.insert(d.scrim.id(), Hit::Scrim);
             d.hits.insert(d.launch.id(), Hit::Launcher);
         }
-        for f in d.frames.values() {
+        for f in d.frames.values().filter(|f| !f.fixed) {
             d.hits.insert(f.title.id(), Hit::Title(f.surface.clone()));
             for l in [&f.grip, &f.left, &f.right, &f.bottom] {
                 d.hits.insert(l.id(), Hit::Grip(f.surface.clone()));
@@ -1660,6 +2139,9 @@ impl Ext for State {
     }
 
     fn desk_minimize(&mut self, surface: &WlSurface) {
+        if self.desk_fixed(surface) {
+            return;
+        }
         if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
             w.shell.minimized = true;
         }
@@ -1703,6 +2185,9 @@ impl Ext for State {
     /// Fill the room between the bar and the dock, or go back: `on` says
     /// which, or neither to change over.
     fn desk_maximize(&mut self, surface: &WlSurface, on: Option<bool>) {
+        if self.desk_fixed(surface) {
+            return;
+        }
         let (wx, wy, ww, wh) = self.desk_work();
         let g = self.bounds(surface).unwrap_or_default();
         let Some(win) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) else { return };
@@ -1749,7 +2234,16 @@ impl Ext for State {
         // to open at.
         let toplevel = &self.windows[i].toplevel;
         if !toplevel.is_initial_configure_sent() {
-            let app = compositor::with_states(surface, |s| s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone())).unwrap_or_default();
+            let app = app_of(surface);
+            // A docked program's window says which one it is.
+            let known = app.strip_prefix("starwm.dock.").filter(|a| desk_ref!(self).as_ref().is_some_and(|d| d.docks.iter().any(|k| k.app == *a))).map(str::to_string);
+            if let Some(name) = known {
+                self.windows[i].shell.kept.insert("dock".into(), name);
+                self.docks_settle();
+                self.desk_mark();
+                return;
+            }
+            let toplevel = &self.windows[i].toplevel;
             let sizes = desk_ref!(self).as_ref().map(|d| d.cfg.sizes.clone()).unwrap_or_default();
             let (_, _, ww, wh) = self.desk_work();
             if let Some((w, h)) = opening_size(&sizes, &app) {
@@ -1812,6 +2306,7 @@ static VT: Vt = Vt {
     commit: <State as Ext>::desk_commit,
     decorate: <State as Ext>::desk_decorate,
     enter: <State as Ext>::desk_enter,
+    fixed: <State as Ext>::desk_fixed,
     focus_top: <State as Ext>::desk_focus_top,
     ground: <State as Ext>::desk_ground,
     key: <State as Ext>::desk_key,
@@ -1821,6 +2316,7 @@ static VT: Vt = Vt {
     minimize: <State as Ext>::desk_minimize,
     pointer: <State as Ext>::desk_pointer,
     pointer_left: <State as Ext>::desk_pointer_left,
+    request: <State as Ext>::desk_request,
     scale: <State as Ext>::desk_scale,
     spot: <State as Ext>::desk_spot,
     sync: <State as Ext>::desk_sync,

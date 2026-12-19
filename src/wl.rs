@@ -1667,7 +1667,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     // sizes it from the corner nearest, as the X desktop's
                     // window manager does its own.
                     let over = state.pointer_focus().map(|(s, _)| s);
-                    if let Some(top) = over.as_ref().and_then(|s| state.toplevel_of(s)) {
+                    if let Some(top) = over.as_ref().and_then(|s| state.toplevel_of(s)).filter(|t| !state.desk_fixed(t)) {
                         state.window_at_top(&top);
                         state.focus(Some(top.clone()));
                         let edges = (button == BTN_RIGHT).then(|| {
@@ -2073,6 +2073,23 @@ pub fn run(command: &[String]) -> Res<()> {
         .map_err(|e| e.to_string())?;
     eprintln!("starwm: Wayland display {name}");
     state.display_name = name.clone();
+    // Commands for the desktop come in here.
+    let at = deskhost::socket_path(&name);
+    let _ = std::fs::remove_file(&at);
+    match std::os::unix::net::UnixListener::bind(&at).and_then(|l| l.set_nonblocking(true).map(|_| l)) {
+        Ok(listener) => {
+            event_loop
+                .handle()
+                .insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, listener, state| {
+                    while let Ok((stream, _)) = listener.accept() {
+                        state.desk_request(stream);
+                    }
+                    Ok(PostAction::Continue)
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        Err(e) => eprintln!("starwm: {}: {e}", at.display()),
+    }
     if state.desk.is_none() && std::env::var_os("STARWM_WL_BARE").is_none() {
         xwl::start(&mut state, &event_loop.handle(), &name)?;
     }
@@ -2113,6 +2130,7 @@ pub fn run(command: &[String]) -> Res<()> {
             }
         }
     }
+    let _ = std::fs::remove_file(&at);
     Ok(())
 }
 
