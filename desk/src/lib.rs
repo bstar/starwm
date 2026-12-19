@@ -44,8 +44,8 @@ const CORNER: i32 = 20;
 const DOCK: i32 = 44;
 const DOCK_GAP: i32 = 8;
 /// The handle a docked program is put away and brought back by.
-const HANDLE_W: i32 = 14;
-const HANDLE_H: i32 = 72;
+const HANDLE_W: i32 = 12;
+const HANDLE_H: i32 = 64;
 /// A held key repeats after so many milliseconds, so many times a second.
 const KEY_DELAY: i32 = 280;
 const KEY_RATE: i32 = 40;
@@ -402,13 +402,16 @@ fn tall(size: (i32, i32)) -> ctl::Rect {
 fn draw_handle(p: &Palette, s: f32, edge: ctl::Edge, out: bool, hover: bool) -> Cv {
     let (w, h) = (HANDLE_W as f32, HANDLE_H as f32);
     let mut cv = Cv::new(HANDLE_W, HANDLE_H, s);
-    cv.rrect(0.0, 0.0, w, h, 4.0, if hover { p.raise } else { p.panel });
-    cv.ring(0.0, 0.0, w, h, 4.0, p.line);
+    // A swelling of the program's own edge line: in its colour, flat where
+    // it meets the line and round away from it.
+    let c = if hover { p.acc } else { p.line };
+    cv.rrect(0.0, 0.0, w, h, 5.0, c);
+    cv.fill(if edge == ctl::Edge::Left { 0.0 } else { w / 2.0 }, 0.0, w / 2.0, h, c);
     // Pointing left when it goes left.
     let left = (edge == ctl::Edge::Left) == out;
     let (tip, tail) = if left { (w / 2.0 - 2.0, w / 2.0 + 2.0) } else { (w / 2.0 + 2.0, w / 2.0 - 2.0) };
     let mid = h / 2.0;
-    cv.stroke(&[((tail, mid - 5.0), (tip, mid)), ((tip, mid), (tail, mid + 5.0))], 1.5, if hover { p.acc } else { p.dim });
+    cv.stroke(&[((tail, mid - 5.0), (tip, mid)), ((tip, mid), (tail, mid + 5.0))], 1.5, if hover { p.on } else { p.fg });
     cv
 }
 
