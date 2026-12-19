@@ -279,7 +279,7 @@ pub fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(e),
         },
-        Some(word @ ("msg" | "dock" | "undock" | "win" | "ws" | "palette" | "status" | "events" | "quiet" | "mode" | "clock")) => {
+        Some(word @ ("msg" | "dock" | "undock" | "win" | "ws" | "palette" | "status" | "events" | "quiet" | "mode" | "clock" | "run" | "launcher")) => {
             let words = if word == "msg" { &args[1..] } else { &args[..] };
             match wl::deskhost::ask(words) {
                 Ok(()) => ExitCode::SUCCESS,
