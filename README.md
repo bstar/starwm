@@ -309,9 +309,21 @@ name in the bar opens a menu of the other desktops and of its palettes.
     palette = graphite|paper|phosphor|cobalt|auto
     command_key = alt|super|none
     terminal = COMMAND
+    size APP = WIDTHxHEIGHT
     dock [NAME =] COMMAND
 
-The file is followed as it changes. On a plain X display (`starwm`,
+The file is followed as it changes. `size` is the size a program's windows
+open at, by its app id (`size kitty = 1400x900`); with none set kitty opens
+at 1200x760, and other programs at the size they ask for.
+
+RUN in the dock, or Ctrl + command key + Space, opens the launcher: type a
+few letters of a program's name (or its initials), and Enter opens the first
+match. Up, Down and Tab move through the list; Esc or a click elsewhere puts
+it away. It lists the installed programs, those opened most and latest
+first, and with them the open windows, the workspaces, the palettes and the
+other desktops. A line that starts with `>` is given to the shell as it is,
+and is offered again the next time. Ctrl + command key + Return opens a
+terminal: the one set by `terminal`, else kitty. On a plain X display (`starwm`,
 `starwm nested`) there is nothing of Playtronics to run, and the default
 scheme runs in its place.
 
