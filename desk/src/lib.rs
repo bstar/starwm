@@ -581,6 +581,14 @@ struct Bar<'a> {
     menu: bool,
     /// The clock's menu is.
     clock_menu: bool,
+    /// What is docked, in the order it is kept: its name, and whether it is out.
+    docks: &'a [(String, bool)],
+}
+
+/// What a docked program is called in the bar: STAR/AMP is AMP.
+fn dock_label(app: &str) -> String {
+    let short = app.strip_prefix("star").filter(|rest| !rest.is_empty()).unwrap_or(app);
+    short.chars().take(8).collect::<String>().to_uppercase()
 }
 
 /// The foot of a frame: the strip under a window that carries the round
@@ -656,6 +664,25 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
     for (label, value) in [("WIN", b.windows.to_string()), ("SCALE", scale)] {
         right = cv.text_right(Font::Mono, 12.0, right, 22.5, &value, p.fg) - 6.0;
         right = cv.text_right(Font::Mono, 10.0, right, 22.0, label, p.dim) - 16.0;
+    }
+    // What is docked: a press puts one away or brings it back.
+    if !b.docks.is_empty() {
+        right += 4.0;
+        cv.vline(right, 10.0, 16.0, p.line);
+        right -= 10.0;
+        for (i, (app, shown)) in b.docks.iter().enumerate().rev() {
+            let label = dock_label(app);
+            let lw = measure(Font::MonoMedium, 10.0, s, &label) + 14.0;
+            let x = right - lw;
+            if b.hover == Some(Act::Handle(i)) {
+                cv.rrect(x, 8.0, lw, 20.0, 3.0, p.raise);
+            }
+            cv.ring(x, 8.0, lw, 20.0, 3.0, if *shown { p.acc } else { p.line });
+            cv.text(Font::MonoMedium, 10.0, x + 7.0, 21.5, &label, if *shown { p.fg } else { p.dim });
+            zones.push(((x - 2.0, 0.0, lw + 4.0, BAR as f32), Act::Handle(i)));
+            right = x - 4.0;
+        }
+        right -= 8.0;
     }
 
     if let Some((slot, title, size)) = b.focus {
@@ -1797,9 +1824,11 @@ impl Ext for State {
         // The bar.
         let on = |from: &Option<(HostId, Act)>, layer: &Layer| from.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
         let hover = on(&d.hover, &d.bar);
-        let key = format!("{sw}|{s}|{}|{occupied:?}|{focused:?}|{}|{:?}|{hover:?}|{:?}|{}", d.workspace, self.windows.len(), d.clock, (d.menu_open, d.menu_clock), pal.acc ^ pal.panel ^ pal.fg);
+        let in_bar: Vec<(String, bool)> = d.docks.iter().map(|k| (k.app.clone(), k.shown)).collect();
+        let key = format!("{in_bar:?}|{sw}|{s}|{}|{occupied:?}|{focused:?}|{}|{:?}|{hover:?}|{:?}|{}", d.workspace, self.windows.len(), d.clock, (d.menu_open, d.menu_clock), pal.acc ^ pal.panel ^ pal.fg);
         if key != d.bar_key {
             let info = Bar {
+                docks: &in_bar,
                 workspace: d.workspace,
                 occupied,
                 focus: focused.as_ref().map(|(slot, title, size)| (*slot, title.as_str(), size.as_str())),
@@ -2648,11 +2677,15 @@ mod tests {
     fn the_bar_and_dock_say_where_their_buttons_are() {
         let p = palette::PALETTES[3];
         let clock = ("17:42".to_string(), "FRI 18 DEC".to_string());
-        let bar = Bar { workspace: 1, occupied: [true, true, false, false], focus: Some(('C', "Notes", "640 × 480")), windows: 3, clock: &clock, hover: None, menu: false, clock_menu: false };
+        let docks = [("staramp".to_string(), true), ("btop".to_string(), false)];
+        assert_eq!((dock_label("staramp"), dock_label("btop"), dock_label("star")), ("AMP".into(), "BTOP".into(), "STAR".into()));
+        let bar = Bar { workspace: 1, occupied: [true, true, false, false], focus: Some(('C', "Notes", "640 × 480")), windows: 3, clock: &clock, hover: None, menu: false, clock_menu: false, docks: &docks };
         let (cv, zones) = draw_bar(&p, 2.0, 1280, &bar);
         assert_eq!((cv.w, cv.h), (2560, 72));
         assert_eq!(zone_at(&zones, 45.0, 18.0), Some(Act::Workspace(1)));
         assert_eq!(zone_at(&zones, 400.0, 18.0), None);
+        // Each thing docked has a button of its own.
+        assert_eq!(zones.iter().filter(|z| matches!(z.1, Act::Handle(_))).count(), 2);
         // The workspace in use is the accent's.
         assert!(lit(&cv, p.acc) > 1000);
         let entries = [Entry { slot: 'A', title: "Terminal".into(), focused: true, minimized: false }, Entry { slot: 'C', title: "Notes".into(), focused: false, minimized: true }];
