@@ -95,6 +95,11 @@ fn move_and_link(old: &std::path::Path, new: &std::path::Path) {
     }
 }
 
+/// `$XDG_CONFIG_HOME`.
+pub fn config_home() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", ".config")
+}
+
 /// `$XDG_STATE_HOME`.
 pub fn state_home() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state")

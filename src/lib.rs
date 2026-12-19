@@ -13,6 +13,7 @@ pub mod metacity;
 pub mod hostenv;
 pub mod refresh;
 pub mod scheme;
+pub mod session;
 pub mod settings;
 pub mod wl;
 
@@ -31,6 +32,11 @@ usage:
   starwm nested [WxH] [--fullscreen] [--scheme ID]
                               start a rootful Xwayland window inside the
                               current Wayland session and manage that
+  starwm session [--window|--screen] [-- COMMAND...]
+                              be the whole Wayland session: drive the monitors,
+                              keyboards and mice from a console or login screen
+                              (or, with --window, in a window of this session);
+                              monitors are set in $XDG_CONFIG_HOME/starwm/outputs
   starwm wayland [-- COMMAND...]
                               run as a Wayland compositor inside the current
                               Wayland session (experimental: no chrome yet);
@@ -245,6 +251,10 @@ pub fn main() -> ExitCode {
         Some("bus-proxy") => match args.get(1).ok_or("usage: starwm bus-proxy SOCKET".into()).and_then(|p| busproxy::run(Path::new(p))) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("bus-proxy: {e}")),
+        },
+        Some("session") => match session::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(format!("session: {e}")),
         },
         Some("wayland") => {
             let command = args.iter().position(|a| a == "--").map(|i| args[i + 1..].to_vec()).unwrap_or_default();

@@ -1,0 +1,470 @@
+//! The session on the machine's own monitors: the GPU through DRM/KMS,
+//! keyboards and mice through libinput, both opened through the seat that
+//! logind gives the session.
+//!
+//! Every monitor runs at its own mode and is drawn at its own pace: each
+//! has a compositor of its own that draws when something on it changed
+//! and its last frame has been shown. A monitor gets its largest mode at
+//! the fastest rate it offers unless `$XDG_CONFIG_HOME/starwm/outputs`
+//! says otherwise.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::drm::compositor::{DrmCompositor, FrameFlags};
+use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
+use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode};
+use smithay::backend::egl::{EGLContext, EGLDisplay};
+use smithay::backend::input::InputEvent;
+use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::ImportDma;
+use smithay::backend::session::libseat::LibSeatSession;
+use smithay::backend::session::{Event as SessionEvent, Session};
+use smithay::backend::udev::{primary_gpu, UdevBackend, UdevEvent};
+use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::calloop::EventLoop;
+use smithay::reexports::drm::control::{connector, crtc, Device as _, ModeTypeFlags};
+use smithay::reexports::input::Libinput;
+use smithay::reexports::rustix::fs::OFlags;
+use smithay::reexports::wayland_server::backend::GlobalId;
+use smithay::utils::{DeviceFd, Transform};
+use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
+
+use super::outputs::{self, Rotate, Rule};
+use super::{edid, log, render, Backend, Res, State};
+
+type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+
+/// One monitor.
+pub struct Screen {
+    pub output: Output,
+    global: GlobalId,
+    compositor: Compositor,
+    connector: connector::Handle,
+    name: String,
+    mode: outputs::Mode,
+    rule: Option<Rule>,
+    /// A frame is on its way to the monitor.
+    queued: bool,
+    /// Something on it changed since it was last drawn.
+    dirty: bool,
+    /// A draw is waiting for the loop to be idle.
+    pending: bool,
+}
+
+pub struct Udev {
+    pub session: LibSeatSession,
+    libinput: Libinput,
+    node: DrmNode,
+    card: PathBuf,
+    drm: DrmDevice,
+    gbm: GbmDevice<DrmDeviceFd>,
+    renderer: GlesRenderer,
+    screens: HashMap<crtc::Handle, Screen>,
+    rules: Vec<Rule>,
+    active: bool,
+}
+
+impl Udev {
+    pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
+        Some(&mut self.renderer)
+    }
+
+    pub fn change_vt(&mut self, n: i32) {
+        if let Err(e) = self.session.change_vt(n) {
+            log(format!("cannot change to console {n}: {e}"));
+        }
+    }
+}
+
+pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<()> {
+    let (mut session, notifier) = LibSeatSession::new().map_err(|e| format!("no seat for the session (is it started from a login?): {e}"))?;
+    let seat = session.seat();
+
+    let path = primary_gpu(&seat)
+        .ok()
+        .flatten()
+        .or_else(|| smithay::backend::udev::all_gpus(&seat).ok().and_then(|g| g.into_iter().next()))
+        .ok_or("no GPU found")?;
+    log(format!("drawing with {}", path.display()));
+    let fd = session
+        .open(&path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    let node = DrmNode::from_file(fd.clone()).map_err(|e| e.to_string())?;
+    let (drm, drm_events) = DrmDevice::new(fd.clone(), true).map_err(|e| e.to_string())?;
+    let gbm = GbmDevice::new(fd.clone()).map_err(|e| e.to_string())?;
+    let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| e.to_string())?;
+    let context = EGLContext::new(&display).map_err(|e| e.to_string())?;
+    let renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| e.to_string())?;
+
+    let formats = renderer.dmabuf_formats();
+    let render_node = node.node_with_type(smithay::backend::drm::NodeType::Render).and_then(|n| n.ok()).unwrap_or(node);
+    match DmabufFeedbackBuilder::new(render_node.dev_id(), formats.clone()).build() {
+        Ok(f) => state.dmabuf_global = Some(state.dmabuf.create_global_with_default_feedback::<State>(&state.dh, &f)),
+        Err(_) => state.dmabuf_global = Some(state.dmabuf.create_global::<State>(&state.dh, formats)),
+    }
+
+    let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+    libinput.udev_assign_seat(&seat).map_err(|_| "cannot read the seat's input devices")?;
+    let input = LibinputInputBackend::new(libinput.clone());
+
+    let card = Path::new("/sys/class/drm").join(path.file_name().unwrap_or_default());
+    state.backend = Some(Backend::Udev(Udev {
+        session,
+        libinput,
+        node,
+        card,
+        drm,
+        gbm,
+        renderer,
+        screens: HashMap::new(),
+        rules: outputs::load(),
+        active: true,
+    }));
+
+    let handle = event_loop.handle();
+    handle
+        .insert_source(input, |mut event, _, state| {
+            if let InputEvent::DeviceAdded { device } = &mut event {
+                // Touchpads click with a tap, and scroll the way the page goes.
+                if device.config_tap_finger_count() > 0 {
+                    let _ = device.config_tap_set_enabled(true);
+                    let _ = device.config_scroll_set_natural_scroll_enabled(true);
+                }
+            }
+            state.process_input(event);
+        })
+        .map_err(|e| e.to_string())?;
+    handle
+        .insert_source(notifier, |event, _, state| match event {
+            SessionEvent::PauseSession => {
+                if let Some(Backend::Udev(u)) = &mut state.backend {
+                    u.active = false;
+                    u.libinput.suspend();
+                    u.drm.pause();
+                }
+            }
+            SessionEvent::ActivateSession => {
+                if let Some(Backend::Udev(u)) = &mut state.backend {
+                    if let Err(e) = u.libinput.resume() {
+                        log(format!("input did not come back: {e:?}"));
+                    }
+                    if let Err(e) = u.drm.activate(false) {
+                        log(format!("the monitors did not come back: {e}"));
+                    }
+                    for s in u.screens.values_mut() {
+                        let _ = s.compositor.reset_state();
+                        s.queued = false;
+                        s.dirty = true;
+                    }
+                    u.active = true;
+                }
+                // What changed while away: monitors plugged in or out.
+                scan(state);
+                state.redraw();
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    handle
+        .insert_source(drm_events, |event, _, state| match event {
+            DrmEvent::VBlank(crtc) => shown(state, crtc),
+            DrmEvent::Error(e) => log(format!("monitor: {e}")),
+        })
+        .map_err(|e| e.to_string())?;
+
+    let udev = UdevBackend::new(&seat).map_err(|e| e.to_string())?;
+    handle
+        .insert_source(udev, |event, _, state| {
+            // A monitor plugged in or out of the card being drawn with.
+            if let UdevEvent::Changed { device_id } = event {
+                let ours = matches!(&state.backend, Some(Backend::Udev(u)) if u.node.dev_id() == device_id);
+                if ours {
+                    scan(state);
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+
+    scan(state);
+    if let Some(o) = state.outputs().first() {
+        if let Some(g) = state.space.output_geometry(o) {
+            state.pointer = super::mid(g);
+        }
+    }
+    Ok(())
+}
+
+/// The connector's name as the kernel gives it: DP-4, HDMI-A-1.
+fn connector_name(info: &connector::Info) -> String {
+    format!("{}-{}", info.interface().as_str(), info.interface_id())
+}
+
+fn transform(rotate: Rotate, flipped: bool) -> Transform {
+    match (rotate, flipped) {
+        (Rotate::None, false) => Transform::Normal,
+        (Rotate::Quarter, false) => Transform::_90,
+        (Rotate::Half, false) => Transform::_180,
+        (Rotate::ThreeQuarters, false) => Transform::_270,
+        (Rotate::None, true) => Transform::Flipped,
+        (Rotate::Quarter, true) => Transform::Flipped90,
+        (Rotate::Half, true) => Transform::Flipped180,
+        (Rotate::ThreeQuarters, true) => Transform::Flipped270,
+    }
+}
+
+/// Bring the monitors in line with what is plugged in: light the new ones,
+/// let go of the ones unplugged, and set every one in its place.
+fn scan(state: &mut State) {
+    let Some(Backend::Udev(mut u)) = state.backend.take() else { return };
+    if u.active {
+        scan_with(state, &mut u);
+    }
+    state.backend = Some(Backend::Udev(u));
+    place(state);
+    state.redraw();
+}
+
+fn scan_with(state: &mut State, u: &mut Udev) {
+    let Ok(res) = u.drm.resource_handles() else { return };
+    let mut connected = Vec::new();
+    for &c in res.connectors() {
+        if let Ok(info) = u.drm.get_connector(c, true) {
+            if info.state() == connector::State::Connected && !info.modes().is_empty() {
+                connected.push(info);
+            }
+        }
+    }
+
+    // Unplugged monitors go.
+    let gone: Vec<crtc::Handle> =
+        u.screens.iter().filter(|(_, s)| !connected.iter().any(|i| i.handle() == s.connector)).map(|(c, _)| *c).collect();
+    for crtc in gone {
+        if let Some(s) = u.screens.remove(&crtc) {
+            log(format!("{} unplugged", s.name));
+            state.space.unmap_output(&s.output);
+            state.dh.remove_global::<State>(s.global);
+        }
+    }
+
+    for info in connected {
+        if u.screens.values().any(|s| s.connector == info.handle()) {
+            continue;
+        }
+        let name = connector_name(&info);
+        let id = edid::read(&u.card, &name);
+        let named = outputs::Named {
+            connector: name.clone(),
+            make: id.as_ref().map(|i| i.make.clone()).unwrap_or_default(),
+            model: id.as_ref().map(|i| i.model.clone()).unwrap_or_default(),
+        };
+        let rule = u.rules.iter().find(|r| r.matches(&named)).cloned();
+        if rule.as_ref().is_some_and(|r| r.off) {
+            log(format!("{name} is off, as the outputs file says"));
+            continue;
+        }
+
+        // A CRTC no other monitor drives that this connector can use.
+        let used: Vec<crtc::Handle> = u.screens.keys().copied().collect();
+        let crtc = info
+            .encoders()
+            .iter()
+            .filter_map(|e| u.drm.get_encoder(*e).ok())
+            .flat_map(|e| res.filter_crtcs(e.possible_crtcs()))
+            .find(|c| !used.contains(c));
+        let Some(crtc) = crtc else {
+            log(format!("{name}: no free display controller"));
+            continue;
+        };
+
+        let drm_modes = info.modes();
+        let modes: Vec<outputs::Mode> = drm_modes
+            .iter()
+            .map(|m| {
+                let (w, h) = m.size();
+                outputs::Mode {
+                    w: w as u32,
+                    h: h as u32,
+                    refresh: OutputMode::from(*m).refresh as u32,
+                    preferred: m.mode_type().contains(ModeTypeFlags::PREFERRED),
+                }
+            })
+            .collect();
+        let Some(chosen) = outputs::choose(&modes, rule.as_ref().and_then(|r| r.mode)) else { continue };
+        let Some(i) = modes.iter().position(|m| *m == chosen) else { continue };
+        let drm_mode = drm_modes[i];
+
+        let surface = match u.drm.create_surface(crtc, drm_mode, &[info.handle()]) {
+            Ok(s) => s,
+            Err(e) => {
+                log(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let allocator = GbmAllocator::new(u.gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+        let exporter = GbmFramebufferExporter::new(u.gbm.clone(), Some(u.node));
+        let mode = OutputMode::from(drm_mode);
+        let props = PhysicalProperties {
+            size: id.as_ref().map_or((0, 0), |i| i.mm).into(),
+            subpixel: Subpixel::Unknown,
+            make: if named.make.is_empty() { "Unknown".into() } else { named.make.clone() },
+            model: if named.model.is_empty() { name.clone() } else { named.model.clone() },
+        };
+        let output = Output::new(name.clone(), props);
+        let global = output.create_global::<State>(&state.dh);
+        let scale = rule.as_ref().and_then(|r| r.scale).unwrap_or(1.0);
+        let scale = if scale.fract() == 0.0 { Scale::Integer(scale as i32) } else { Scale::Fractional(scale) };
+        let turn = rule.as_ref().map_or(Transform::Normal, |r| transform(r.rotate, r.flipped));
+        for m in drm_modes {
+            output.add_mode(OutputMode::from(*m));
+        }
+        output.change_current_state(Some(mode), Some(turn), Some(scale), None);
+        output.set_preferred(mode);
+
+        let formats = u.renderer.egl_context().dmabuf_render_formats().clone();
+        let compositor = match Compositor::new(
+            &output,
+            surface,
+            None,
+            allocator,
+            exporter,
+            [Fourcc::Xrgb8888, Fourcc::Argb8888],
+            formats,
+            u.drm.cursor_size(),
+            Some(u.gbm.clone()),
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                log(format!("{name}: cannot draw to it: {e:?}"));
+                state.dh.remove_global::<State>(global);
+                continue;
+            }
+        };
+        let mut compositor = compositor;
+        if rule.as_ref().is_some_and(|r| r.vrr) {
+            if let Err(e) = compositor.use_vrr(true) {
+                log(format!("{name}: no variable refresh: {e:?}"));
+            }
+        }
+        log(format!(
+            "{name} ({} {}): {}x{} at {}.{:03} Hz",
+            props_name(&named.make),
+            props_name(&named.model),
+            chosen.w,
+            chosen.h,
+            chosen.refresh / 1000,
+            chosen.refresh % 1000
+        ));
+        u.screens.insert(
+            crtc,
+            Screen { output, global, compositor, connector: info.handle(), name, mode: chosen, rule, queued: false, dirty: true, pending: false },
+        );
+    }
+}
+
+fn props_name(s: &str) -> &str {
+    if s.is_empty() {
+        "?"
+    } else {
+        s
+    }
+}
+
+/// Set every monitor where the outputs file puts it, and the rest in a
+/// row to the right of them, in the order of their names.
+fn place(state: &mut State) {
+    let Some(Backend::Udev(u)) = &state.backend else { return };
+    let mut screens: Vec<&Screen> = u.screens.values().collect();
+    screens.sort_by(|a, b| a.name.cmp(&b.name));
+    let sizes: Vec<(i32, i32)> = screens
+        .iter()
+        .map(|s| {
+            let r = s.rule.as_ref();
+            outputs::logical_size(s.mode, r.map_or(Rotate::None, |r| r.rotate), r.and_then(|r| r.scale).unwrap_or(1.0))
+        })
+        .collect();
+    let placed: Vec<Option<(i32, i32)>> = screens.iter().map(|s| s.rule.as_ref().and_then(|r| r.at)).collect();
+    let at = outputs::arrange(&sizes, &placed);
+    let outputs: Vec<(Output, (i32, i32))> = screens.iter().zip(at).map(|(s, a)| (s.output.clone(), a)).collect();
+    for (o, a) in outputs {
+        o.change_current_state(None, None, None, Some(a.into()));
+        state.space.map_output(&o, a);
+        smithay::desktop::layer_map_for_output(&o).arrange();
+    }
+}
+
+/// Draw a monitor once the loop is idle, if it is not drawing already.
+pub fn schedule(state: &mut State, output: &Output) {
+    let Some(Backend::Udev(u)) = &mut state.backend else { return };
+    let Some((crtc, s)) = u.screens.iter_mut().find(|(_, s)| &s.output == output) else { return };
+    s.dirty = true;
+    if s.queued || s.pending {
+        return;
+    }
+    s.pending = true;
+    let crtc = *crtc;
+    state.handle.insert_idle(move |state| draw(state, crtc));
+}
+
+/// A monitor has shown its last frame: draw the next if anything changed.
+fn shown(state: &mut State, crtc: crtc::Handle) {
+    let Some(Backend::Udev(u)) = &mut state.backend else { return };
+    let Some(s) = u.screens.get_mut(&crtc) else { return };
+    if let Err(e) = s.compositor.frame_submitted() {
+        log(format!("{}: {e:?}", s.name));
+    }
+    s.queued = false;
+    let output = s.output.clone();
+    if s.dirty {
+        draw(state, crtc);
+    } else {
+        render::send_frames(state, &output);
+    }
+}
+
+fn draw(state: &mut State, crtc: crtc::Handle) {
+    let Some(Backend::Udev(mut u)) = state.backend.take() else { return };
+    let mut idle_frames = None;
+    if let Some(s) = u.screens.get_mut(&crtc) {
+        s.pending = false;
+        if u.active && !s.queued && s.dirty {
+            s.dirty = false;
+            let output = s.output.clone();
+            let elements = render::elements(state, &mut u.renderer, &output, true);
+            match s.compositor.render_frame(&mut u.renderer, &elements, render::CLEAR, FrameFlags::DEFAULT) {
+                Ok(frame) => {
+                    if frame.is_empty {
+                        // Nothing to show: the programs are told the frame
+                        // passed when the monitor would have shown it.
+                        idle_frames = Some((output.clone(), s.mode.refresh));
+                    } else {
+                        match s.compositor.queue_frame(()) {
+                            Ok(()) => s.queued = true,
+                            Err(e) => log(format!("{}: {e:?}", s.name)),
+                        }
+                    }
+                }
+                Err(e) => log(format!("{}: cannot draw: {e:?}", s.name)),
+            }
+            if s.queued {
+                let o = output.clone();
+                state.backend = Some(Backend::Udev(u));
+                render::send_frames(state, &o);
+                return;
+            }
+        }
+    }
+    state.backend = Some(Backend::Udev(u));
+    if let Some((output, mhz)) = idle_frames {
+        let period = Duration::from_micros(1_000_000_000 / u64::from(mhz.max(1000)));
+        let _ = state.handle.insert_source(Timer::from_duration(period), move |_, _, state| {
+            render::send_frames(state, &output);
+            TimeoutAction::Drop
+        });
+    }
+}

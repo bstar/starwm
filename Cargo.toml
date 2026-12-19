@@ -34,7 +34,20 @@ ttf-parser = "0.25"
 # Windows XP's text: TrueType fonts hinted by their own instructions, as GDI did.
 skrifa = "0.46"
 # `starwm wayland`: the compositor half, and a client of the host session.
-smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"] }
+smithay = { version = "0.7", default-features = false, features = [
+    "wayland_frontend",
+    "desktop",
+    "renderer_gl",
+    "backend_drm",
+    "backend_gbm",
+    "backend_egl",
+    "backend_libinput",
+    "backend_udev",
+    "backend_session_libseat",
+    "backend_winit",
+] }
+# `starwm session`: the pointer's pictures from the cursor theme.
+xcursor = "0.3"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 calloop-wayland-source = "0.4"
