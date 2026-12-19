@@ -21,6 +21,7 @@ use starwm::wl::deskhost::{suggest_scale, Key, Shell, Vt};
 use starwm::wl::*;
 
 pub mod draw;
+pub mod launcher;
 pub mod palette;
 
 use draw::{fit, measure, Cv, Font};
@@ -60,6 +61,8 @@ enum Act {
     Menu,
     Scheme(usize),
     Palette(usize),
+    /// A row of the launcher, by the item it shows.
+    Pick(usize),
     Pin,
     Minimize,
     Maximize,
@@ -72,6 +75,9 @@ enum Hit {
     Bar,
     Dock,
     Menu,
+    Launcher,
+    /// What is behind the launcher while it is up: everything else.
+    Scrim,
     Title(WlSurface),
     Grip(WlSurface),
 }
@@ -282,8 +288,16 @@ pub struct Desk {
     ground: Option<(i32, i32, u32, u32, u32)>,
     clock: (String, String),
     ticked: Instant,
-    /// The Wayland display programs started from here are given.
-    pub display: String,
+    /// The launcher, while it is up.
+    launcher: Option<launcher::Launcher>,
+    launch: Layer,
+    launch_key: String,
+    launch_zones: Vec<Zone>,
+    scrim: Layer,
+    /// Keys taken that are still to be acted on.
+    typed: Vec<u32>,
+    /// Counts the keys held: one that repeats stops when it moves on.
+    held: u64,
 }
 
 impl Desk {
@@ -321,7 +335,13 @@ impl Desk {
             ground: None,
             clock: now(),
             ticked: Instant::now(),
-            display: String::new(),
+            launcher: None,
+            launch: Layer::new(host),
+            launch_key: String::new(),
+            launch_zones: Vec::new(),
+            scrim: Layer::new(host),
+            typed: Vec::new(),
+            held: 0,
         }
     }
 }
@@ -348,6 +368,28 @@ fn zone_at(zones: &[Zone], x: f64, y: f64) -> Option<Act> {
 
 fn title_of(surface: &WlSurface) -> String {
     compositor::with_states(surface, |s| s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().title.clone())).unwrap_or_default()
+}
+
+/// In the keys still to be acted on: the launcher, put up or away, and a
+/// terminal. No key has these for its symbol.
+const KEY_LAUNCHER: u32 = 1;
+const KEY_TERMINAL: u32 = 2;
+const SPACE: u32 = 0x20;
+const RETURN: u32 = 0xff0d;
+
+/// A key that only changes what the others mean.
+fn modifier(sym: u32) -> bool {
+    (0xffe1..=0xffee).contains(&sym) || (0xfe01..=0xfe13).contains(&sym) || sym == 0xff7e || sym == 0xff7f
+}
+
+/// A shell line that starts the terminal, with something to run in it or
+/// with its own shell.
+fn terminal_line(chosen: Option<&str>, run: Option<&str>) -> String {
+    let run = run.map(|r| format!(" -e sh -c '{}'", r.replace('\'', "'\\''"))).unwrap_or_default();
+    match chosen {
+        Some(t) => format!("{t}{run}"),
+        None => format!("for t in kitty \"$TERMINAL\" foot alacritty ghostty; do command -v \"$t\" >/dev/null && exec \"$t\"{run}; done"),
+    }
 }
 
 /// The key that asks for something of the desktop, with Ctrl and Alt held.
@@ -683,6 +725,12 @@ trait Ext {
     fn desk_maximize(&mut self, surface: &WlSurface, on: Option<bool>);
     fn desk_commit(&mut self, surface: &WlSurface);
     fn desk_spot(&self, surface: &WlSurface, x: i32, y: i32) -> (i32, i32);
+    fn launcher_around(&self) -> launcher::Around;
+    fn launcher_toggle(&mut self);
+    fn launcher_key(&mut self, sym: u32);
+    fn launcher_repeat(&mut self, sym: u32);
+    fn launcher_go(&mut self, i: usize);
+    fn desk_terminal(&mut self, run: Option<&str>);
 }
 
 impl Ext for State {
@@ -861,9 +909,7 @@ impl Ext for State {
         if self._fractional.is_none() {
             self._fractional = Some(FractionalScaleManagerState::new::<State>(&self.dh));
         }
-        let mut d = Desk::new(&self.host);
-        d.display = self.display_name.clone();
-        desk!(self) = Some(Box::new(d));
+        desk!(self) = Some(Box::new(Desk::new(&self.host)));
         if self.host.root_scale.is_none() {
             self.host.root_scale = self.host.fractional.as_ref().map(|f| f.get_fractional_scale(&self.host.root, &self.host.qh, ()));
         }
@@ -1132,6 +1178,29 @@ impl Ext for State {
             d.menu_key.clear();
         }
 
+        // The launcher, over everything, and what dims the rest.
+        if let Some(l) = &d.launcher {
+            let hover = match on(&d.hover, &d.launch) {
+                Some(Act::Pick(i)) => Some(i),
+                _ => None,
+            };
+            let w = launcher::WIDTH.min(sw - 32).max(240);
+            let key = format!("{s}|{w}|{}|{hover:?}|{}", l.rev, pal.acc ^ pal.panel ^ pal.fg);
+            if key != d.launch_key {
+                let (cv, h, zones) = launcher::draw(&pal, s, w, l, hover);
+                d.launch.show(host, &cv, w, h);
+                d.launch_zones = zones.into_iter().map(|(at, i)| (at, Act::Pick(i))).collect();
+                d.launch_key = key;
+            }
+            d.scrim.solid(host, 0x5900_0000, sw, sh);
+            d.scrim.put(0, 0);
+            d.launch.put((sw - w) / 2, (sh / 5).max(BAR + 24));
+        } else if !d.launch_key.is_empty() {
+            d.launch.hide();
+            d.scrim.hide();
+            d.launch_key.clear();
+        }
+
         // The order of it all: windows with their frames, the bar and the
         // dock over them, and over those a window that has the whole screen.
         let mut order: Vec<(HSub, HSurface)> = Vec::new();
@@ -1152,6 +1221,8 @@ impl Ext for State {
         order.push((d.dock.sub.clone(), d.dock.surface.clone()));
         order.push((d.menu.sub.clone(), d.menu.surface.clone()));
         order.extend(over);
+        order.push((d.scrim.sub.clone(), d.scrim.surface.clone()));
+        order.push((d.launch.sub.clone(), d.launch.surface.clone()));
         let ids: Vec<HostId> = order.iter().map(|(_, s)| s.id()).collect();
         if ids != d.stack {
             for pair in order.windows(2) {
@@ -1165,6 +1236,10 @@ impl Ext for State {
         d.hits.insert(d.dock.id(), Hit::Dock);
         if d.menu_open {
             d.hits.insert(d.menu.id(), Hit::Menu);
+        }
+        if d.launcher.is_some() {
+            d.hits.insert(d.scrim.id(), Hit::Scrim);
+            d.hits.insert(d.launch.id(), Hit::Launcher);
         }
         for f in d.frames.values() {
             d.hits.insert(f.title.id(), Hit::Title(f.surface.clone()));
@@ -1202,6 +1277,11 @@ impl Ext for State {
                     hover = zone_at(&d.menu_zones, px, py).map(|a| (id, a));
                     shape = Some(Shape::Default);
                 }
+                Some(Hit::Launcher) => {
+                    hover = zone_at(&d.launch_zones, px, py).map(|a| (id, a));
+                    shape = Some(Shape::Default);
+                }
+                Some(Hit::Scrim) => shape = Some(Shape::Default),
                 Some(Hit::Title(s)) => {
                     hover = d.frames.get(&s.id()).and_then(|f| zone_at(&f.zones, px, py)).map(|a| (id, a));
                     shape = Some(Shape::Default);
@@ -1265,6 +1345,12 @@ impl Ext for State {
             if !stays {
                 (d.menu_open, d.dirty) = (false, true);
             }
+        }
+        if d.launcher.is_some() && !matches!(over.as_ref().and_then(|id| d.hits.get(id)), Some(Hit::Launcher)) {
+            // A press anywhere else puts the launcher away, and is no more.
+            (d.launcher, d.dirty, d.swallow) = (None, true, true);
+            d.held += 1;
+            return true;
         }
         let Some(id) = over else { return false };
         let Some(hit) = d.hits.get(&id).cloned() else { return false };
@@ -1337,10 +1423,8 @@ impl Ext for State {
                     self.desk_show(&surface);
                 }
             }
-            (Act::Run, _) => {
-                let terminal = desk!(self).as_ref().and_then(|d| d.cfg.terminal.clone());
-                self.desk_run(terminal.as_deref().unwrap_or("for t in kitty \"$TERMINAL\" foot alacritty ghostty; do command -v \"$t\" >/dev/null && exec \"$t\"; done"));
-            }
+            (Act::Run, _) => self.launcher_toggle(),
+            (Act::Pick(i), _) => self.launcher_go(i),
             (Act::Launch(i), _) => {
                 if let Some(command) = desk!(self).as_ref().and_then(|d| d.cfg.dock.get(i)).map(|(_, c)| c.clone()) {
                     self.desk_run(&command);
@@ -1389,12 +1473,11 @@ impl Ext for State {
 
     /// Start a program on this desktop, by a shell command.
     fn desk_run(&mut self, command: &str) {
-        let Some(d) = &desk!(self) else { return };
         // The shell leaves it running and goes, so nothing is left to wait for.
         let started = std::process::Command::new("sh")
             .arg("-c")
             .arg(format!("( {command} ) </dev/null >/dev/null 2>&1 &"))
-            .env("WAYLAND_DISPLAY", &d.display)
+            .env("WAYLAND_DISPLAY", &self.display_name)
             .env_remove("DISPLAY")
             .status();
         if let Err(e) = started {
@@ -1410,7 +1493,127 @@ impl Ext for State {
                 }
             }
             Key::Workspace(n) => self.desk_workspace(n),
-            Key::Release => {}
+            // With a key of ours go the ones taken with nothing done yet:
+            // doing it is left until the keyboard is no longer in hand.
+            Key::Release => {
+                let typed = desk!(self).as_mut().map(|d| std::mem::take(&mut d.typed)).unwrap_or_default();
+                for sym in typed {
+                    match sym {
+                        KEY_LAUNCHER => self.launcher_toggle(),
+                        KEY_TERMINAL => self.desk_terminal(None),
+                        sym => {
+                            self.launcher_key(sym);
+                            self.launcher_repeat(sym);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Start the terminal, with something to run in it or with its shell.
+    fn desk_terminal(&mut self, run: Option<&str>) {
+        let chosen = desk!(self).as_ref().and_then(|d| d.cfg.terminal.clone());
+        self.desk_run(&terminal_line(chosen.as_deref(), run));
+    }
+
+    /// What of the desktop the launcher can be asked for.
+    fn launcher_around(&self) -> launcher::Around {
+        launcher::Around {
+            windows: self.windows.iter().map(|w| (w.shell.slot, title_of(w.toplevel.wl_surface()))).collect(),
+            palettes: palette::NAMES.iter().map(|n| capital(n)).collect(),
+            schemes: starwm::scheme::SCHEMES.iter().map(|s| s.name.to_string()).collect(),
+            workspaces: WORKSPACES,
+        }
+    }
+
+    /// Put the launcher up, or away.
+    fn launcher_toggle(&mut self) {
+        let around = self.launcher_around();
+        let Some(d) = &mut desk!(self) else { return };
+        d.launcher = match d.launcher.take() {
+            Some(_) => None,
+            None => {
+                let mut l = launcher::Launcher::new();
+                l.refresh(&around);
+                Some(l)
+            }
+        };
+        (d.menu_open, d.dirty) = (false, true);
+        d.held += 1;
+    }
+
+    /// A key typed at the launcher.
+    fn launcher_key(&mut self, sym: u32) {
+        let around = self.launcher_around();
+        let Some(d) = &mut desk!(self) else { return };
+        let Some(l) = &mut d.launcher else { return };
+        d.dirty = true;
+        match sym {
+            0xff1b => d.launcher = None,
+            RETURN | 0xff8d => {
+                let i = l.sel;
+                self.launcher_go(i);
+            }
+            0xff52 | 0xfe20 => l.step(-1),
+            0xff54 | 0xff09 => l.step(1),
+            0xff55 => l.step(-l.page()),
+            0xff56 => l.step(l.page()),
+            0xff08 => {
+                if l.query.pop().is_some() {
+                    l.refresh(&around);
+                }
+            }
+            sym => {
+                let c = char::from_u32(smithay::input::keyboard::xkb::keysym_to_utf32(sym.into())).filter(|c| !c.is_control());
+                if let Some(c) = c {
+                    l.query.push(c);
+                    l.refresh(&around);
+                }
+            }
+        }
+    }
+
+    /// Have a key that stays down be typed again and again: no one else
+    /// repeats the keys taken here.
+    fn launcher_repeat(&mut self, sym: u32) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let Some(d) = &mut desk!(self) else { return };
+        d.held += 1;
+        let held = d.held;
+        if d.launcher.is_none() || matches!(sym, RETURN | 0xff8d | 0xff1b) {
+            return;
+        }
+        let Some(handle) = &self.loop_handle else { return };
+        let again = handle.insert_source(Timer::from_duration(Duration::from_millis(380)), move |_, _, state: &mut State| {
+            if !desk!(state).as_ref().is_some_and(|d| d.held == held && d.launcher.is_some()) {
+                return TimeoutAction::Drop;
+            }
+            state.launcher_key(sym);
+            TimeoutAction::ToDuration(Duration::from_millis(36))
+        });
+        if let Err(e) = again {
+            eprintln!("starwm: key repeat: {e}");
+        }
+    }
+
+    /// Do what an item of the launcher is for, and put the launcher away.
+    fn launcher_go(&mut self, i: usize) {
+        let Some(d) = &mut desk!(self) else { return };
+        let Some(mut l) = d.launcher.take() else { return };
+        d.dirty = true;
+        d.held += 1;
+        let layer = d.bar.id();
+        let Some(item) = l.items.get(i).cloned() else { return };
+        l.picked(&item.id);
+        match item.go {
+            launcher::Go::Exec { command, terminal: true } => self.desk_terminal(Some(&command)),
+            launcher::Go::Exec { command, .. } | launcher::Go::Shell(command) => self.desk_run(&command),
+            launcher::Go::Terminal => self.desk_terminal(None),
+            launcher::Go::Window(slot) => self.desk_key(Key::Slot(slot)),
+            launcher::Go::Workspace(n) => self.desk_workspace(n),
+            launcher::Go::Palette(i) => self.desk_act(Act::Palette(i), &layer),
+            launcher::Go::Scheme(i) => self.desk_act(Act::Scheme(i), &layer),
         }
     }
 
@@ -1419,7 +1622,21 @@ impl Ext for State {
     fn desk_takes(&mut self, code: u32, sym: u32, pressed: bool, held: bool) -> Option<Key> {
         let d = desk!(self).as_mut()?;
         if !pressed {
+            d.held += 1;
             return d.keys.remove(&code).then_some(Key::Release);
+        }
+        // The launcher, while it is up, has every key but the ones that
+        // only change what the others mean.
+        let ours = match (d.launcher.is_some(), held, sym) {
+            (_, true, SPACE) => Some(KEY_LAUNCHER),
+            (false, true, RETURN) => Some(KEY_TERMINAL),
+            (true, _, sym) if !modifier(sym) => Some(sym),
+            _ => None,
+        };
+        if let Some(sym) = ours {
+            d.keys.insert(code);
+            d.typed.push(sym);
+            return Some(Key::Release);
         }
         let key = held.then(|| key(sym)).flatten()?;
         d.keys.insert(code);
@@ -1528,6 +1745,18 @@ impl Ext for State {
             return;
         }
         let Some(i) = self.windows.iter().position(|w| w.toplevel.wl_surface() == surface) else { return };
+        // Before it is first told anything, a program can be told the size
+        // to open at.
+        let toplevel = &self.windows[i].toplevel;
+        if !toplevel.is_initial_configure_sent() {
+            let app = compositor::with_states(surface, |s| s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone())).unwrap_or_default();
+            let sizes = desk_ref!(self).as_ref().map(|d| d.cfg.sizes.clone()).unwrap_or_default();
+            let (_, _, ww, wh) = self.desk_work();
+            if let Some((w, h)) = opening_size(&sizes, &app) {
+                let size = (w.min(ww - 96).max(160), h.min(wh - TITLE - 48).max(120));
+                toplevel.with_pending_state(|s| s.size = s.size.or(Some(size.into())));
+            }
+        }
         let seen = self.bounds(surface).map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h));
         if self.windows[i].shell.seen != seen {
             self.windows[i].shell.seen = seen;
@@ -1544,6 +1773,13 @@ impl Ext for State {
     }
 }
 
+/// The size a program's windows open at, when it is not left to pick one:
+/// what the config says for it, and for kitty, which opens small, a size
+/// to work at.
+fn opening_size(sizes: &[(String, (i32, i32))], app: &str) -> Option<(i32, i32)> {
+    sizes.iter().find(|(a, _)| a.eq_ignore_ascii_case(app)).map(|s| s.1).or((app == "kitty").then_some((1200, 760)))
+}
+
 /// Take the desktop down for another build of it to take up: the windows
 /// stay as they are, and what only the desktop knew is said in words.
 fn suspend(state: &mut State) -> String {
@@ -1555,7 +1791,6 @@ fn suspend(state: &mut State) -> String {
 fn resume(state: &mut State, kept: &str) {
     let mut words = kept.split_whitespace();
     let mut d = Desk::new(&state.host);
-    d.display = state.display_name.clone();
     d.workspace = words.next().and_then(|w| w.parse().ok()).filter(|n| *n < WORKSPACES).unwrap_or(0);
     d.scale = words.next().and_then(|w| w.parse().ok()).unwrap_or(state.scale);
     state.scale = d.scale;
@@ -1683,22 +1918,3 @@ mod tests {
         assert!(key(0xff0d).is_none());
     }
 }
-        // Before it is first told anything, a program can be told the size
-        // to open at.
-        let toplevel = &self.windows[i].toplevel;
-        if !toplevel.is_initial_configure_sent() {
-            let app = compositor::with_states(surface, |s| s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone())).unwrap_or_default();
-            let sizes = desk_ref!(self).as_ref().map(|d| d.cfg.sizes.clone()).unwrap_or_default();
-            let (_, _, ww, wh) = self.desk_work();
-            if let Some((w, h)) = opening_size(&sizes, &app) {
-                let size = (w.min(ww - 96).max(160), h.min(wh - TITLE - 48).max(120));
-                toplevel.with_pending_state(|s| s.size = s.size.or(Some(size.into())));
-            }
-        }
-/// The size a program's windows open at, when it is not left to pick one:
-/// what the config says for it, and for kitty, which opens small, a size
-/// to work at.
-fn opening_size(sizes: &[(String, (i32, i32))], app: &str) -> Option<(i32, i32)> {
-    sizes.iter().find(|(a, _)| a.eq_ignore_ascii_case(app)).map(|s| s.1).or((app == "kitty").then_some((1200, 760)))
-}
-
