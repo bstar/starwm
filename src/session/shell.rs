@@ -70,6 +70,10 @@ impl CompositorHandler for State {
         }
         self.popups.commit(surface);
         self.initial_configure(surface);
+        if matches!(&self.cursor, CursorImageStatus::Surface(s) if s == surface) {
+            self.redraw_cursor(self.pointer);
+            return;
+        }
         if let Some(rect) = previous.filter(|r| self.desktop_leaf(surface) == Some(*r)) {
             // A stable video buffer cannot damage a different head. Moves,
             // unmaps and parent commits still invalidate the complete tree.
@@ -163,6 +167,7 @@ impl State {
     }
 
     pub fn focus(&mut self, window: Option<&Window>) {
+        if self.lock.active { return; }
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
         if let Some(w) = window {
             self.space.raise_element(w, true);
@@ -569,7 +574,7 @@ impl SeatHandler for State {
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor = image;
-        self.redraw();
+        self.redraw_cursor(self.pointer);
     }
 }
 

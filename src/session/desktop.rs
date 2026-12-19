@@ -8,6 +8,8 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use std::os::unix::net::UnixStream;
 
 pub struct Link {
+    pub(crate) inhibit: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) portal: Option<Sender<capture::Request>>,
     pub stream: UnixStream,
     pub initial: Vec<Monitor>,
     pub changes: Channel<Vec<Monitor>>,
@@ -52,6 +54,7 @@ impl State {
     }
 
     pub fn layout_changed(&mut self) {
+        self.resize_lock();
         let screens = self.monitors();
         if screens.is_empty() {
             if let Some(d) = &mut self.desktop {
@@ -78,12 +81,16 @@ impl State {
     pub fn start_desktop(&mut self, command: Vec<String>, native: bool) -> Res<std::thread::JoinHandle<Res<()>>> {
         let (server, stream) = UnixStream::pair().map_err(|e| e.to_string())?;
         self.dh.insert_client(server, Arc::new(ClientState::default())).map_err(|e| e.to_string())?;
+        let portal = if native || (matches!(self.backend, Some(Backend::Winit(_))) && std::env::var_os("STARWM_TEST_PORTAL").is_some()) {
+            Some(capture::channel(self)?)
+        } else { None };
         let (tx, changes) = channel();
         let initial = self.monitors();
         if initial.is_empty() {
             return Err("no enabled monitors".into());
         }
         self.desktop = Some(Desktop { tx, last: initial.clone() });
+        let inhibit = self.inhibit.clone();
         let signal = self.signal.clone();
         let autostart = !matches!(self.backend, Some(Backend::Embedded(_)));
         std::thread::Builder::new()
@@ -97,8 +104,9 @@ impl State {
                     }
                 }
                 let _stop = Stop(signal);
-                crate::wl::run_on(&command, Some(Link { stream, initial, changes, native, autostart }))
+                crate::wl::run_on(&command, Some(Link { inhibit, portal, stream, initial, changes, native, autostart }))
             })
             .map_err(|e| e.to_string())
     }
 }
+pub(crate) use super::capture::start_portal;

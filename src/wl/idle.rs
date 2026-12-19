@@ -11,11 +11,12 @@ pub(super) struct Idle {
     _manager: IdleInhibitManagerState,
     pub notify: IdleNotifierState<State>,
     inhibited: Vec<WlSurface>,
+    native: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Idle {
-    pub fn new(dh: &DisplayHandle, handle: LoopHandle<'static, State>) -> Self {
-        Self { _manager: IdleInhibitManagerState::new::<State>(dh), notify: IdleNotifierState::new(dh, handle), inhibited: Vec::new() }
+    pub fn new(dh: &DisplayHandle, handle: LoopHandle<'static, State>, native: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self { native, _manager: IdleInhibitManagerState::new::<State>(dh), notify: IdleNotifierState::new(dh, handle), inhibited: Vec::new() }
     }
 }
 
@@ -49,6 +50,7 @@ impl State {
                 && self.screens.iter().any(|o| crate::monitors::overlap(o.rect, rect) > 0)
         });
         if self.idle.notify.is_inhibited() != inhibited {
+            self.idle.native.store(inhibited, std::sync::atomic::Ordering::Relaxed);
             self.idle.notify.set_is_inhibited(inhibited);
         }
     }

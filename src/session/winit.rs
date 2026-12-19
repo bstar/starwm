@@ -83,6 +83,8 @@ fn draw(state: &mut State) {
         Ok(true) => {
             if let Err(e) = w.backend.submit(None) {
                 log(format!("cannot show the frame: {e}"));
+            } else {
+                state.lock.confirm();
             }
         }
         Ok(false) => {}

@@ -10,10 +10,12 @@
 //! inside another Wayland session (or with `--window`) it runs in a window
 //! of that session instead, to try it without logging out.
 
+mod capture;
 pub mod desktop;
 pub mod edid;
 pub mod embedded;
 pub mod input;
+mod lock;
 pub mod outputs;
 pub mod render;
 pub mod shell;
@@ -87,6 +89,11 @@ pub struct Drag {
 }
 
 pub struct State {
+    sleep_after: Option<Duration>,
+    last_activity: Instant,
+    inhibit: Arc<std::sync::atomic::AtomicBool>,
+    capture: capture::Capture,
+    pub lock: lock::Lock,
     pub dh: DisplayHandle,
     pub handle: LoopHandle<'static, State>,
     pub signal: LoopSignal,
@@ -133,6 +140,7 @@ pub struct State {
 
 #[derive(Default)]
 pub struct ClientState {
+    locker: bool,
     pub compositor: CompositorClientState,
 }
 
@@ -360,6 +368,12 @@ pub fn run(args: &[String]) -> Res<()> {
     seat.add_pointer();
 
     let mut state = State {
+        sleep_after: std::env::var("STARWM_SLEEP_SECONDS").ok()
+            .and_then(|v| v.parse::<u64>().ok()).filter(|s| *s > 0).map(Duration::from_secs),
+        last_activity: Instant::now(),
+        inhibit: Arc::default(),
+        capture: capture::Capture::default(),
+        lock: lock::Lock::new(&dh),
         handle: event_loop.handle(),
         signal: event_loop.get_signal(),
         socket: socket_name.clone(),
@@ -437,6 +451,14 @@ pub fn run(args: &[String]) -> Res<()> {
     event_loop
         .handle()
         .insert_source(smithay::reexports::calloop::timer::Timer::from_duration(Duration::from_secs(1)), |_, _, state| {
+            state.maintain_lock();
+            if let Some(timeout) = state.sleep_after {
+                if !state.lock.active && (state.inhibit.load(std::sync::atomic::Ordering::Relaxed) || state.capture.sharing()) {
+                    state.last_activity = Instant::now();
+                } else if state.last_activity.elapsed() >= timeout {
+                    udev::power(state, false);
+                }
+            }
             state.space.refresh();
             state.popups.cleanup();
             smithay::reexports::calloop::timer::TimeoutAction::ToDuration(Duration::from_secs(1))
@@ -451,6 +473,7 @@ pub fn run(args: &[String]) -> Res<()> {
             if let Some(p) = &mut pump {
                 embedded::pump(p, state);
             }
+            state.lock_focus();
             state.space.refresh();
             state.popups.cleanup();
             let _ = state.dh.flush_clients();

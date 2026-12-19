@@ -61,6 +61,8 @@ pub struct Screen {
     pending: bool,
     // At most one fallback wakeup when a callback-only commit does not flip.
     idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
+    last_flip: Option<std::time::Instant>,
+    failures: u8,
     trace: bool,
     queued_at: Option<std::time::Instant>,
 }
@@ -76,9 +78,14 @@ pub struct Udev {
     screens: HashMap<crtc::Handle, Screen>,
     rules: Vec<Rule>,
     active: bool,
+    asleep: bool,
 }
 
 impl Udev {
+    pub(super) fn can_capture(&self) -> bool {
+        self.active && !self.asleep
+    }
+
     pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
         Some(&mut self.renderer)
     }
@@ -134,6 +141,7 @@ pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<(
         screens: HashMap::new(),
         rules: outputs::load(),
         active: true,
+        asleep: false,
     }));
 
     let handle = event_loop.handle();
@@ -152,6 +160,7 @@ pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<(
     handle
         .insert_source(notifier, |event, _, state| match event {
             SessionEvent::PauseSession => {
+                state.capture.invalidate();
                 if let Some(Backend::Udev(u)) = &mut state.backend {
                     u.active = false;
                     u.libinput.suspend();
@@ -171,6 +180,8 @@ pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<(
                         s.queued = false;
                         s.dirty = true;
                     }
+                    state.last_activity = std::time::Instant::now();
+                    u.asleep = false;
                     u.active = true;
                 }
                 // What changed while away: monitors plugged in or out.
@@ -370,7 +381,7 @@ fn scan_with(state: &mut State, u: &mut Udev) {
         ));
         u.screens.insert(
             crtc,
-            Screen { output, global, compositor, connector: info.handle(), name, mode: chosen, rule, queued: false, dirty: true, pending: false, idle_timer: None, queued_at: None, trace: std::env::var_os("STARWM_WL_STATS").is_some() },
+            Screen { output, global, compositor, connector: info.handle(), name, mode: chosen, rule, queued: false, dirty: true, pending: false, idle_timer: None, last_flip: None, failures: 0, queued_at: None, trace: std::env::var_os("STARWM_WL_STATS").is_some() },
         );
     }
 }
@@ -406,12 +417,45 @@ fn place(state: &mut State) {
     }
 }
 
+/// DPMS keeps the layout and clients mapped. Only physical input wakes it.
+pub fn power(state: &mut State, awake: bool) {
+    let Some(Backend::Udev(u)) = &mut state.backend else { return };
+    let asleep = !awake;
+    if !u.active || u.asleep == asleep { return; }
+    u.asleep = asleep;
+    if !awake { state.capture.invalidate(); }
+    for screen in u.screens.values_mut() {
+        if let Some(timer) = screen.idle_timer.take() { state.handle.remove(timer); }
+        if !awake {
+            if let Err(e) = screen.compositor.clear() {
+                log(format!("{}: blank failed: {e:?}", screen.name));
+                continue;
+            }
+        } else {
+            screen.compositor.reset_buffers();
+        }
+        screen.queued = false;
+        screen.queued_at = None;
+        screen.last_flip = None;
+        screen.dirty = true;
+    }
+    if awake { state.redraw(); }
+}
+
+fn callback_delay(interval: Duration, elapsed: Option<Duration>) -> Duration {
+    elapsed.filter(|t| *t < interval).map_or(interval, |t| interval - t)
+}
+
+fn retry_delay(failures: u8) -> Option<Duration> {
+    (1..=5).contains(&failures).then(|| Duration::from_millis(16 << (failures - 1)))
+}
+
 /// Draw a monitor once the loop is idle, if it is not drawing already.
 pub fn schedule(state: &mut State, output: &Output) {
     let Some(Backend::Udev(u)) = &mut state.backend else { return };
     let Some((crtc, s)) = u.screens.iter_mut().find(|(_, s)| &s.output == output) else { return };
     s.dirty = true;
-    if s.queued || s.pending {
+    if u.asleep || s.queued || s.pending {
         return;
     }
     s.pending = true;
@@ -428,6 +472,8 @@ fn period(mhz: u32) -> Duration {
 fn shown(state: &mut State, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
     let Some(Backend::Udev(u)) = &mut state.backend else { return };
     let Some(s) = u.screens.get_mut(&crtc) else { return };
+    if u.asleep || !s.queued { return; }
+    s.last_flip = Some(std::time::Instant::now());
     let elapsed = s.queued_at.take().map(|t| t.elapsed().as_micros());
     match s.compositor.frame_submitted() {
         Ok(Some(mut feedback)) => {
@@ -479,9 +525,10 @@ fn draw(state: &mut State, crtc: crtc::Handle) {
 
     if let Some(s) = u.screens.get_mut(&crtc) {
         s.pending = false;
-        if u.active && !s.queued && s.dirty {
+        if u.active && !u.asleep && !s.queued && s.dirty {
             s.dirty = false;
             let output = s.output.clone();
+            let mut failed = false;
             let start = s.trace.then(std::time::Instant::now);
             let elements = render::elements(state, &mut u.renderer, &output, true);
             match s
@@ -508,11 +555,11 @@ fn draw(state: &mut State, crtc: crtc::Handle) {
                         if s.idle_timer.is_none() {
                             s.idle_timer = state
                                 .handle
-                                .insert_source(Timer::from_duration(period(s.mode.refresh)), move |_, _, state| {
+                                .insert_source(Timer::from_duration(callback_delay(period(s.mode.refresh), s.last_flip.map(|t| t.elapsed()))), move |_, _, state| {
                                     if let Some(Backend::Udev(u)) = &mut state.backend {
                                         if let Some(screen) = u.screens.get_mut(&crtc).filter(|s| s.output == output) {
                                             screen.idle_timer = None;
-                                            if u.active && !screen.queued {
+                                            if u.active && !u.asleep && !screen.queued {
                                                 render::send_frames(state, &output);
                                             }
                                         }
@@ -531,20 +578,67 @@ fn draw(state: &mut State, crtc: crtc::Handle) {
                                 s.queued = true;
                                 s.queued_at = s.trace.then(std::time::Instant::now);
                             }
-                            Err(e) => log(format!("{}: {e:?}", s.name)),
+                            Err(e) => { failed = true; log(format!("{}: {e:?}", s.name)); },
                         }
                     }
                 }
-                Err(e) => log(format!("{}: cannot draw: {e:?}", s.name)),
+                Err(e) => { failed = true; log(format!("{}: cannot draw: {e:?}", s.name)); }
+            }
+            if failed {
+                s.compositor.reset_buffer_ages();
+                s.failures = s.failures.saturating_add(1);
+                if let Some(delay) = retry_delay(s.failures) {
+                    let head = s.output.clone();
+                    let generation = s.failures;
+                    let _ = state.handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
+                        if let Some(Backend::Udev(u)) = &state.backend {
+                            if u.active && u.screens.get(&crtc).is_some_and(|s| s.output == head && s.failures == generation) {
+                                schedule(state, &head);
+                            }
+                        }
+                        TimeoutAction::Drop
+                    });
+                }
+            } else {
+                s.failures = 0;
             }
         }
     }
     state.backend = Some(Backend::Udev(u));
 }
 
+pub(super) fn blank_for_lock(state: &mut State) -> bool {
+    let Some(Backend::Udev(u)) = &mut state.backend else { return false };
+    if !u.active { return false; }
+    let mut ok = true;
+    for s in u.screens.values_mut() {
+        if let Err(e) = s.compositor.clear() {
+            log(format!("{}: lock blank failed: {e:?}", s.name));
+            ok = false;
+        } else {
+            s.queued = false;
+            s.compositor.reset_buffers();
+            s.dirty = true;
+        }
+    }
+    ok
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callbacks_follow_the_last_flip_and_retries_stop() {
+        let interval = period(143_988);
+        assert_eq!(callback_delay(interval, None), interval);
+        assert_eq!(callback_delay(interval, Some(interval / 2)), interval - interval / 2);
+        assert_eq!(callback_delay(interval, Some(interval * 5)), interval);
+        assert_eq!(retry_delay(1), Some(Duration::from_millis(16)));
+        assert_eq!(retry_delay(5), Some(Duration::from_millis(256)));
+        assert_eq!(retry_delay(6), None);
+        assert_eq!(retry_delay(255), None);
+    }
 
     #[test]
     fn fractional_output_periods_are_in_nanoseconds() {

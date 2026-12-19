@@ -120,6 +120,12 @@ pub fn elements(state: &mut State, renderer: &mut GlesRenderer, output: &Output,
     let mut out: Vec<Element> = Vec::new();
     let Some(geo) = state.space.output_geometry(output) else { return out };
     let scale = output.current_scale().fractional_scale();
+    if state.lock.active {
+        if let Some(surface) = state.lock.surface(output) {
+            out.extend(render_elements_from_surface_tree::<_, Element>(renderer, surface, (0,0), scale, 1.0, Kind::Unspecified));
+        }
+        return out;
+    }
     if with_cursor && geo.to_f64().contains(state.pointer) {
         let at = state.pointer - geo.loc.to_f64();
         match &state.cursor {
@@ -251,6 +257,12 @@ pub fn feedback(state: &State, output: &Output, states: &RenderElementStates) ->
 
 pub fn send_frames(state: &State, output: &Output) {
     let now = state.started.elapsed();
+    if state.lock.active {
+        if let Some(surface) = state.lock.surface(output) {
+            smithay::desktop::utils::send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
+        }
+        return;
+    }
     let throttle = Some(std::time::Duration::from_secs(1));
     for w in state.space.elements_for_output(output) {
         if state.desktop.is_none() || state.space.outputs().count() == 1 {

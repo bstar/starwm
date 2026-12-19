@@ -2077,6 +2077,8 @@ pub fn run(command: &[String]) -> Res<()> {
 }
 
 pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -> Res<()> {
+    let inhibit = link.as_ref().map(|link| link.inhibit.clone()).unwrap_or_default();
+    let portal = link.as_ref().and_then(|link| link.portal.clone());
     let (conn, initial, changes, native, autostart) = match link {
         Some(link) => (
             Connection::from_socket(link.stream).map_err(|e| e.to_string())?,
@@ -2133,7 +2135,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     let keyboard = seat.add_keyboard(XkbConfig::default(), 600, 25).map_err(|e| format!("keyboard: {e:?}"))?;
     let pointer = seat.add_pointer();
     let mut state = State {
-        idle: idle::Idle::new(&dh, event_loop.handle()),
+        idle: idle::Idle::new(&dh, event_loop.handle(), inhibit),
         syncobj: None,
         recent_input: Default::default(),
         popups: Default::default(),
@@ -2302,6 +2304,9 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
         crate::session::announce(&name, false);
     } else {
         crate::clipboard::spawn_between(&name);
+    }
+    if let Some(portal) = portal {
+        crate::session::desktop::start_portal(portal, &name);
     }
     if autostart {
         crate::session::autostart(&name, None);
