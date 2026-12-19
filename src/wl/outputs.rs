@@ -60,7 +60,9 @@ impl State {
         }
         let old = std::mem::replace(&mut self.screens, screens);
         self.host.size = (width, height);
-        self.active = self.active.min(self.screens.len() - 1);
+        self.active = old.get(self.active)
+            .and_then(|o| self.screens.iter().position(|s| s.name == o.name))
+            .unwrap_or(0);
         if self.spanning {
             self.host.hz = self.screens.iter().map(|s| s.refresh).max().unwrap_or(60000);
         }

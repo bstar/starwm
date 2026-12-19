@@ -11,10 +11,11 @@ smithay::delegate_xdg_activation!(State);
 const LIFETIME: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
-pub(super) struct InputHistory(VecDeque<(Serial, ClientId, Instant)>);
+pub(super) struct InputHistory(VecDeque<(Serial, ClientId, Instant)>, Option<(Instant,String)>);
 
 impl InputHistory {
-    pub(super) fn record(&mut self, serial: Serial, target: Option<WlSurface>) {
+    pub(super) fn record(&mut self, serial: Serial, target: Option<WlSurface>, output: String) {
+        self.1 = Some((Instant::now(), output));
         if let Some(client) = target.and_then(|s| s.client()) {
             self.0.truncate(31);
             self.0.push_front((serial, client.id(), Instant::now()));
@@ -27,6 +28,10 @@ impl InputHistory {
 }
 
 impl State {
+    pub fn recent_output(&self) -> Option<&str> {
+        self.recent_input.1.as_ref().filter(|(t,_)| t.elapsed() < LIFETIME).map(|(_,name)| name.as_str())
+    }
+
     fn our_seat(&self, seat: &WlSeat) -> bool {
         Seat::<State>::from_resource(seat).as_ref() == Some(&self.seat)
     }

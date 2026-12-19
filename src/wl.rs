@@ -1877,7 +1877,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 let serial = SERIAL_COUNTER.next_serial();
                 if pressed {
                     let target = pointer.current_focus();
-                    state.recent_input.record(serial, target);
+                    state.recent_input.record(serial, target, state.screens[state.active].name.clone());
                 }
                 pointer.button(state, &ButtonEvent { serial, time, button, state: st });
             }
@@ -2030,7 +2030,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 if let Some(k) = ours {
                     state.desk_key(k);
                 } else if pressed {
-                    state.recent_input.record(serial, keyboard.current_focus());
+                    let target = keyboard.current_focus();
+                    let output = target.as_ref().and_then(|s| state.toplevel_of(s))
+                        .map_or(state.active, |s| state.monitor_for(&s));
+                    state.recent_input.record(serial, target, state.screens[output].name.clone());
                 }
             }
             // The host's word on modifiers is final: some keyboards (virtual

@@ -10,7 +10,7 @@ fn password_command(command: &str) -> bool {
     ) && args.all(|arg| arg.starts_with("--force-device-scale-factor="))
 }
 
-pub(super) fn launch(state: &mut State, command: &str) {
+pub(super) fn launch(state: &mut State, command: &str, output: usize) {
     if !password_command(command) {
         return;
     }
@@ -22,6 +22,7 @@ pub(super) fn launch(state: &mut State, command: &str) {
     });
     if let Some(surface) = target {
         state.desk_show(&surface);
+        placement::place(state, &surface, output);
     }
 }
 

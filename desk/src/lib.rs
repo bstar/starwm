@@ -333,6 +333,7 @@ pub struct Desk {
     clock: (String, String),
     ticked: Instant,
     /// The launcher, while it is up.
+    placement: placement::Placement,
     launcher: Option<launcher::Launcher>,
     launch: Layer,
     launch_key: String,
@@ -398,6 +399,7 @@ impl Desk {
             ground: None,
             clock: shown,
             ticked: Instant::now(),
+            placement: Default::default(),
             launcher: None,
             launch: Layer::new(host),
             launch_key: String::new(),
@@ -950,6 +952,8 @@ macro_rules! desk_ref {
         (*unsafe { &*(std::ptr::addr_of!($s.desk) as *const Option<Box<Desk>>) })
     };
 }
+
+mod placement;
 
 /// What is done to the compositor's state here: its own are in the library.
 trait Ext {
@@ -1576,9 +1580,7 @@ impl Ext for State {
         let taken: HashSet<char> = self.windows.iter().map(|w| w.shell.slot).collect();
         shell.slot = ('A'..='Z').find(|c| !taken.contains(c)).unwrap_or('Z');
         shell.workspace = d.workspace;
-        let (wx, wy, ..) = self.desk_work();
-        let step = 28 * (self.windows.len() as i32 % 8);
-        (wx + 48 + step, wy + TITLE + 24 + step)
+        placement::adopt(self, shell)
     }
 
     /// A program says who draws its window's frame, or leaves it to us.
@@ -2495,16 +2497,30 @@ impl Ext for State {
 
     /// Start a program on this desktop, by a shell command.
     fn desk_run(&mut self, command: &str) {
-        reveal::launch(self, command);
-        // The shell leaves it running and goes, so nothing is left to wait for.
+        use std::os::unix::process::CommandExt;
+        let output = desk!(self).as_mut().and_then(|d| {
+            let origin = d.placement.next_launch.take()?;
+            Some(d.placement.index(&self.screens, Some(&origin)))
+        }).unwrap_or_else(|| placement::invocation(self));
+        let connector = self.screens[output].name.clone();
+        reveal::launch(self, command, output);
+        // A separate process group lets a slow-starting client keep its
+        // initiating connector even when another program opens first.
         let started = std::process::Command::new("sh")
             .arg("-c")
             .arg(format!("( {command} ) </dev/null >/dev/null 2>&1 &"))
             .env("WAYLAND_DISPLAY", &self.display_name)
             .env_remove("DISPLAY")
-            .status();
-        if let Err(e) = started {
-            eprintln!("starwm: cannot run `{command}`: {e}");
+            .process_group(0)
+            .spawn();
+        match started {
+            Ok(mut child) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    d.placement.remember(child.id() as i32, connector);
+                }
+                let _ = child.wait();
+            }
+            Err(e) => eprintln!("starwm: cannot run `{command}`: {e}"),
         }
     }
 
@@ -2552,11 +2568,13 @@ impl Ext for State {
 
     /// Put the launcher up, or away.
     fn launcher_toggle(&mut self) {
+        let output = placement::invocation(self);
         let around = self.launcher_around();
         let Some(d) = &mut desk!(self) else { return };
         d.launcher = match d.launcher.take() {
             Some(_) => None,
             None => {
+                d.placement.launcher = Some(self.screens[output].name.clone());
                 let mut l = launcher::Launcher::new();
                 l.refresh(&around);
                 Some(l)
@@ -2629,6 +2647,11 @@ impl Ext for State {
         let layer = d.bar.id();
         let Some(item) = l.items.get(i).cloned() else { return };
         l.picked(&item.id);
+        let origin = d.placement.launcher.take();
+        self.active = d.placement.index(&self.screens, origin.as_deref());
+        if matches!(item.go, launcher::Go::Exec { .. } | launcher::Go::Shell(_) | launcher::Go::Terminal) {
+            d.placement.next_launch = origin;
+        }
         match item.go {
             launcher::Go::Exec { command, terminal: true } => self.desk_terminal(Some(&command)),
             launcher::Go::Exec { command, .. } | launcher::Go::Shell(command) => self.desk_run(&command),
@@ -2788,6 +2811,7 @@ impl Ext for State {
                 self.desk_mark();
                 return;
             }
+            placement::prepare(self, i);
             let toplevel = &self.windows[i].toplevel;
             let sizes = desk_ref!(self).as_ref().map(|d| d.cfg.sizes.clone()).unwrap_or_default();
             let (_, _, ww, wh) = self.desk_work();
@@ -2798,10 +2822,14 @@ impl Ext for State {
         }
         let mapped = self.mirrors.get(&surface.id()).is_some_and(|m| m.dims.0 > 0 && m.dims.1 > 0);
         let seen = self.bounds(surface).filter(|_| mapped).map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h));
-        if seen.is_some() && self.windows[i].shell.seen.is_none() {
-            reveal::show(self, surface);
-        }
         if self.windows[i].shell.seen != seen {
+            // Reload also clears seen. Only a genuine unmap should rearm placement.
+            if !mapped {
+                let name = self.recent_output().unwrap_or_default().to_owned();
+                self.windows[i].shell.kept.insert("opening-output".into(), name);
+            } else if seen.is_some() && self.windows[i].shell.kept.contains_key("opening-output") {
+                placement::mapped(self, i);
+            }
             self.windows[i].shell.seen = seen;
             self.desk_mark();
         }
