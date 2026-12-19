@@ -43,6 +43,9 @@ const GRIP: i32 = 8;
 const CORNER: i32 = 20;
 const DOCK: i32 = 44;
 const DOCK_GAP: i32 = 8;
+/// The handle a docked program is put away and brought back by.
+const HANDLE_W: i32 = 14;
+const HANDLE_H: i32 = 72;
 /// A held key repeats after so many milliseconds, so many times a second.
 const KEY_DELAY: i32 = 280;
 const KEY_RATE: i32 = 40;
@@ -75,6 +78,8 @@ enum Act {
     Date(usize),
     /// A row of the launcher, by the item it shows.
     Pick(usize),
+    /// The handle of a docked program, by its place among them.
+    Handle(usize),
     Pin,
     Minimize,
     Maximize,
@@ -88,6 +93,8 @@ enum Hit {
     Dock,
     Menu,
     Launcher,
+    /// The handle of a docked program.
+    Handle(usize),
     /// What is behind the launcher while it is up: everything else.
     Scrim,
     Title(WlSurface),
@@ -278,6 +285,8 @@ pub struct Desk {
     dock: Layer,
     dock_key: String,
     dock_zones: Vec<Zone>,
+    /// The handles of the docked programs, by program, and what each shows.
+    handles: HashMap<String, (Layer, String)>,
     dock_w: i32,
     menu: Layer,
     menu_key: String,
@@ -346,6 +355,7 @@ impl Desk {
             dock: Layer::new(host),
             dock_key: String::new(),
             dock_zones: Vec::new(),
+            handles: HashMap::new(),
             dock_w: 0,
             menu: Layer::new(host),
             menu_key: String::new(),
@@ -380,6 +390,26 @@ impl Desk {
             room: (0, 0, 0, 0),
         }
     }
+}
+
+/// The screen under the bar, all the way down: where docked programs go.
+fn tall(size: (i32, i32)) -> ctl::Rect {
+    (0, BAR, size.0, (size.1 - BAR).max(64))
+}
+
+/// The handle of a docked program: a tab with an arrow the way a press
+/// sends the program, `out` to the edge or back in from it.
+fn draw_handle(p: &Palette, s: f32, edge: ctl::Edge, out: bool, hover: bool) -> Cv {
+    let (w, h) = (HANDLE_W as f32, HANDLE_H as f32);
+    let mut cv = Cv::new(HANDLE_W, HANDLE_H, s);
+    cv.rrect(0.0, 0.0, w, h, 4.0, if hover { p.raise } else { p.panel });
+    cv.ring(0.0, 0.0, w, h, 4.0, p.line);
+    // Pointing left when it goes left.
+    let left = (edge == ctl::Edge::Left) == out;
+    let (tip, tail) = if left { (w / 2.0 - 2.0, w / 2.0 + 2.0) } else { (w / 2.0 + 2.0, w / 2.0 - 2.0) };
+    let mid = h / 2.0;
+    cv.stroke(&[((tail, mid - 5.0), (tip, mid)), ((tip, mid), (tail, mid + 5.0))], 1.5, if hover { p.acc } else { p.dim });
+    cv
 }
 
 fn zone_at(zones: &[Zone], x: f64, y: f64) -> Option<Act> {
@@ -859,7 +889,10 @@ impl Ext for State {
         let area = self.desk_area();
         let Some(d) = desk_ref!(self).as_ref() else { return (area, Vec::new()) };
         let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown && self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app))).collect();
-        ctl::layout(&up, area)
+        // They have the screen's height under the bar; the windows keep
+        // clear of the dock at the foot as before.
+        let (room, cells) = ctl::layout(&up, tall(self.host.size));
+        ((room.0, area.1, room.2, area.3), cells)
     }
 
     /// Put each docked program's window where it goes, at the size it has
@@ -1704,7 +1737,8 @@ impl Ext for State {
             let b = if maximized { 0 } else { 1 };
             let t = if w.shell.framed && !fixed { TITLE } else { 0 };
             f.fixed = fixed;
-            let edge = if active { pal.acc } else { pal.line };
+            // One that is docked is part of the desktop, not a window in focus.
+            let edge = if active && !fixed { pal.acc } else { pal.line };
             let foot = if t > 0 && b > 0 { FOOT } else { b };
             f.outer = (x - b, y - t - b, ww + 2 * b, wh + t + b + foot);
             if t > 0 {
@@ -1794,7 +1828,45 @@ impl Ext for State {
             d.dock.show(host, &cv, w, DOCK);
             (d.dock_zones, d.dock_key, d.dock_w) = (zones, key, w);
         }
+        // Centred on the screen; it lies over what is docked once it is wide enough.
         d.dock.put((sw - d.dock_w) / 2, sh - DOCK - DOCK_GAP);
+
+        // A handle by each docked program: on its inner edge while it is
+        // up, at the screen's edge while it is put away.
+        let running = |app: &str| self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
+        let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown && running(&k.app)).collect();
+        let all: Vec<&ctl::Dock> = d.docks.iter().collect();
+        let (shown, would) = (ctl::layout(&up, tall((sw, sh))).1, ctl::layout(&all, tall((sw, sh))).1);
+        let mut kept = HashSet::new();
+        d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_)));
+        for (i, k) in d.docks.iter().enumerate() {
+            let (cell, out) = match (shown.iter().find(|c| c.0 == k.app), k.shown) {
+                (Some(c), _) => (c.1, true),
+                (None, false) => match would.iter().find(|c| c.0 == k.app) {
+                    Some(c) => (c.1, false),
+                    None => continue,
+                },
+                // Asked for and not there yet: nothing to put away.
+                (None, true) => continue,
+            };
+            let x = match (k.edge, out) {
+                (ctl::Edge::Left, true) => cell.0 + cell.2,
+                (ctl::Edge::Left, false) => 0,
+                (ctl::Edge::Right, true) => cell.0 - HANDLE_W,
+                (ctl::Edge::Right, false) => sw - HANDLE_W,
+            };
+            kept.insert(k.app.clone());
+            let (layer, was) = d.handles.entry(k.app.clone()).or_insert_with(|| (Layer::new(host), String::new()));
+            let hover = d.hover.as_ref().is_some_and(|(h, _)| *h == layer.id());
+            let key = format!("{s}|{out}|{hover}|{:?}|{}", k.edge, pal.acc ^ pal.panel ^ pal.line);
+            if key != *was {
+                layer.show(host, &draw_handle(&pal, s, k.edge, out, hover), HANDLE_W, HANDLE_H);
+                *was = key;
+            }
+            layer.put(x, cell.1 + (cell.3 - HANDLE_H) / 2);
+            d.hits.insert(layer.id(), Hit::Handle(i));
+        }
+        d.handles.retain(|app, _| kept.contains(app));
 
         // The menu, under what it opens from.
         if d.menu_open {
@@ -1852,6 +1924,9 @@ impl Ext for State {
             }
             order.push((sub, surface));
         }
+        let mut handles: Vec<&String> = d.handles.keys().collect();
+        handles.sort();
+        order.extend(handles.iter().map(|app| (d.handles[*app].0.sub.clone(), d.handles[*app].0.surface.clone())));
         order.push((d.bar.sub.clone(), d.bar.surface.clone()));
         order.push((d.dock.sub.clone(), d.dock.surface.clone()));
         order.push((d.menu.sub.clone(), d.menu.surface.clone()));
@@ -1866,7 +1941,7 @@ impl Ext for State {
             d.stack = ids;
         }
 
-        d.hits.clear();
+        d.hits.retain(|_, hit| matches!(hit, Hit::Handle(_)));
         d.hits.insert(d.bar.id(), Hit::Bar);
         d.hits.insert(d.dock.id(), Hit::Dock);
         if d.menu_open {
@@ -1915,6 +1990,10 @@ impl Ext for State {
                 Some(Hit::Launcher) => {
                     hover = zone_at(&d.launch_zones, px, py).map(|a| (id, a));
                     shape = Some(Shape::Default);
+                }
+                Some(Hit::Handle(i)) => {
+                    hover = Some((id, Act::Handle(*i)));
+                    shape = Some(Shape::Pointer);
                 }
                 Some(Hit::Scrim) => shape = Some(Shape::Default),
                 Some(Hit::Title(s)) => {
@@ -2071,6 +2150,11 @@ impl Ext for State {
                     self.desk_minimize(&surface);
                 } else {
                     self.desk_show(&surface);
+                }
+            }
+            (Act::Handle(i), _) => {
+                if let Some(app) = desk!(self).as_ref().and_then(|d| d.docks.get(i)).map(|k| k.app.clone()) {
+                    let _ = self.desk_answer(ctl::Ask::DockToggle(app));
                 }
             }
             (Act::Run, _) => self.launcher_toggle(),
