@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use ttf_parser::Face;
 
-use crate::quartz::{dilate, fill, Pen};
+use starwm::quartz::{dilate, fill, Pen};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Font {
@@ -23,10 +23,10 @@ fn face(f: Font) -> &'static Face<'static> {
     let faces = FACES.get_or_init(|| {
         let p = |d: &'static [u8]| Face::parse(d, 0).expect("a bundled font");
         [
-            p(include_bytes!("../../../fonts/IBMPlexSans-Regular.ttf")),
-            p(include_bytes!("../../../fonts/IBMPlexSans-Medium.ttf")),
-            p(include_bytes!("../../../fonts/IBMPlexMono-Regular.ttf")),
-            p(include_bytes!("../../../fonts/IBMPlexMono-Medium.ttf")),
+            p(include_bytes!("../../fonts/IBMPlexSans-Regular.ttf")),
+            p(include_bytes!("../../fonts/IBMPlexSans-Medium.ttf")),
+            p(include_bytes!("../../fonts/IBMPlexMono-Regular.ttf")),
+            p(include_bytes!("../../fonts/IBMPlexMono-Medium.ttf")),
         ]
     });
     &faces[f as usize]

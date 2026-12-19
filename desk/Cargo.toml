@@ -1,0 +1,19 @@
+[package]
+name = "starwm-desk"
+version = "0.1.0"
+edition = "2021"
+description = "Playtronics: the desktop `starwm wayland` draws itself, loaded while it runs"
+license = "MIT"
+
+[lib]
+name = "starwm_desk"
+crate-type = ["dylib"]
+
+# Each of these is the library's own copy: nothing here is linked twice.
+[dependencies]
+starwm = { path = ".." }
+smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
+ttf-parser = "0.25"
+libc = "0.2"

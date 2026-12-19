@@ -48,7 +48,7 @@ pub fn named(name: &str) -> Option<Palette> {
 }
 
 fn omarchy_path() -> PathBuf {
-    crate::config::state_home().join("omarchy/current/theme/colors.toml")
+    starwm::config::state_home().join("omarchy/current/theme/colors.toml")
 }
 
 /// When the Omarchy theme last changed, to follow it.

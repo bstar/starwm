@@ -7,109 +7,109 @@
 //! copy in between, paced by the host's own frame callbacks. Shared-memory
 //! buffers, which are small and few, are copied.
 
-use std::collections::HashMap;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+pub use std::collections::HashMap;
+pub use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+pub use std::sync::atomic::{AtomicBool, Ordering};
+pub use std::sync::Arc;
+pub use std::time::{Duration, Instant};
 
-use calloop_wayland_source::WaylandSource;
-use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
-use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
-use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle, RelativeMotionEvent};
-use smithay::input::{Seat, SeatHandler, SeatState};
-use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
-use smithay::reexports::calloop::generic::Generic;
-use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
-use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
-use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer as SBuffer;
-use smithay::reexports::wayland_server::protocol::wl_callback::WlCallback as SCallback;
-use smithay::reexports::wayland_server::protocol::wl_output::{Transform as STransform, WlOutput};
-use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
-use smithay::utils::{Serial, Transform, SERIAL_COUNTER};
-use smithay::wayland::buffer::BufferHandler;
-use smithay::wayland::compositor::{
+pub use calloop_wayland_source::WaylandSource;
+pub use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
+pub use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
+pub use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle, RelativeMotionEvent};
+pub use smithay::input::{Seat, SeatHandler, SeatState};
+pub use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
+pub use smithay::reexports::calloop::generic::Generic;
+pub use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
+pub use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
+pub use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer as SBuffer;
+pub use smithay::reexports::wayland_server::protocol::wl_callback::WlCallback as SCallback;
+pub use smithay::reexports::wayland_server::protocol::wl_output::{Transform as STransform, WlOutput};
+pub use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
+pub use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+pub use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
+pub use smithay::utils::{Serial, Transform, SERIAL_COUNTER};
+pub use smithay::wayland::buffer::BufferHandler;
+pub use smithay::wayland::compositor::{
     self, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, Damage, SubsurfaceCachedState,
     SurfaceAttributes,
 };
-use smithay::wayland::fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState};
-use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
-use smithay::wayland::dmabuf::{get_dmabuf, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
-use smithay::wayland::output::{OutputHandler, OutputManagerState};
-use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint, PointerConstraintsHandler, PointerConstraintsState};
-use smithay::wayland::relative_pointer::RelativePointerManagerState;
-use smithay::wayland::selection::data_device::{
+pub use smithay::wayland::fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState};
+pub use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
+pub use smithay::wayland::dmabuf::{get_dmabuf, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
+pub use smithay::wayland::output::{OutputHandler, OutputManagerState};
+pub use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint, PointerConstraintsHandler, PointerConstraintsState};
+pub use smithay::wayland::relative_pointer::RelativePointerManagerState;
+pub use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
 };
-use smithay::wayland::selection::SelectionHandler;
-use smithay::wayland::shell::xdg::{
+pub use smithay::wayland::selection::SelectionHandler;
+pub use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
 };
-use smithay::wayland::shm::{with_buffer_contents, ShmHandler, ShmState};
-use smithay::wayland::socket::ListeningSocketSource;
-use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
-use smithay::{
+pub use smithay::wayland::shm::{with_buffer_contents, ShmHandler, ShmState};
+pub use smithay::wayland::socket::ListeningSocketSource;
+pub use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
+pub use smithay::{
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_pointer_constraints,
     delegate_relative_pointer, delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_shell,
 };
 
-use wayland_client::globals::{registry_queue_init, GlobalListContents};
-use wayland_client::protocol::{
+pub use wayland_client::globals::{registry_queue_init, GlobalListContents};
+pub use wayland_client::protocol::{
     wl_buffer::WlBuffer as HBuffer, wl_callback::WlCallback as HCallback, wl_compositor::WlCompositor,
     wl_keyboard, wl_output as houtput, wl_pointer, wl_region, wl_registry, wl_seat as hseat, wl_shm, wl_shm_pool, wl_subcompositor::WlSubcompositor,
     wl_subsurface::WlSubsurface as HSub, wl_surface::WlSurface as HSurface,
 };
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
-use wayland_protocols::wp::linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1};
-use wayland_protocols::wp::pointer_constraints::zv1::client::{
+pub use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
+pub use wayland_protocols::wp::linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1};
+pub use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_confined_pointer_v1 as hconfined, zwp_locked_pointer_v1 as hlocked, zwp_pointer_constraints_v1 as hconstraints,
 };
-use wayland_protocols::wp::relative_pointer::zv1::client::{
+pub use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1 as hrelmgr, zwp_relative_pointer_v1 as hrel,
 };
-use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1 as hshape_device, wp_cursor_shape_manager_v1 as hshapes};
-use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1 as hfracmgr, wp_fractional_scale_v1 as hfrac};
-use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
-use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+pub use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1 as hshape_device, wp_cursor_shape_manager_v1 as hshapes};
+pub use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1 as hfracmgr, wp_fractional_scale_v1 as hfrac};
+pub use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
+pub use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
-mod playtronics;
-mod xwl;
+pub mod deskhost;
+pub mod xwl;
 
-type Res<T> = Result<T, String>;
+pub type Res<T> = Result<T, String>;
 
-const BTN_LEFT: u32 = 0x110;
-const BTN_RIGHT: u32 = 0x111;
+pub const BTN_LEFT: u32 = 0x110;
+pub const BTN_RIGHT: u32 = 0x111;
 
-fn log(line: impl FnOnce() -> String) {
+pub fn log(line: impl FnOnce() -> String) {
     if std::env::var_os("STARWM_WL_DEBUG").is_some() {
         eprintln!("starwm-wl: {}", line());
     }
 }
 
 /// The host's half of a client surface.
-struct Mirror {
-    host: HSurface,
+pub struct Mirror {
+    pub host: HSurface,
     /// Set once the client surface becomes a subsurface or a window.
-    sub: Option<HSub>,
-    viewport: Option<WpViewport>,
+    pub sub: Option<HSub>,
+    pub viewport: Option<WpViewport>,
     /// What the viewport was last told, to send only changes.
-    view: (Option<(f64, f64, f64, f64)>, Option<(i32, i32)>),
-    scale: i32,
-    transform: STransform,
+    pub view: (Option<(f64, f64, f64, f64)>, Option<(i32, i32)>),
+    pub scale: i32,
+    pub transform: STransform,
     /// Host shared-memory buffers this surface's copies go to.
-    shm: Vec<ShmBuf>,
+    pub shm: Vec<ShmBuf>,
     /// Where its subsurface was last put.
-    at: Option<(i32, i32)>,
+    pub at: Option<(i32, i32)>,
     /// The client buffer's host buffer it shows now, if it shows one.
-    shown: Option<HBuffer>,
+    pub shown: Option<HBuffer>,
     /// Its client took its buffer away mid-resize and the host was not
     /// told: it still shows the last picture.
-    held: bool,
+    pub held: bool,
     /// Its buffer's size in pixels, and what it shows in logical units.
-    dims: (i32, i32),
-    size: (i32, i32),
+    pub dims: (i32, i32),
+    pub size: (i32, i32),
 }
 
 impl Mirror {
@@ -119,7 +119,7 @@ impl Mirror {
     /// with the subsurface's own state, to take effect when the
     /// subsurface commits; so commit it too. A window being dragged is
     /// not drawing, and would stay where it was until it next did.
-    fn put(&mut self, x: i32, y: i32) -> bool {
+    pub fn put(&mut self, x: i32, y: i32) -> bool {
         let Some(sub) = &self.sub else { return false };
         if self.at == Some((x, y)) {
             return false;
@@ -132,15 +132,15 @@ impl Mirror {
 }
 
 /// A memfd-backed host buffer; `busy` while the host may still read it.
-struct ShmBuf {
-    buffer: HBuffer,
-    ptr: *mut u8,
-    len: usize,
-    w: i32,
-    h: i32,
-    stride: i32,
-    format: u32,
-    busy: Arc<AtomicBool>,
+pub struct ShmBuf {
+    pub buffer: HBuffer,
+    pub ptr: *mut u8,
+    pub len: usize,
+    pub w: i32,
+    pub h: i32,
+    pub stride: i32,
+    pub format: u32,
+    pub busy: Arc<AtomicBool>,
 }
 
 impl Drop for ShmBuf {
@@ -151,20 +151,20 @@ impl Drop for ShmBuf {
 }
 
 /// User data of a host buffer.
-enum HostBuf {
+pub enum HostBuf {
     /// A client's dmabuf, passed through: the host's release is the client's.
     Client(SBuffer),
     /// A copy of a client's shared-memory buffer.
     Copy(Arc<AtomicBool>),
 }
 
-enum HostConstraint {
+pub enum HostConstraint {
     Locked(hlocked::ZwpLockedPointerV1),
     Confined(hconfined::ZwpConfinedPointerV1),
 }
 
 impl HostConstraint {
-    fn destroy(&self) {
+    pub fn destroy(&self) {
         match self {
             HostConstraint::Locked(l) => l.destroy(),
             HostConstraint::Confined(c) => c.destroy(),
@@ -172,49 +172,49 @@ impl HostConstraint {
     }
 }
 
-struct Window {
-    toplevel: ToplevelSurface,
-    x: i32,
-    y: i32,
+pub struct Window {
+    pub toplevel: ToplevelSurface,
+    pub x: i32,
+    pub y: i32,
     /// Where it was before it went fullscreen.
-    saved: Option<(i32, i32)>,
+    pub saved: Option<(i32, i32)>,
     /// When it was last brought forward, by the desktop's count.
-    raised: u64,
+    pub raised: u64,
     /// What the desktop drawn here keeps about it.
-    shell: playtronics::Shell,
+    pub shell: deskhost::Shell,
 }
 
 /// What went through in the last second, written out with
 /// STARWM_WL_STATS set: to see where a slow desktop spends its time.
 #[derive(Default)]
-struct Stats {
-    motion: u32,
-    relative: u32,
-    layouts: u32,
-    commits: u32,
-    dmabufs: u32,
-    shm: u32,
-    shm_bytes: u64,
-    shm_shared: u32,
+pub struct Stats {
+    pub motion: u32,
+    pub relative: u32,
+    pub layouts: u32,
+    pub commits: u32,
+    pub dmabufs: u32,
+    pub shm: u32,
+    pub shm_bytes: u64,
+    pub shm_shared: u32,
     /// Host buffers kept past their client buffer.
-    kept: u32,
-    loops: u32,
+    pub kept: u32,
+    pub loops: u32,
     /// The longest wait between two pointer events in a row,
     /// a stall shows here.
-    gap: std::time::Duration,
-    last: Option<Instant>,
+    pub gap: std::time::Duration,
+    pub last: Option<Instant>,
     /// How late the most late relative motion reached us, in ms, by the
     /// host's own time of it.
-    lag: f64,
+    pub lag: f64,
     /// Dragged windows moved.
-    shown: u32,
-    since: Option<Instant>,
+    pub shown: u32,
+    pub since: Option<Instant>,
 }
 
 impl State {
     /// A relative motion event, stamped by the host when the input came:
     /// a stall of ours shows as lag.
-    fn stats_relative(&mut self, utime: u64) {
+    pub fn stats_relative(&mut self, utime: u64) {
         let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
         let now = ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000;
@@ -222,7 +222,7 @@ impl State {
         self.stats.lag = self.stats.lag.max(lag);
     }
 
-    fn stats_pointer(&mut self) {
+    pub fn stats_pointer(&mut self) {
         let now = Instant::now();
         if let Some(last) = self.stats.last.replace(now) {
             let gap = now - last;
@@ -232,7 +232,7 @@ impl State {
         }
     }
 
-    fn stats_tick(&mut self) {
+    pub fn stats_tick(&mut self) {
         let s = &mut self.stats;
         s.loops += 1;
         let since = *s.since.get_or_insert_with(Instant::now);
@@ -251,83 +251,83 @@ impl State {
 
 /// A window following the pointer: the X desktop's window manager moves
 /// its own, and cannot see these.
-struct Drag {
-    surface: WlSurface,
+pub struct Drag {
+    pub surface: WlSurface,
     /// How far the pointer has gone since.
-    dx: f64,
-    dy: f64,
+    pub dx: f64,
+    pub dy: f64,
     /// Where the window was, and its size.
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
     /// For a resize, which way each edge goes with the pointer: -1 the
     /// left or top, 1 the right or bottom, 0 neither.
-    edges: Option<(i32, i32)>,
+    pub edges: Option<(i32, i32)>,
     /// Whether the client had the press, and so gets its release.
-    client_pressed: bool,
+    pub client_pressed: bool,
     /// The pointer's way so far that the window has been shown at.
-    shown: (i32, i32),
+    pub shown: (i32, i32),
     /// The size asked of a window being resized that it has yet to draw,
     /// and when: it is asked for one size at a time, so a slow one is not
     /// left drawing sizes the pointer has long since left.
-    asked: Option<(Serial, Instant)>,
+    pub asked: Option<(Serial, Instant)>,
     /// Where the pointer was, on the host surface under it, when the drag
     /// began. With a button down the host goes on giving the pointer's
     /// place on that surface from where the surface then was, wherever it
     /// has gone since: so how far the pointer has come is known outright.
-    press: (f64, f64),
+    pub press: (f64, f64),
 }
 
-struct Host {
-    conn: Connection,
-    qh: QueueHandle<State>,
-    compositor: WlCompositor,
-    subcompositor: WlSubcompositor,
-    shm: wl_shm::WlShm,
-    dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
-    viewporter: Option<WpViewporter>,
-    root: HSurface,
-    toplevel: xdg_toplevel::XdgToplevel,
-    xdg_surface: xdg_surface::XdgSurface,
-    size: (i32, i32),
-    configured: bool,
-    background: Option<ShmBuf>,
-    formats: Vec<Format>,
-    pointer: Option<wl_pointer::WlPointer>,
-    constraints: Option<hconstraints::ZwpPointerConstraintsV1>,
-    relative: Option<hrelmgr::ZwpRelativePointerManagerV1>,
+pub struct Host {
+    pub conn: Connection,
+    pub qh: QueueHandle<State>,
+    pub compositor: WlCompositor,
+    pub subcompositor: WlSubcompositor,
+    pub shm: wl_shm::WlShm,
+    pub dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
+    pub viewporter: Option<WpViewporter>,
+    pub root: HSurface,
+    pub toplevel: xdg_toplevel::XdgToplevel,
+    pub xdg_surface: xdg_surface::XdgSurface,
+    pub size: (i32, i32),
+    pub configured: bool,
+    pub background: Option<ShmBuf>,
+    pub formats: Vec<Format>,
+    pub pointer: Option<wl_pointer::WlPointer>,
+    pub constraints: Option<hconstraints::ZwpPointerConstraintsV1>,
+    pub relative: Option<hrelmgr::ZwpRelativePointerManagerV1>,
     /// Whether the host has ever sent relative motion: one nested in a
     /// window of its own has the protocol and sends none.
-    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pub keyboard: Option<wl_keyboard::WlKeyboard>,
     /// The host surface under the pointer, and the serial of its enter.
-    pointer_over: Option<(HSurface, u32)>,
-    pointer_at: (f64, f64),
+    pub pointer_over: Option<(HSurface, u32)>,
+    pub pointer_at: (f64, f64),
     /// Where the last button went down, in the same coordinates.
-    pressed_at: (f64, f64),
+    pub pressed_at: (f64, f64),
     /// When a window was last moved: a dragged window moves once a frame
     /// of the output, not with every pointer event.
-    shown_at: Instant,
+    pub shown_at: Instant,
     /// A move waits for the next frame.
-    show_waiting: bool,
+    pub show_waiting: bool,
     /// Each host output's refresh rate, in mHz.
-    refresh: HashMap<wayland_client::backend::ObjectId, i32>,
+    pub refresh: HashMap<wayland_client::backend::ObjectId, i32>,
     /// The refresh rate of the output the desktop is on.
-    hz: i32,
+    pub hz: i32,
     /// The desktop surface's viewport.
-    root_viewport: Option<WpViewport>,
+    pub root_viewport: Option<WpViewport>,
     /// The host's named pointers, and the one last asked for.
-    shapes: Option<hshapes::WpCursorShapeManagerV1>,
-    shape_device: Option<hshape_device::WpCursorShapeDeviceV1>,
-    shape: Option<hshape_device::Shape>,
+    pub shapes: Option<hshapes::WpCursorShapeManagerV1>,
+    pub shape_device: Option<hshape_device::WpCursorShapeDeviceV1>,
+    pub shape: Option<hshape_device::Shape>,
     /// For the output's scale, asked for while the desktop drawn here is up.
-    fractional: Option<hfracmgr::WpFractionalScaleManagerV1>,
-    root_scale: Option<hfrac::WpFractionalScaleV1>,
+    pub fractional: Option<hfracmgr::WpFractionalScaleManagerV1>,
+    pub root_scale: Option<hfrac::WpFractionalScaleV1>,
 }
 
 impl Host {
     /// Show one of the host's own pointers.
-    fn set_shape(&mut self, shape: hshape_device::Shape) {
+    pub fn set_shape(&mut self, shape: hshape_device::Shape) {
         let (Some(device), Some((_, serial))) = (&self.shape_device, &self.pointer_over) else { return };
         if self.shape != Some(shape) {
             device.set_shape(*serial, shape);
@@ -337,71 +337,77 @@ impl Host {
 }
 
 pub struct State {
-    dh: DisplayHandle,
-    compositor: CompositorState,
-    shm: ShmState,
-    dmabuf: DmabufState,
-    dmabuf_global: Option<DmabufGlobal>,
-    xdg: XdgShellState,
-    seat_state: SeatState<State>,
-    seat: Seat<State>,
-    keyboard: KeyboardHandle<State>,
-    pointer: PointerHandle<State>,
-    _outputs: OutputManagerState,
-    _viewporter: ViewporterState,
-    data_device: DataDeviceState,
-    _constraints: PointerConstraintsState,
-    _relative: RelativePointerManagerState,
+    pub dh: DisplayHandle,
+    pub compositor: CompositorState,
+    pub shm: ShmState,
+    pub dmabuf: DmabufState,
+    pub dmabuf_global: Option<DmabufGlobal>,
+    pub xdg: XdgShellState,
+    pub seat_state: SeatState<State>,
+    pub seat: Seat<State>,
+    pub keyboard: KeyboardHandle<State>,
+    pub pointer: PointerHandle<State>,
+    pub _outputs: OutputManagerState,
+    pub _viewporter: ViewporterState,
+    pub data_device: DataDeviceState,
+    pub _constraints: PointerConstraintsState,
+    pub _relative: RelativePointerManagerState,
     /// A client's pointer lock or confinement, held on the host for it.
-    held: HashMap<ObjectId, (WlSurface, HostConstraint)>,
-    output: Output,
-    host: Host,
+    pub held: HashMap<ObjectId, (WlSurface, HostConstraint)>,
+    pub output: Output,
+    pub host: Host,
     /// Client surface to its mirror on the host.
-    mirrors: HashMap<ObjectId, Mirror>,
+    pub mirrors: HashMap<ObjectId, Mirror>,
     /// Host surface back to the client surface it mirrors.
-    reverse: HashMap<wayland_client::backend::ObjectId, WlSurface>,
+    pub reverse: HashMap<wayland_client::backend::ObjectId, WlSurface>,
     /// A client dmabuf's host buffer, made once and reused every frame.
-    passed: HashMap<ObjectId, HBuffer>,
+    pub passed: HashMap<ObjectId, HBuffer>,
     /// Host buffers whose client buffer is gone while a surface still
     /// shows them: kept until that surface shows something else.
-    doomed: Vec<HBuffer>,
+    pub doomed: Vec<HBuffer>,
     /// Counts the times a window is brought forward.
-    clock: u64,
+    pub clock: u64,
     /// A mirror holds a picture its client took away.
-    holding: bool,
+    pub holding: bool,
     /// When the last resize ended.
-    resized_at: Option<Instant>,
+    pub resized_at: Option<Instant>,
     /// Where the files behind clients' shared memory were found open.
-    shm_fds: HashMap<(u64, u64), i32>,
+    pub shm_fds: HashMap<(u64, u64), i32>,
     /// Bottom to top.
-    windows: Vec<Window>,
+    pub windows: Vec<Window>,
     /// A Wayland window being moved or resized with the pointer.
-    drag: Option<Drag>,
-    stats: Stats,
-    cursor: CursorImageStatus,
+    pub drag: Option<Drag>,
+    pub stats: Stats,
+    pub cursor: CursorImageStatus,
     /// The X desktop, when there is one.
-    xwl: Option<xwl::Xwl>,
+    pub xwl: Option<xwl::Xwl>,
     /// The desktop drawn here, when that is the one chosen.
-    desk: Option<playtronics::Desk>,
-    _decoration: Option<XdgDecorationState>,
-    _fractional: Option<FractionalScaleManagerState>,
+    /// The desktop drawn here, when there is one: kept by what is loaded
+    /// to draw it, and of no shape known here.
+    pub desk: Option<deskhost::Held>,
+    /// The last word asking for it to be loaded again.
+    pub reload: String,
+    /// The scale the desktop is drawn at: 1 with X's.
+    pub scale: f32,
+    pub _decoration: Option<XdgDecorationState>,
+    pub _fractional: Option<FractionalScaleManagerState>,
     /// For starting the X desktop after the start.
-    loop_handle: Option<LoopHandle<'static, State>>,
+    pub loop_handle: Option<LoopHandle<'static, State>>,
     /// Our own Wayland display's name.
-    display_name: String,
+    pub display_name: String,
     /// The scheme last seen chosen, as its file has it, and when it was
     /// last looked at.
-    choice: String,
-    scheme_checked: Option<Instant>,
-    running: bool,
-    start: Instant,
+    pub choice: String,
+    pub scheme_checked: Option<Instant>,
+    pub running: bool,
+    pub start: Instant,
 }
 
 #[derive(Default)]
-struct ClientState {
-    compositor: CompositorClientState,
+pub struct ClientState {
+    pub compositor: CompositorClientState,
     /// The X server of the desktop.
-    xwayland: bool,
+    pub xwayland: bool,
 }
 
 impl ClientData for ClientState {
@@ -423,8 +429,8 @@ impl CompositorHandler for State {
     fn new_surface(&mut self, surface: &WlSurface) {
         let host = self.host.compositor.create_surface(&self.host.qh, ());
         let viewport = self.host.viewporter.as_ref().map(|v| v.get_viewport(&host, &self.host.qh, ()));
-        if let Some(d) = &self.desk {
-            playtronics::suggest_scale(surface, d.scale);
+        if self.desk.is_some() {
+            deskhost::suggest_scale(surface, self.scale);
         }
         self.reverse.insert(host.id(), surface.clone());
         self.mirrors.insert(
@@ -468,7 +474,7 @@ impl CompositorHandler for State {
 
 impl State {
     /// Hand one committed client surface state to its host surface.
-    fn forward(&mut self, surface: &WlSurface) {
+    pub fn forward(&mut self, surface: &WlSurface) {
         let (buffer, damage, scale, transform, callbacks, delta, location, viewport) =
             compositor::with_states(surface, |states| {
                 let mut attrs = states.cached_state.get::<SurfaceAttributes>();
@@ -582,14 +588,14 @@ impl State {
     }
 
     /// A window is being resized, or just was.
-    fn resizing(&self) -> bool {
+    pub fn resizing(&self) -> bool {
         self.drag.as_ref().is_some_and(|d| d.edges.is_some())
             || self.resized_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500))
     }
 
     /// Once a resize is over, take away the pictures held through it
     /// that their clients have not replaced.
-    fn unhold(&mut self) {
+    pub fn unhold(&mut self) {
         if !self.holding || self.resizing() {
             return;
         }
@@ -605,7 +611,7 @@ impl State {
 
     /// Destroy the host buffers no surface shows any more whose client
     /// buffers are gone.
-    fn reap(&mut self) {
+    pub fn reap(&mut self) {
         if self.doomed.is_empty() {
             return;
         }
@@ -621,7 +627,7 @@ impl State {
 
     /// The host buffer to show for a client buffer: the dmabuf itself, or a
     /// copy of shared memory.
-    fn host_buffer(&mut self, surface: &WlSurface, b: &SBuffer) -> Option<HBuffer> {
+    pub fn host_buffer(&mut self, surface: &WlSurface, b: &SBuffer) -> Option<HBuffer> {
         if let Ok(dmabuf) = get_dmabuf(b) {
             self.stats.dmabufs += 1;
             if let Some(hb) = self.passed.get(&b.id()) {
@@ -699,7 +705,7 @@ impl State {
     /// A host buffer on the very memory of a client's shared memory buffer.
     /// smithay keeps the pool's file open but does not show it: find it
     /// among our open files by the mapping the buffer is in.
-    fn share_shm(&mut self, b: &SBuffer) -> Option<HBuffer> {
+    pub fn share_shm(&mut self, b: &SBuffer) -> Option<HBuffer> {
         let (ptr, d) = with_buffer_contents(b, |ptr, _, d| (ptr as usize, d)).ok()?;
         let fmt = wl_shm::Format::try_from(u32::from(d.format)).ok()?;
         let fd = shm_file(ptr, &mut self.shm_fds)?;
@@ -717,7 +723,7 @@ impl State {
         Some(hb)
     }
 
-    fn surface_gone(&mut self, surface: &WlSurface) {
+    pub fn surface_gone(&mut self, surface: &WlSurface) {
         self.x_surface_gone(surface);
         if let Some(m) = self.mirrors.remove(&surface.id()) {
             self.reverse.remove(&m.host.id());
@@ -732,7 +738,7 @@ impl State {
         self.reap();
     }
 
-    fn window_at_top(&mut self, surface: &WlSurface) {
+    pub fn window_at_top(&mut self, surface: &WlSurface) {
         let Some(i) = self.windows.iter().position(|w| w.toplevel.wl_surface() == surface) else { return };
         let mut w = self.windows.remove(i);
         self.clock += 1;
@@ -759,13 +765,13 @@ impl State {
         self.host.root.commit();
     }
 
-    fn focus(&mut self, surface: Option<WlSurface>) {
+    pub fn focus(&mut self, surface: Option<WlSurface>) {
         let keyboard = self.keyboard.clone();
         keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         self.desk_mark();
     }
 
-    fn place(&mut self, surface: &WlSurface, x: i32, y: i32) {
+    pub fn place(&mut self, surface: &WlSurface, x: i32, y: i32) {
         if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
             (w.x, w.y) = (x, y);
         }
@@ -778,11 +784,11 @@ impl State {
     }
 
     /// The client surface a host surface mirrors, and the window it is in.
-    fn client_of(&self, host: &HSurface) -> Option<WlSurface> {
+    pub fn client_of(&self, host: &HSurface) -> Option<WlSurface> {
         self.reverse.get(&host.id()).cloned()
     }
 
-    fn toplevel_of(&self, surface: &WlSurface) -> Option<WlSurface> {
+    pub fn toplevel_of(&self, surface: &WlSurface) -> Option<WlSurface> {
         let mut s = surface.clone();
         while let Some(p) = compositor::get_parent(&s) {
             s = p;
@@ -790,11 +796,11 @@ impl State {
         self.windows.iter().any(|w| w.toplevel.wl_surface() == &s).then_some(s)
     }
 
-    fn time(&self) -> u32 {
+    pub fn time(&self) -> u32 {
         self.start.elapsed().as_millis() as u32
     }
 
-    fn set_cursor(&self) {
+    pub fn set_cursor(&self) {
         let (Some(p), Some((_, serial))) = (&self.host.pointer, &self.host.pointer_over) else { return };
         match &self.cursor {
             CursorImageStatus::Hidden => p.set_cursor(*serial, None, 0, 0),
@@ -861,7 +867,7 @@ impl XdgShellHandler for State {
         sub.set_desync();
         m.sub = Some(sub);
         let n = self.windows.len() as i32;
-        let mut shell = playtronics::Shell::default();
+        let mut shell = deskhost::Shell::default();
         let (x, y) = if self.desk.is_some() { self.desk_adopt(&mut shell) } else { (48 + 32 * (n % 8), 48 + 32 * (n % 8)) };
         self.clock += 1;
         self.windows.push(Window { toplevel, x, y, saved: None, raised: self.clock, shell });
@@ -1031,23 +1037,23 @@ impl XdgDecorationHandler for State {
 
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        if let Some(d) = &self.desk {
-            playtronics::suggest_scale(&surface, d.scale);
+        if self.desk.is_some() {
+            deskhost::suggest_scale(&surface, self.scale);
         }
     }
 }
 
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel as sxdg_toplevel;
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as xdg_toplevel_state;
+pub use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel as sxdg_toplevel;
+pub use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as xdg_toplevel_state;
 
 /// A window's own idea of its bounds within its surface, if it gave one.
-fn geometry(surface: &WlSurface) -> Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>> {
+pub fn geometry(surface: &WlSurface) -> Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>> {
     use smithay::wayland::shell::xdg::SurfaceCachedState;
     compositor::with_states(surface, |s| s.cached_state.get::<SurfaceCachedState>().current().geometry)
 }
 
 impl State {
-    fn start_drag(&mut self, surface: &WlSurface, edges: Option<(i32, i32)>, client_pressed: bool) {
+    pub fn start_drag(&mut self, surface: &WlSurface, edges: Option<(i32, i32)>, client_pressed: bool) {
         let Some(win) = self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) else { return };
         let fixed = win.toplevel.with_pending_state(|s| {
             s.states.contains(xdg_toplevel_state::Fullscreen) || s.states.contains(xdg_toplevel_state::Maximized)
@@ -1077,7 +1083,7 @@ impl State {
     /// the pointer has. Not by the mouse's own motion, which goes on when
     /// an edge of the output has stopped the pointer, and would take the
     /// window on without it.
-    fn drag_to(&mut self) {
+    pub fn drag_to(&mut self) {
         let at = self.host.pointer_at;
         let Some(d) = &mut self.drag else { return };
         (d.dx, d.dy) = (at.0 - d.press.0, at.1 - d.press.1);
@@ -1087,25 +1093,25 @@ impl State {
     }
 
     /// How long one frame of the desktop's output lasts.
-    fn frame_time(&self) -> std::time::Duration {
+    pub fn frame_time(&self) -> std::time::Duration {
         std::time::Duration::from_secs_f64(1000.0 / self.host.hz.max(1000) as f64)
     }
 
     /// How long until a waiting move is due, if one is waiting.
-    fn show_in(&self) -> Option<std::time::Duration> {
+    pub fn show_in(&self) -> Option<std::time::Duration> {
         self.host.show_waiting.then(|| self.frame_time().saturating_sub(self.host.shown_at.elapsed()))
     }
 
     /// Move what has moved now if a frame has gone by since the last
     /// move, or else when one has.
-    pub(super) fn show_soon(&mut self) {
+    pub fn show_soon(&mut self) {
         self.host.show_waiting = true;
         if self.show_in() == Some(std::time::Duration::ZERO) {
             self.show_now();
         }
     }
 
-    fn show_now(&mut self) {
+    pub fn show_now(&mut self) {
         self.host.show_waiting = false;
         self.host.shown_at = Instant::now();
         self.drag_show();
@@ -1116,7 +1122,7 @@ impl State {
 
     /// Show a dragged window where the pointer has taken it, and ask the
     /// host for the frame after.
-    fn drag_show(&mut self) {
+    pub fn drag_show(&mut self) {
         let Some(d) = &mut self.drag else { return };
         let (surface, mx, my) = (d.surface.clone(), d.dx.round() as i32, d.dy.round() as i32);
         if d.shown == (mx, my) {
@@ -1151,7 +1157,7 @@ impl State {
 
     /// A window being resized from its left or top keeps its other edges
     /// where they were, once it has taken its new size.
-    fn drag_commit(&mut self, surface: &WlSurface) {
+    pub fn drag_commit(&mut self, surface: &WlSurface) {
         let Some(d) = &mut self.drag else { return };
         let Some((ex, ey)) = d.edges else { return };
         if &d.surface != surface {
@@ -1178,7 +1184,7 @@ impl State {
     }
 
     /// Let go of a dragged window: whether the client is owed the release.
-    fn end_drag(&mut self) -> bool {
+    pub fn end_drag(&mut self) -> bool {
         if let Some(d) = &mut self.drag {
             d.asked = None;
         }
@@ -1269,7 +1275,7 @@ impl PointerConstraintsHandler for State {
 
 impl State {
     /// Let go on the host of constraints their clients have let go of.
-    fn release_constraints(&mut self) {
+    pub fn release_constraints(&mut self) {
         if self.held.is_empty() {
             return;
         }
@@ -1284,7 +1290,7 @@ impl State {
         });
     }
 
-    fn constraint_active(&mut self, surface: &WlSurface, active: bool) {
+    pub fn constraint_active(&mut self, surface: &WlSurface, active: bool) {
         let pointer = self.pointer.clone();
         with_pointer_constraint(surface, &pointer, |c| {
             if let Some(c) = c {
@@ -1364,7 +1370,7 @@ smithay::delegate_fractional_scale!(State);
 /// The open file a mapping of shared memory at an address comes from,
 /// found by device and inode among this process's files: `known` keeps
 /// where each was found last.
-fn shm_file(addr: usize, known: &mut HashMap<(u64, u64), i32>) -> Option<OwnedFd> {
+pub fn shm_file(addr: usize, known: &mut HashMap<(u64, u64), i32>) -> Option<OwnedFd> {
     let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
     let (dev, ino) = maps.lines().find_map(|l| {
         let mut f = l.split_whitespace();
@@ -1403,7 +1409,7 @@ fn shm_file(addr: usize, known: &mut HashMap<(u64, u64), i32>) -> Option<OwnedFd
 }
 
 impl ShmBuf {
-    fn new(shm: &wl_shm::WlShm, qh: &QueueHandle<State>, w: i32, h: i32, stride: i32, format: u32) -> Option<ShmBuf> {
+    pub fn new(shm: &wl_shm::WlShm, qh: &QueueHandle<State>, w: i32, h: i32, stride: i32, format: u32) -> Option<ShmBuf> {
         let len = (stride * h) as usize;
         let fd = unsafe { libc::memfd_create(c"starwm-wl".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
@@ -1720,7 +1726,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
 }
 
 impl State {
-    fn pointer_motion(&mut self, time: u32) {
+    pub fn pointer_motion(&mut self, time: u32) {
         let pointer = self.pointer.clone();
         if !self.focus_is_alive() {
             if let Some(s) = self.x_any_surface() {
@@ -1742,7 +1748,7 @@ impl State {
     /// surface would not do: X adds where it has just moved the window to
     /// coordinates the host gave from where it was, and a dragged window
     /// runs away from the pointer.
-    fn pointer_focus(&self) -> Option<(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)> {
+    pub fn pointer_focus(&self) -> Option<(WlSurface, smithay::utils::Point<f64, smithay::utils::Logical>)> {
         let (host, _) = self.host.pointer_over.as_ref()?;
         if *host == self.host.root {
             let (s, x, y) = self.x_pointer_surface()?;
@@ -1751,7 +1757,7 @@ impl State {
         self.client_of(host).map(|s| (s, (0.0, 0.0).into()))
     }
 
-    fn paint_background(&mut self) {
+    pub fn paint_background(&mut self) {
         if !self.host.configured {
             return;
         }
@@ -1781,7 +1787,7 @@ impl State {
     }
 
     /// Whether the key that moves and sizes windows is among `mods`.
-    fn command_in(&self, mods: &smithay::input::keyboard::ModifiersState) -> bool {
+    pub fn command_in(&self, mods: &smithay::input::keyboard::ModifiersState) -> bool {
         use crate::scheme::playtronics::CommandKey;
         match self.desk_command() {
             CommandKey::Alt => mods.alt,
@@ -1790,17 +1796,18 @@ impl State {
         }
     }
 
-    fn command_held(&self) -> bool {
+    pub fn command_held(&self) -> bool {
         self.command_in(&self.keyboard.modifier_state())
     }
 
     /// The scheme chosen may have changed: to the desktop drawn here, or
     /// from it to one of X's. Looked at twice a second.
-    fn scheme_tick(&mut self) {
+    pub fn scheme_tick(&mut self) {
         if self.scheme_checked.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return;
         }
         self.scheme_checked = Some(Instant::now());
+        self.reload_tick();
         let choice = scheme_choice();
         if choice == self.choice {
             return;
@@ -1813,11 +1820,11 @@ impl State {
         }
     }
 
-    fn output_size(&mut self) {
+    pub fn output_size(&mut self) {
         let (w, h) = self.host.size;
         // The desktop drawn here has the output's own scale, and its mode
         // is in the output's pixels.
-        let s = self.desk.as_ref().map_or(1.0, |d| d.scale as f64);
+        let s = if self.desk.is_some() { self.scale as f64 } else { 1.0 };
         let scale = if s == 1.0 { Scale::Integer(1) } else { Scale::Fractional(s) };
         let mode = OutputMode { size: ((w as f64 * s).round() as i32, (h as f64 * s).round() as i32).into(), refresh: self.host.hz };
         self.output.change_current_state(Some(mode), Some(Transform::Normal), Some(scale), Some((0, 0).into()));
@@ -1891,7 +1898,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
 // ---- running it ---------------------------------------------------------
 
 /// The scheme chosen, as its file has it.
-fn scheme_choice() -> String {
+pub fn scheme_choice() -> String {
     std::fs::read_to_string(crate::config::state_home().join("starwm/scheme")).unwrap_or_default().trim().to_string()
 }
 
@@ -1923,7 +1930,8 @@ pub fn run(command: &[String]) -> Res<()> {
 
     let shapes: Option<hshapes::WpCursorShapeManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let fractional: Option<hfracmgr::WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
-    let desk = State::desk_chosen();
+    let _ = deskhost::library();
+    let desk = deskhost::chosen();
 
     let root = compositor.create_surface(&qh, ());
     let root_viewport = viewporter.as_ref().map(|v| v.get_viewport(&root, &qh, ()));
@@ -2012,6 +2020,8 @@ pub fn run(command: &[String]) -> Res<()> {
         cursor: CursorImageStatus::default_named(),
         xwl: None,
         desk: None,
+        reload: deskhost::reload_asked(),
+        scale: 1.0,
         _decoration: None,
         _fractional: None,
         loop_handle: Some(event_loop.handle()),
@@ -2063,9 +2073,7 @@ pub fn run(command: &[String]) -> Res<()> {
         .map_err(|e| e.to_string())?;
     eprintln!("starwm: Wayland display {name}");
     state.display_name = name.clone();
-    if let Some(d) = &mut state.desk {
-        d.display = name.clone();
-    } else if std::env::var_os("STARWM_WL_BARE").is_none() {
+    if state.desk.is_none() && std::env::var_os("STARWM_WL_BARE").is_none() {
         xwl::start(&mut state, &event_loop.handle(), &name)?;
     }
     let mut child = match command.split_first() {
@@ -2109,7 +2117,7 @@ pub fn run(command: &[String]) -> Res<()> {
 }
 
 /// The device number of the GPU's render node.
-fn render_node() -> Option<libc::dev_t> {
+pub fn render_node() -> Option<libc::dev_t> {
     use std::os::unix::fs::MetadataExt;
     let dir = std::fs::read_dir("/dev/dri").ok()?;
     let mut nodes: Vec<_> = dir.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD"))).collect();

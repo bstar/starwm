@@ -9,31 +9,31 @@
 //! it on as a property of the root (`_STARWM_WL_SERIALS`, window and serial
 //! in threes) for the thread here that watches X.
 
-use std::collections::{HashMap, HashSet};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
-use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+pub use std::collections::{HashMap, HashSet};
+pub use std::os::fd::AsRawFd;
+pub use std::os::unix::net::UnixStream;
+pub use std::path::Path;
+pub use std::process::{Command, Stdio};
+pub use std::sync::Arc;
+pub use std::time::{Duration, Instant};
 
-use smithay::reexports::calloop::channel::{channel, Event as ChannelEvent, Sender};
-use smithay::reexports::calloop::{LoopHandle, RegistrationToken};
-use smithay::reexports::wayland_protocols::xwayland::shell::v1::server::{xwayland_shell_v1, xwayland_surface_v1};
-use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
-use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, Property, Window};
-use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
-use x11rb::protocol::Event;
+pub use smithay::reexports::calloop::channel::{channel, Event as ChannelEvent, Sender};
+pub use smithay::reexports::calloop::{LoopHandle, RegistrationToken};
+pub use smithay::reexports::wayland_protocols::xwayland::shell::v1::server::{xwayland_shell_v1, xwayland_surface_v1};
+pub use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
+pub use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+pub use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
+pub use x11rb::connection::Connection as _;
+pub use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, Property, Window};
+pub use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
+pub use x11rb::protocol::Event;
 
-use super::{log, ClientState, Res, State};
+pub use super::{log, ClientState, Res, State};
 
 /// Exit status of a window manager that wants to be started again.
-const RESTART: i32 = 75;
+pub const RESTART: i32 = 75;
 
-pub(super) enum XMsg {
+pub enum XMsg {
     /// The top-level X windows, bottom to top, and where each is and how
     /// big.
     Layout(Vec<(Window, i32, i32, i32, i32)>),
@@ -45,36 +45,36 @@ pub(super) enum XMsg {
     Done,
 }
 
-pub(super) struct Xwl {
+pub struct Xwl {
     pub client: ClientId,
     /// Xwayland itself, and where its window manager's word comes in.
-    child: std::process::Child,
-    source: RegistrationToken,
+    pub child: std::process::Child,
+    pub source: RegistrationToken,
     /// Serials X has named, waiting for their surfaces.
-    x_serial: HashMap<u64, Window>,
+    pub x_serial: HashMap<u64, Window>,
     /// Surfaces that have named their serial, waiting for X.
-    wl_serial: HashMap<u64, WlSurface>,
+    pub wl_serial: HashMap<u64, WlSurface>,
     /// A serial set and not yet committed.
     pub pending: HashMap<ObjectId, u64>,
     /// Each shown window's surface.
     pub surfaces: HashMap<Window, WlSurface>,
-    layout: Vec<(Window, i32, i32, i32, i32)>,
+    pub layout: Vec<(Window, i32, i32, i32, i32)>,
     /// The window manager's frames around programs' windows.
-    frames: HashSet<Window>,
+    pub frames: HashSet<Window>,
     /// When each window was last brought forward, by the desktop's count:
     /// what places the desktop's Wayland windows among X's.
-    raised: HashMap<Window, u64>,
+    pub raised: HashMap<Window, u64>,
     /// The stacking last given to the host, bottom to top.
-    stacked: Vec<ObjectId>,
+    pub stacked: Vec<ObjectId>,
     /// A layout come in while the host was still drawing the last one.
-    pub(super) layout_waiting: bool,
+    pub layout_waiting: bool,
     /// Started under windows that were already there: for this long what
     /// X shows is its desktop coming up, behind them.
-    pub(super) under: Option<Instant>,
+    pub under: Option<Instant>,
 }
 
 /// Start Xwayland as a client of ours and the window manager on it.
-pub(super) fn start(state: &mut State, handle: &LoopHandle<'static, State>, wayland_display: &str) -> Res<()> {
+pub fn start(state: &mut State, handle: &LoopHandle<'static, State>, wayland_display: &str) -> Res<()> {
     let n = (7..100)
         .find(|n| !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !Path::new(&format!("/tmp/.X{n}-lock")).exists())
         .ok_or("no free X display number")?;
@@ -139,7 +139,7 @@ pub(super) fn start(state: &mut State, handle: &LoopHandle<'static, State>, wayl
 
 /// End the X desktop: Xwayland, and with it its window manager and every X
 /// program. What they still say is no longer listened to.
-pub(super) fn stop(state: &mut State) {
+pub fn stop(state: &mut State) {
     let Some(x) = state.xwl.take() else { return };
     let Xwl { mut child, source, .. } = x;
     if let Some(h) = &state.loop_handle {
@@ -155,7 +155,7 @@ pub(super) fn stop(state: &mut State) {
 /// Wait for the X server, start the window manager on it, and report what
 /// X does with its top-level windows. Runs on a thread of its own: X may
 /// wait on the compositor, which must never wait on X.
-fn watch(display: &str, wayland_display: &str, tx: &Sender<XMsg>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn watch(display: &str, wayland_display: &str, tx: &Sender<XMsg>) -> Result<(), Box<dyn std::error::Error>> {
     let socket = format!("/tmp/.X11-unix/X{}", &display[1..]);
     let start = Instant::now();
     while !Path::new(&socket).exists() {
@@ -236,7 +236,7 @@ fn watch(display: &str, wayland_display: &str, tx: &Sender<XMsg>) -> Result<(), 
 }
 
 /// The window manager, again for as long as it asks to be restarted.
-fn spawn_wm(display: &str, wayland_display: &str, tx: Sender<XMsg>) {
+pub fn spawn_wm(display: &str, wayland_display: &str, tx: Sender<XMsg>) {
     let exe = std::env::current_exe().unwrap_or_else(|_| "starwm".into());
     let (display, wayland_display) = (display.to_string(), wayland_display.to_string());
     std::thread::spawn(move || {
@@ -271,7 +271,7 @@ fn spawn_wm(display: &str, wayland_display: &str, tx: Sender<XMsg>) {
 }
 
 impl State {
-    fn x_message(&mut self, msg: XMsg) {
+    pub fn x_message(&mut self, msg: XMsg) {
         let Some(x) = &mut self.xwl else { return };
         match msg {
             XMsg::Layout(layout) => {
@@ -301,7 +301,7 @@ impl State {
 
     /// A surface of Xwayland's has committed: its serial, set before, now
     /// holds.
-    pub(super) fn x_commit(&mut self, surface: &WlSurface) {
+    pub fn x_commit(&mut self, surface: &WlSurface) {
         let Some(x) = &mut self.xwl else { return };
         let Some(serial) = x.pending.remove(&surface.id()) else { return };
         log(|| format!("surface serial {serial}"));
@@ -314,7 +314,7 @@ impl State {
     }
 
     /// Put a window's surface on the desktop.
-    fn x_show(&mut self, window: Window, surface: WlSurface) {
+    pub fn x_show(&mut self, window: Window, surface: WlSurface) {
         let Some(m) = self.mirrors.get_mut(&surface.id()) else { return };
         if m.sub.is_none() {
             let sub = self.host.subcompositor.get_subsurface(&m.host, &self.host.root, &self.host.qh, ());
@@ -336,7 +336,7 @@ impl State {
     }
 
     /// Forget a surface of Xwayland's that is gone.
-    pub(super) fn x_surface_gone(&mut self, surface: &WlSurface) {
+    pub fn x_surface_gone(&mut self, surface: &WlSurface) {
         let Some(x) = &mut self.xwl else { return };
         let id = surface.id();
         x.pending.remove(&id);
@@ -349,20 +349,20 @@ impl State {
     }
 
     /// Whether keyboard focus is on a surface that is still there.
-    pub(super) fn focus_is_alive(&self) -> bool {
+    pub fn focus_is_alive(&self) -> bool {
         self.keyboard.current_focus().is_some_and(|s| s.is_alive())
     }
 
     /// Some surface of the X desktop's, to give the keyboard to: X itself
     /// sends keys on to the window it has focused.
-    pub(super) fn x_any_surface(&self) -> Option<WlSurface> {
+    pub fn x_any_surface(&self) -> Option<WlSurface> {
         let x = self.xwl.as_ref()?;
         x.layout.iter().rev().find_map(|(w, ..)| x.surfaces.get(w).filter(|s| s.is_alive()).cloned())
     }
 
     /// The surface of X's the pointer goes to, and where it is: the lowest
     /// at the screen's origin, the desktop's backdrop, which never moves.
-    pub(super) fn x_pointer_surface(&self) -> Option<(WlSurface, i32, i32)> {
+    pub fn x_pointer_surface(&self) -> Option<(WlSurface, i32, i32)> {
         let x = self.xwl.as_ref()?;
         let alive = |w: &Window| x.surfaces.get(w).filter(|s| s.is_alive()).cloned();
         let at_origin = x.layout.iter().find(|(w, px, py, ..)| (*px, *py) == (0, 0) && alive(w).is_some());
@@ -370,7 +370,7 @@ impl State {
         Some((alive(w)?, *px, *py))
     }
 
-    pub(super) fn is_x_surface(&self, surface: &WlSurface) -> bool {
+    pub fn is_x_surface(&self, surface: &WlSurface) -> bool {
         let Some(x) = &self.xwl else { return false };
         surface.client().is_some_and(|c| c.id() == x.client)
     }
@@ -378,7 +378,7 @@ impl State {
     /// A press on X's desktop at this place: a program's window there
     /// comes forward of the Wayland windows, as X's window manager brings
     /// it forward of X's.
-    pub(super) fn x_pressed(&mut self, px: f64, py: f64) {
+    pub fn x_pressed(&mut self, px: f64, py: f64) {
         let Some(x) = &mut self.xwl else { return };
         let (px, py) = (px as i32, py as i32);
         let hit = x.layout.iter().rev().find(|(w, wx, wy, ww, wh)| {
@@ -396,7 +396,7 @@ impl State {
     /// Place the X windows' surfaces where X has them, stacked as X has
     /// them, with the desktop's Wayland windows among them: each under
     /// the X windows brought forward since it was.
-    pub(super) fn x_layout(&mut self) {
+    pub fn x_layout(&mut self) {
         let Some(x) = &mut self.xwl else { return };
         x.layout_waiting = false;
         let mut order = Vec::new();

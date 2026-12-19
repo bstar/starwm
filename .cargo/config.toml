@@ -1,0 +1,4 @@
+# The library is shared with what `starwm wayland` loads while it runs, and
+# so is the standard library: each must be in the program once.
+[build]
+rustflags = ["-C", "prefer-dynamic"]

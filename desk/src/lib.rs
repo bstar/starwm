@@ -16,12 +16,13 @@ use std::time::{Duration, Instant, SystemTime};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 
-use super::*;
+use starwm::scheme::playtronics::{self as settings, CommandKey, Config};
+use starwm::wl::deskhost::{suggest_scale, Key, Shell, Vt};
+use starwm::wl::*;
 
-pub(super) mod draw;
-pub(super) mod palette;
+pub mod draw;
+pub mod palette;
 
-use crate::scheme::playtronics::{self as settings, CommandKey, Config};
 use draw::{fit, measure, Cv, Font};
 use palette::Palette;
 
@@ -65,15 +66,6 @@ enum Act {
     Close,
 }
 
-/// What the keyboard can ask for.
-#[derive(Clone, Copy)]
-pub(super) enum Key {
-    Slot(char),
-    Workspace(usize),
-    /// The release of a key whose press was ours.
-    Release,
-}
-
 /// Which of our surfaces a host surface is.
 #[derive(Clone)]
 enum Hit {
@@ -82,27 +74,6 @@ enum Hit {
     Menu,
     Title(WlSurface),
     Grip(WlSurface),
-}
-
-/// What Playtronics keeps about a window.
-#[derive(Default)]
-pub(super) struct Shell {
-    /// The letter it is known by.
-    slot: char,
-    workspace: usize,
-    minimized: bool,
-    /// On every workspace.
-    pinned: bool,
-    /// Kept away: minimized, or on another workspace.
-    hidden: bool,
-    /// The frame is ours to draw; else the program draws its own.
-    framed: bool,
-    /// Whether the program would leave its frame to us, if it has said.
-    decor: Option<bool>,
-    /// Where it was, and how large, before it was maximized.
-    restore: Option<(i32, i32, i32, i32)>,
-    /// Its bounds when it last drew.
-    seen: Option<(i32, i32, i32, i32)>,
 }
 
 /// A surface of ours on the host.
@@ -272,15 +243,15 @@ impl Frame {
     }
 }
 
-pub(super) struct Desk {
+pub struct Desk {
     pal: Palette,
     /// The palette's name as chosen: `auto` follows the Omarchy theme.
     pal_name: String,
     theme: Option<SystemTime>,
-    pub(super) scale: f32,
+    pub scale: f32,
     workspace: usize,
     /// Something shown may have changed.
-    pub(super) dirty: bool,
+    pub dirty: bool,
     bar: Layer,
     bar_key: String,
     bar_zones: Vec<Zone>,
@@ -312,11 +283,11 @@ pub(super) struct Desk {
     clock: (String, String),
     ticked: Instant,
     /// The Wayland display programs started from here are given.
-    pub(super) display: String,
+    pub display: String,
 }
 
 impl Desk {
-    pub(super) fn new(host: &Host) -> Desk {
+    pub fn new(host: &Host) -> Desk {
         let cfg = settings::load();
         let pal_name = if palette::NAMES.contains(&cfg.palette.as_str()) { cfg.palette.clone() } else { "graphite".into() };
         Desk {
@@ -380,7 +351,7 @@ fn title_of(surface: &WlSurface) -> String {
 }
 
 /// The key that asks for something of the desktop, with Ctrl and Alt held.
-pub(super) fn key(sym: u32) -> Option<Key> {
+pub fn key(sym: u32) -> Option<Key> {
     match sym {
         0x61..=0x7a => Some(Key::Slot((sym as u8 - 0x20) as char)),
         0x41..=0x5a => Some(Key::Slot(sym as u8 as char)),
@@ -666,20 +637,60 @@ fn capital(name: &str) -> String {
 
 // ---- the desktop --------------------------------------------------------
 
-impl State {
-    pub(super) fn desk_mark(&mut self) {
-        if let Some(d) = &mut self.desk {
+/// The desktop, where the compositor keeps it. The library holds it as
+/// something of no shape it knows, and never drops it: it is made, read and
+/// dropped here, by the build that knows what it is.
+macro_rules! desk {
+    ($s:ident) => {
+        (*unsafe { &mut *(std::ptr::addr_of_mut!($s.desk) as *mut Option<Box<Desk>>) })
+    };
+}
+
+/// The same, where the state may only be read.
+macro_rules! desk_ref {
+    ($s:ident) => {
+        (*unsafe { &*(std::ptr::addr_of!($s.desk) as *const Option<Box<Desk>>) })
+    };
+}
+
+/// What is done to the compositor's state here: its own are in the library.
+trait Ext {
+    fn desk_mark(&mut self);
+    fn desk_work(&self) -> (i32, i32, i32, i32);
+    fn desk_adopt(&mut self, shell: &mut Shell) -> (i32, i32);
+    fn desk_decorate(&mut self, toplevel: &ToplevelSurface, ours: bool);
+    fn desk_resettle(&mut self, toplevel: &ToplevelSurface);
+    fn desk_frame(&mut self, toplevel: &ToplevelSurface, ours: bool);
+    fn desk_scale(&mut self, scale: f32);
+    fn desk_palette(&mut self, name: &str) -> bool;
+    fn desk_ground(&mut self);
+    fn desk_tick(&mut self);
+    fn desk_command(&self) -> CommandKey;
+    fn desk_enter(&mut self);
+    fn desk_leave(&mut self);
+    fn desk_sync(&mut self);
+    fn desk_pointer(&mut self);
+    fn desk_pointer_left(&mut self);
+    fn desk_button(&mut self, button: u32, pressed: bool) -> bool;
+    fn desk_act(&mut self, act: Act, layer: &HostId);
+    fn desk_run(&mut self, command: &str);
+    fn desk_key(&mut self, key: Key);
+    fn desk_takes(&mut self, code: u32, sym: u32, pressed: bool, held: bool) -> Option<Key>;
+    fn desk_show(&mut self, surface: &WlSurface);
+    fn desk_minimize(&mut self, surface: &WlSurface);
+    fn desk_workspace(&mut self, n: usize);
+    fn desk_hide(&mut self);
+    fn desk_focus_top(&mut self);
+    fn desk_maximize(&mut self, surface: &WlSurface, on: Option<bool>);
+    fn desk_commit(&mut self, surface: &WlSurface);
+    fn desk_spot(&self, surface: &WlSurface, x: i32, y: i32) -> (i32, i32);
+}
+
+impl Ext for State {
+    fn desk_mark(&mut self) {
+        if let Some(d) = &mut desk!(self) {
             d.dirty = true;
         }
-    }
-
-    /// The window's bounds within its surface: what it says they are, or
-    /// all of what it shows.
-    pub(super) fn bounds(&self, surface: &WlSurface) -> Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>> {
-        geometry(surface).or_else(|| {
-            let (w, h) = self.mirrors.get(&surface.id())?.size;
-            (w > 0 && h > 0).then(|| smithay::utils::Rectangle::new((0, 0).into(), (w, h).into()))
-        })
     }
 
     /// The room windows have: between the bar and the dock.
@@ -689,8 +700,8 @@ impl State {
     }
 
     /// A new window's slot and place.
-    pub(super) fn desk_adopt(&mut self, shell: &mut Shell) -> (i32, i32) {
-        let Some(d) = &self.desk else { return (0, 0) };
+    fn desk_adopt(&mut self, shell: &mut Shell) -> (i32, i32) {
+        let Some(d) = &desk!(self) else { return (0, 0) };
         let taken: HashSet<char> = self.windows.iter().map(|w| w.shell.slot).collect();
         shell.slot = ('A'..='Z').find(|c| !taken.contains(c)).unwrap_or('Z');
         shell.workspace = d.workspace;
@@ -700,12 +711,13 @@ impl State {
     }
 
     /// A program says who draws its window's frame, or leaves it to us.
-    pub(super) fn desk_decorate(&mut self, toplevel: &ToplevelSurface, ours: bool) {
+    fn desk_decorate(&mut self, toplevel: &ToplevelSurface, ours: bool) {
         if let Some(w) = self.windows.iter_mut().find(|w| &w.toplevel == toplevel) {
             w.shell.decor = Some(ours);
         }
         // While X's desktop is up, a program draws its own.
-        self.desk_frame(toplevel, ours && self.desk.is_some());
+        let up = desk!(self).is_some();
+        self.desk_frame(toplevel, ours && up);
     }
 
     /// Give a window the size it has, as one to take: a program told only
@@ -730,14 +742,15 @@ impl State {
 
     /// The output's scale has changed: everything is drawn again for it,
     /// and the programs are told.
-    pub(super) fn desk_scale(&mut self, scale: f32) {
-        let Some(d) = &mut self.desk else { return };
+    fn desk_scale(&mut self, scale: f32) {
+        let Some(d) = &mut desk!(self) else { return };
         // Without a viewport a buffer is shown pixel for pixel.
         let scale = if self.host.viewporter.is_some() { scale.clamp(0.5, 8.0) } else { 1.0 };
         if d.scale == scale {
             return;
         }
         (d.scale, d.dirty) = (scale, true);
+        self.scale = scale;
         self.host.background = None;
         self.output_size();
         for s in self.reverse.values() {
@@ -747,8 +760,8 @@ impl State {
         log(|| format!("scale {scale}"));
     }
 
-    pub(super) fn desk_palette(&mut self, name: &str) -> bool {
-        let (Some(d), Some(pal)) = (&mut self.desk, palette::named(name)) else { return false };
+    fn desk_palette(&mut self, name: &str) -> bool {
+        let (Some(d), Some(pal)) = (&mut desk!(self), palette::named(name)) else { return false };
         (d.pal, d.pal_name, d.dirty) = (pal, name.trim().to_lowercase(), true);
         self.host.background = None;
         self.paint_background();
@@ -757,8 +770,8 @@ impl State {
 
     /// The ground windows sit on, with a mark every so often to place
     /// things by.
-    pub(super) fn desk_ground(&mut self) {
-        let Some(d) = &mut self.desk else { return };
+    fn desk_ground(&mut self) {
+        let Some(d) = &mut desk!(self) else { return };
         let (w, h) = self.host.size;
         let key = (w, h, (d.scale * 120.0) as u32, d.pal.desk, d.pal.line);
         if d.ground == Some(key) && self.host.background.is_some() {
@@ -804,8 +817,8 @@ impl State {
     }
 
     /// The clock, and a theme being followed: looked at twice a second.
-    pub(super) fn desk_tick(&mut self) {
-        let Some(d) = &mut self.desk else { return };
+    fn desk_tick(&mut self) {
+        let Some(d) = &mut desk!(self) else { return };
         if d.ticked.elapsed() < Duration::from_millis(500) {
             return;
         }
@@ -822,7 +835,7 @@ impl State {
                 self.desk_palette(&name);
             }
         }
-        let Some(d) = &mut self.desk else { return };
+        let Some(d) = &mut desk!(self) else { return };
         if d.pal_name == "auto" {
             let stamp = palette::omarchy_stamp();
             if stamp != d.theme {
@@ -833,13 +846,13 @@ impl State {
     }
 
     /// The modifier that moves and sizes windows.
-    pub(super) fn desk_command(&self) -> CommandKey {
-        self.desk.as_ref().map_or(CommandKey::Alt, |d| d.cfg.command_key)
+    fn desk_command(&self) -> CommandKey {
+        desk_ref!(self).as_ref().map_or(CommandKey::Alt, |d| d.cfg.command_key)
     }
 
     /// Take the screen over from X's desktop, with the windows there are.
-    pub(super) fn desk_enter(&mut self) {
-        if self.desk.is_some() {
+    fn desk_enter(&mut self) {
+        if desk!(self).is_some() {
             return;
         }
         xwl::stop(self);
@@ -851,7 +864,7 @@ impl State {
         }
         let mut d = Desk::new(&self.host);
         d.display = self.display_name.clone();
-        self.desk = Some(d);
+        desk!(self) = Some(Box::new(d));
         if self.host.root_scale.is_none() {
             self.host.root_scale = self.host.fractional.as_ref().map(|f| f.get_fractional_scale(&self.host.root, &self.host.qh, ()));
         }
@@ -894,8 +907,8 @@ impl State {
     }
 
     /// Give the screen back to X's desktop, and start it.
-    pub(super) fn desk_leave(&mut self) {
-        if self.desk.is_none() {
+    fn desk_leave(&mut self) {
+        if desk!(self).is_none() {
             return;
         }
         self.desk_scale(1.0);
@@ -915,7 +928,7 @@ impl State {
             self.desk_resettle(&t);
             self.desk_frame(&t, false);
         }
-        self.desk = None;
+        desk!(self) = None;
         if let Some(s) = self.host.root_scale.take() {
             s.destroy();
         }
@@ -935,8 +948,8 @@ impl State {
     }
 
     /// Bring what is shown up to date with what is so.
-    pub(super) fn desk_sync(&mut self) {
-        let Some(d) = self.desk.as_mut() else { return };
+    fn desk_sync(&mut self) {
+        let Some(d) = desk!(self).as_mut() else { return };
         if !d.dirty || !self.host.configured {
             return;
         }
@@ -1106,7 +1119,7 @@ impl State {
             let hover = on(&d.hover, &d.menu);
             let key = format!("{s}|{hover:?}|{}|{}", d.pal_name, pal.acc ^ pal.panel ^ pal.fg);
             if key != d.menu_key {
-                let desktops: Vec<(&str, bool)> = crate::scheme::SCHEMES.iter().map(|sc| (sc.name, sc.id == settings::ID)).collect();
+                let desktops: Vec<(&str, bool)> = starwm::scheme::SCHEMES.iter().map(|sc| (sc.name, sc.id == settings::ID)).collect();
                 let names: Vec<String> = palette::NAMES.iter().map(|n| capital(n)).collect();
                 let palettes: Vec<(&str, bool)> = names.iter().zip(palette::NAMES).map(|(shown, n)| (shown.as_str(), n == d.pal_name)).collect();
                 let (cv, h, zones) = draw_menu(&pal, s, &desktops, &palettes, hover);
@@ -1167,8 +1180,8 @@ impl State {
 
     /// The pointer has moved: what of ours it is over, and how it looks
     /// there.
-    pub(super) fn desk_pointer(&mut self) {
-        let Some(d) = self.desk.as_mut() else { return };
+    fn desk_pointer(&mut self) {
+        let Some(d) = desk!(self).as_mut() else { return };
         let (px, py) = self.host.pointer_at;
         let mut hover = None;
         let mut shape = None;
@@ -1223,8 +1236,8 @@ impl State {
         }
     }
 
-    pub(super) fn desk_pointer_left(&mut self) {
-        if let Some(d) = &mut self.desk {
+    fn desk_pointer_left(&mut self) {
+        if let Some(d) = &mut desk!(self) {
             if d.hover.take().is_some() {
                 d.dirty = true;
             }
@@ -1232,8 +1245,8 @@ impl State {
     }
 
     /// A button over something of ours: whether it was ours to take.
-    pub(super) fn desk_button(&mut self, button: u32, pressed: bool) -> bool {
-        let Some(d) = self.desk.as_mut() else { return false };
+    fn desk_button(&mut self, button: u32, pressed: bool) -> bool {
+        let Some(d) = desk!(self).as_mut() else { return false };
         if !pressed {
             let Some(press) = d.press.take() else { return std::mem::take(&mut d.swallow) };
             d.dirty = true;
@@ -1263,7 +1276,7 @@ impl State {
         self.desk_pointer();
         self.host.pressed_at = self.host.pointer_at;
         let (px, py) = self.host.pointer_at;
-        let d = self.desk.as_mut().unwrap();
+        let d = desk!(self).as_mut().unwrap();
         let zone = d.hover.clone().filter(|(h, _)| *h == id).map(|(_, a)| a);
         match (hit, zone) {
             (hit, Some(act)) => {
@@ -1286,7 +1299,7 @@ impl State {
                     self.start_drag(&s, None, false);
                 }
                 if self.drag.is_none() {
-                    self.desk.as_mut().unwrap().swallow = true;
+                    desk!(self).as_mut().unwrap().swallow = true;
                 }
             }
             (Hit::Grip(s), None) => {
@@ -1300,7 +1313,7 @@ impl State {
                     self.start_drag(&s, Some(edges), false);
                 }
                 if self.drag.is_none() {
-                    self.desk.as_mut().unwrap().swallow = true;
+                    desk!(self).as_mut().unwrap().swallow = true;
                 }
             }
             _ => d.swallow = true,
@@ -1309,7 +1322,7 @@ impl State {
     }
 
     fn desk_act(&mut self, act: Act, layer: &HostId) {
-        let window = match self.desk.as_ref().and_then(|d| d.hits.get(layer)) {
+        let window = match desk!(self).as_ref().and_then(|d| d.hits.get(layer)) {
             Some(Hit::Title(s)) => Some(s.clone()),
             _ => None,
         };
@@ -1326,25 +1339,25 @@ impl State {
                 }
             }
             (Act::Run, _) => {
-                let terminal = self.desk.as_ref().and_then(|d| d.cfg.terminal.clone());
+                let terminal = desk!(self).as_ref().and_then(|d| d.cfg.terminal.clone());
                 self.desk_run(terminal.as_deref().unwrap_or("for t in kitty \"$TERMINAL\" foot alacritty ghostty; do command -v \"$t\" >/dev/null && exec \"$t\"; done"));
             }
             (Act::Launch(i), _) => {
-                if let Some(command) = self.desk.as_ref().and_then(|d| d.cfg.dock.get(i)).map(|(_, c)| c.clone()) {
+                if let Some(command) = desk!(self).as_ref().and_then(|d| d.cfg.dock.get(i)).map(|(_, c)| c.clone()) {
                     self.desk_run(&command);
                 }
             }
             (Act::Menu, _) => {
-                if let Some(d) = &mut self.desk {
+                if let Some(d) = &mut desk!(self) {
                     (d.menu_open, d.dirty) = (!d.menu_open, true);
                 }
             }
             (Act::Scheme(i), _) => {
-                if let Some(d) = &mut self.desk {
+                if let Some(d) = &mut desk!(self) {
                     (d.menu_open, d.dirty) = (false, true);
                 }
                 // The loop sees the choice and changes desktops.
-                if crate::scheme::SCHEMES.get(i).is_some_and(|s| crate::scheme::switch(s.id)) {
+                if starwm::scheme::SCHEMES.get(i).is_some_and(|s| starwm::scheme::switch(s.id)) {
                     self.scheme_checked = None;
                 }
             }
@@ -1363,7 +1376,7 @@ impl State {
             (Act::Maximize, Some(s)) => self.desk_maximize(&s, None),
             (Act::Minimize, Some(s)) => self.desk_minimize(&s),
             (Act::Pin, Some(s)) => {
-                let now = self.desk.as_ref().map_or(0, |d| d.workspace);
+                let now = desk!(self).as_ref().map_or(0, |d| d.workspace);
                 if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &s) {
                     w.shell.pinned = !w.shell.pinned;
                     // Let go of, it stays on the workspace it is seen on.
@@ -1376,8 +1389,8 @@ impl State {
     }
 
     /// Start a program on this desktop, by a shell command.
-    pub(super) fn desk_run(&mut self, command: &str) {
-        let Some(d) = &self.desk else { return };
+    fn desk_run(&mut self, command: &str) {
+        let Some(d) = &desk!(self) else { return };
         // The shell leaves it running and goes, so nothing is left to wait for.
         let started = std::process::Command::new("sh")
             .arg("-c")
@@ -1390,7 +1403,7 @@ impl State {
         }
     }
 
-    pub(super) fn desk_key(&mut self, key: Key) {
+    fn desk_key(&mut self, key: Key) {
         match key {
             Key::Slot(slot) => {
                 if let Some(s) = self.windows.iter().find(|w| w.shell.slot == slot).map(|w| w.toplevel.wl_surface().clone()) {
@@ -1404,8 +1417,8 @@ impl State {
 
     /// Whether a key with Ctrl and Alt held is ours; a press that is has
     /// its release taken too.
-    pub(super) fn desk_takes(&mut self, code: u32, sym: u32, pressed: bool, held: bool) -> Option<Key> {
-        let d = self.desk.as_mut()?;
+    fn desk_takes(&mut self, code: u32, sym: u32, pressed: bool, held: bool) -> Option<Key> {
+        let d = desk!(self).as_mut()?;
         if !pressed {
             return d.keys.remove(&code).then_some(Key::Release);
         }
@@ -1416,11 +1429,11 @@ impl State {
 
     /// Bring a window forward wherever it is: off its workspace, or put
     /// away.
-    pub(super) fn desk_show(&mut self, surface: &WlSurface) {
+    fn desk_show(&mut self, surface: &WlSurface) {
         let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) else { return };
         w.shell.minimized = false;
         let (workspace, pinned) = (w.shell.workspace, w.shell.pinned);
-        if let Some(d) = &mut self.desk {
+        if let Some(d) = &mut desk!(self) {
             if !pinned {
                 d.workspace = workspace;
             }
@@ -1430,7 +1443,7 @@ impl State {
         self.focus(Some(surface.clone()));
     }
 
-    pub(super) fn desk_minimize(&mut self, surface: &WlSurface) {
+    fn desk_minimize(&mut self, surface: &WlSurface) {
         if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
             w.shell.minimized = true;
         }
@@ -1438,8 +1451,8 @@ impl State {
         self.desk_focus_top();
     }
 
-    pub(super) fn desk_workspace(&mut self, n: usize) {
-        let Some(d) = &mut self.desk else { return };
+    fn desk_workspace(&mut self, n: usize) {
+        let Some(d) = &mut desk!(self) else { return };
         if n >= WORKSPACES || d.workspace == n {
             return;
         }
@@ -1451,7 +1464,7 @@ impl State {
     /// Say which windows are away now, ahead of the next look at
     /// everything: what takes the focus next must not be one of them.
     fn desk_hide(&mut self) {
-        let Some(d) = &mut self.desk else { return };
+        let Some(d) = &mut desk!(self) else { return };
         d.dirty = true;
         for w in &mut self.windows {
             let hidden = w.shell.minimized || (!w.shell.pinned && w.shell.workspace != d.workspace);
@@ -1466,14 +1479,14 @@ impl State {
     }
 
     /// Give the focus to the topmost window in sight, or to none.
-    pub(super) fn desk_focus_top(&mut self) {
+    fn desk_focus_top(&mut self) {
         let top = self.windows.iter().rev().find(|w| !w.shell.hidden).map(|w| w.toplevel.wl_surface().clone());
         self.focus(top);
     }
 
     /// Fill the room between the bar and the dock, or go back: `on` says
     /// which, or neither to change over.
-    pub(super) fn desk_maximize(&mut self, surface: &WlSurface, on: Option<bool>) {
+    fn desk_maximize(&mut self, surface: &WlSurface, on: Option<bool>) {
         let (wx, wy, ww, wh) = self.desk_work();
         let g = self.bounds(surface).unwrap_or_default();
         let Some(win) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) else { return };
@@ -1511,8 +1524,8 @@ impl State {
     }
 
     /// A window has drawn: its frame follows a change in its bounds.
-    pub(super) fn desk_commit(&mut self, surface: &WlSurface) {
-        if self.desk.is_none() {
+    fn desk_commit(&mut self, surface: &WlSurface) {
+        if desk!(self).is_none() {
             return;
         }
         let Some(i) = self.windows.iter().position(|w| w.toplevel.wl_surface() == surface) else { return };
@@ -1523,13 +1536,8 @@ impl State {
         }
     }
 
-    /// Whether Playtronics is the desktop chosen.
-    pub(super) fn desk_chosen() -> bool {
-        std::env::var_os("STARWM_WL_PLAYTRONICS").is_some() || crate::scheme::chosen().id == settings::ID
-    }
-
     /// Where a window's surface is put: away, when it is not to be seen.
-    pub(super) fn desk_spot(&self, surface: &WlSurface, x: i32, y: i32) -> (i32, i32) {
+    fn desk_spot(&self, surface: &WlSurface, x: i32, y: i32) -> (i32, i32) {
         match self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) {
             Some(w) if w.shell.hidden => (AWAY, AWAY),
             _ => (x, y),
@@ -1537,12 +1545,67 @@ impl State {
     }
 }
 
-/// Tell a program's surface the scale to draw at.
-pub(super) fn suggest_scale(surface: &WlSurface, scale: f32) {
-    compositor::with_states(surface, |data| {
-        compositor::send_surface_state(surface, data, scale.ceil() as i32, Transform::Normal);
-        smithay::wayland::fractional_scale::with_fractional_scale(data, |f| f.set_preferred_scale(scale as f64));
-    });
+/// Take the desktop down for another build of it to take up: the windows
+/// stay as they are, and what only the desktop knew is said in words.
+fn suspend(state: &mut State) -> String {
+    let Some(d) = desk!(state).take() else { return String::new() };
+    format!("{} {}", d.workspace, d.scale)
+}
+
+/// Take up where the build before this one left off.
+fn resume(state: &mut State, kept: &str) {
+    let mut words = kept.split_whitespace();
+    let mut d = Desk::new(&state.host);
+    d.display = state.display_name.clone();
+    d.workspace = words.next().and_then(|w| w.parse().ok()).filter(|n| *n < WORKSPACES).unwrap_or(0);
+    d.scale = words.next().and_then(|w| w.parse().ok()).unwrap_or(state.scale);
+    state.scale = d.scale;
+    desk!(state) = Some(Box::new(d));
+    for w in &mut state.windows {
+        w.shell.seen = None;
+    }
+    state.host.background = None;
+    state.paint_background();
+    state.desk_mark();
+    state.desk_sync();
+    eprintln!("starwm: Playtronics, loaded again");
+}
+
+static VT: Vt = Vt {
+    adopt: <State as Ext>::desk_adopt,
+    button: <State as Ext>::desk_button,
+    command: <State as Ext>::desk_command,
+    commit: <State as Ext>::desk_commit,
+    decorate: <State as Ext>::desk_decorate,
+    enter: <State as Ext>::desk_enter,
+    focus_top: <State as Ext>::desk_focus_top,
+    ground: <State as Ext>::desk_ground,
+    key: <State as Ext>::desk_key,
+    leave: <State as Ext>::desk_leave,
+    mark: <State as Ext>::desk_mark,
+    maximize: <State as Ext>::desk_maximize,
+    minimize: <State as Ext>::desk_minimize,
+    pointer: <State as Ext>::desk_pointer,
+    pointer_left: <State as Ext>::desk_pointer_left,
+    scale: <State as Ext>::desk_scale,
+    spot: <State as Ext>::desk_spot,
+    sync: <State as Ext>::desk_sync,
+    takes: <State as Ext>::desk_takes,
+    tick: <State as Ext>::desk_tick,
+    suspend,
+    resume,
+};
+
+/// The build of the library this was made against: asked before anything
+/// else here is trusted.
+#[no_mangle]
+pub extern "C" fn starwm_desk_built() -> u64 {
+    starwm::BUILD
+}
+
+#[no_mangle]
+pub extern "C" fn starwm_desk() -> *const Vt {
+    &VT
 }
 
 #[cfg(test)]

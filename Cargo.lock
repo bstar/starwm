@@ -1096,6 +1096,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "starwm-desk"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "smithay",
+ "starwm",
+ "ttf-parser",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"

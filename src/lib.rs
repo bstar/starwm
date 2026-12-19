@@ -1,20 +1,22 @@
-mod apps;
-mod bdf;
-mod busproxy;
-mod canvas;
-mod quartz;
-mod wallpaper;
-mod clipboard;
-mod config;
-mod desktop;
-mod gdi;
-mod glyphs;
-mod metacity;
-mod hostenv;
-mod refresh;
-mod scheme;
-mod settings;
-mod wl;
+pub mod apps;
+pub mod bdf;
+pub mod busproxy;
+pub mod canvas;
+pub mod quartz;
+pub mod wallpaper;
+pub mod clipboard;
+pub mod config;
+pub mod desktop;
+pub mod gdi;
+pub mod glyphs;
+pub mod metacity;
+pub mod hostenv;
+pub mod refresh;
+pub mod scheme;
+pub mod settings;
+pub mod wl;
+
+include!(concat!(env!("OUT_DIR"), "/build_id.rs"));
 
 use scheme::{Scheme, SCHEMES};
 use std::path::{Path, PathBuf};
@@ -34,6 +36,7 @@ usage:
                               Wayland session (experimental: no chrome yet);
                               programs' GPU frames pass straight to the host
   starwm scheme [ID]          switch the running desktop to another scheme
+  starwm reload               load Playtronics again as last built, the windows kept
                               (windows stay open), or list the schemes
   starwm import [ID] SOURCE [MORE...]
                               copy the original icons and fonts out of a
@@ -213,7 +216,7 @@ fn supervise_wm(exe: &Path) -> ExitCode {
     }
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     hostenv::scrub();
     config::migrate();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -258,6 +261,10 @@ fn main() -> ExitCode {
         Some("restart") => match request_restart() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(e),
+        },
+        Some("reload") => match wl::deskhost::ask_reload() {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => fail(format!("reload: {e}")),
         },
         Some("scheme") => {
             let Some(id) = args.get(1) else {

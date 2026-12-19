@@ -5,6 +5,15 @@ edition = "2021"
 description = "A NeXTSTEP 3.0 look-and-feel window manager for X11, meant to run nested"
 license = "MIT"
 
+[workspace]
+members = ["desk"]
+default-members = [".", "desk"]
+
+# A shared library: `starwm wayland` loads its own desktops against it, and
+# loads them again when they have been rebuilt.
+[lib]
+crate-type = ["dylib"]
+
 [dependencies]
 x11rb = { version = "0.13", features = ["xfixes", "composite", "render", "damage", "shape"] }
 weezl = "0.1"
@@ -31,4 +40,6 @@ wayland-protocols = { version = "0.32", features = ["client", "unstable", "stagi
 calloop-wayland-source = "0.4"
 
 [profile.release]
+# The program finds the library beside itself.
+rpath = true
 opt-level = 2
