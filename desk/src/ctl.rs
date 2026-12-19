@@ -149,6 +149,21 @@ pub enum Ask {
     WinFocus(String),
     WinClose(String),
     WinMove { who: String, at: Option<(i32, i32)>, size: Option<(i32, i32)> },
+    WinMinimize(String),
+    /// Maximized, or not, or the other of what it is.
+    WinMaximize { who: String, on: Option<bool> },
+    /// On every workspace, or not, or the other of what it is.
+    WinPin { who: String, on: Option<bool> },
+    /// To another workspace, from 0.
+    WinTo { who: String, workspace: usize },
+    /// Into a part of the room there is: one of `SNAPS`.
+    WinSnap { who: String, part: String },
+    /// Answer when there is such a window, with its letter; give up after
+    /// so many seconds.
+    WinWait { who: String, seconds: u64 },
+    /// Start a program, by a shell command.
+    Run(String),
+    Launcher,
     Workspace(usize),
     Palette(String),
     /// The clock's ways, or one of them set: the config's key and value.
@@ -168,6 +183,16 @@ win list [--json]            letter, workspace, app, place and title
 win focus WHO                by letter, or by some of its title or app
 win move WHO X,Y [--size WxH]
 win close WHO
+win minimize WHO
+win maximize WHO [on|off]    without on or off, the other of what it is
+win pin WHO [on|off]         on every workspace
+win to WHO N                 to workspace N
+win snap WHO PART            left, right, top, bottom, top-left, top-right,
+                             bottom-left, bottom-right, center, full
+win wait WHO [--timeout S]   answer with its letter once there is such a
+                             window (10 seconds unless told), fail if none
+run COMMAND...               start a program here, by a shell command
+launcher                     open the launcher, or put it away
 ws N                         switch workspace
 palette NAME                 graphite, paper, phosphor, cobalt or auto
 clock                        how the clock reads
@@ -176,7 +201,41 @@ clock seconds on|off
 clock date day|us|iso|off    FRI 18 DEC, FRI DEC 18, 2026-12-18, or none
 status [--json]              one snapshot of everything
 events                       a line of JSON for each change, until stopped
+
+WHO is a window's letter, or some of its app id or title. A command that
+worked says what was asked for, or nothing, and exits 0; one that did not
+says why on stderr and exits 1.
 ";
+
+/// The parts of the room a window can be snapped into.
+pub const SNAPS: [&str; 10] = ["left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right", "center", "full"];
+
+/// A part's name as it is kept: `left-half` and `centre` are `left` and
+/// `center`.
+pub fn snap_named(word: &str) -> Option<&'static str> {
+    let low = word.to_lowercase();
+    let low = low.strip_suffix("-half").unwrap_or(&low);
+    let low = if low == "centre" { "center" } else if low == "max" { "full" } else { low };
+    SNAPS.iter().copied().find(|s| *s == low)
+}
+
+/// Where a part of `room` is.
+pub fn snap(part: &str, room: Rect) -> Rect {
+    let (x, y, w, h) = room;
+    let (lw, th) = (w / 2, h / 2);
+    match part {
+        "left" => (x, y, lw, h),
+        "right" => (x + lw, y, w - lw, h),
+        "top" => (x, y, w, th),
+        "bottom" => (x, y + th, w, h - th),
+        "top-left" => (x, y, lw, th),
+        "top-right" => (x + lw, y, w - lw, th),
+        "bottom-left" => (x, y + th, lw, h - th),
+        "bottom-right" => (x + lw, y + th, w - lw, h - th),
+        "center" => (x + w / 5, y + h / 8, w * 3 / 5, h * 3 / 4),
+        _ => room,
+    }
+}
 
 fn pair(word: &str, by: char) -> Option<(i32, i32)> {
     let (a, b) = word.split_once(by)?;
@@ -185,9 +244,13 @@ fn pair(word: &str, by: char) -> Option<(i32, i32)> {
 
 /// What a line of words asks for.
 pub fn parse(words: &[&str]) -> Result<Ask, String> {
+    // A command to run is all its own, options and all.
+    if let ["run", command @ ..] = words {
+        return if command.is_empty() { Err("run: what?".into()) } else { Ok(Ask::Run(command.join(" "))) };
+    }
     // Options are taken out, and what is left is by place.
     let mut rest = Vec::new();
-    let (mut json, mut size, mut span, mut below, mut run) = (false, None, None, None, None);
+    let (mut json, mut size, mut span, mut below, mut run, mut timeout) = (false, None, None, None, None, None);
     let mut i = 0;
     while i < words.len() {
         let word = words[i];
@@ -207,6 +270,7 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
             "--span" => span = Some(value),
             "--below" => below = Some(value.to_string()),
             "--run" => run = Some(value.to_string()),
+            "--timeout" => timeout = Some(value.parse::<u64>().map_err(|_| format!("--timeout is a number of seconds, not `{value}`"))?),
             w => return Err(format!("no option `{w}`")),
         }
     }
@@ -233,6 +297,23 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         ["win"] | ["win", "list"] => Ok(Ask::WinList { json }),
         ["win", "focus", ..] => Ok(Ask::WinFocus(who(2, "win focus")?)),
         ["win", "close", ..] => Ok(Ask::WinClose(who(2, "win close")?)),
+        ["win", "minimize", ..] => Ok(Ask::WinMinimize(who(2, "win minimize")?)),
+        ["win", what @ ("maximize" | "pin"), ..] => {
+            let on = match rest.get(3) {
+                Some(&"on") => Some(true),
+                Some(&"off") => Some(false),
+                Some(w) => return Err(format!("win {what} WHO [on|off], not `{w}`")),
+                None => None,
+            };
+            let who = who(2, "win")?;
+            Ok(if *what == "pin" { Ask::WinPin { who, on } } else { Ask::WinMaximize { who, on } })
+        }
+        ["win", "to", _, n] => n.parse::<usize>().ok().filter(|n| *n > 0).map(|n| Ask::WinTo { who: rest[2].to_string(), workspace: n - 1 }).ok_or(format!("no workspace `{n}`")),
+        ["win", "to", ..] => Err("win to WHO N".into()),
+        ["win", "snap", _, part] => snap_named(part).map(|p| Ask::WinSnap { who: rest[2].to_string(), part: p.to_string() }).ok_or(format!("no part `{part}`: {}", SNAPS.join(", "))),
+        ["win", "snap", ..] => Err(format!("win snap WHO PART: {}", SNAPS.join(", "))),
+        ["win", "wait", ..] => Ok(Ask::WinWait { who: who(2, "win wait")?, seconds: timeout.unwrap_or(10) }),
+        ["launcher"] => Ok(Ask::Launcher),
         ["win", "move", ..] => {
             let at = match rest.get(3) {
                 Some(w) => Some(pair(w, ',').ok_or(format!("a place is X,Y, not `{w}`"))?),
@@ -305,6 +386,17 @@ mod tests {
         assert!(parse(&["ws", "0"]).is_err());
         assert!(parse(&["win", "focus"]).is_err());
         assert!(parse(&["dance"]).is_err());
+        assert_eq!(parse(&["run", "kitty", "--title", "x y", "--size", "3"]), Ok(Ask::Run("kitty --title x y --size 3".into())));
+        assert!(parse(&["run"]).is_err());
+        assert_eq!(parse(&["win", "maximize", "B"]), Ok(Ask::WinMaximize { who: "B".into(), on: None }));
+        assert_eq!(parse(&["win", "pin", "kitty", "off"]), Ok(Ask::WinPin { who: "kitty".into(), on: Some(false) }));
+        assert!(parse(&["win", "pin", "kitty", "maybe"]).is_err());
+        assert_eq!(parse(&["win", "to", "A", "3"]), Ok(Ask::WinTo { who: "A".into(), workspace: 2 }));
+        assert_eq!(parse(&["win", "snap", "A", "right-half"]), Ok(Ask::WinSnap { who: "A".into(), part: "right".into() }));
+        assert!(parse(&["win", "snap", "A", "sideways"]).is_err());
+        assert_eq!(parse(&["win", "wait", "btop", "--timeout", "3"]), Ok(Ask::WinWait { who: "btop".into(), seconds: 3 }));
+        assert_eq!(snap("right", (300, 36, 921, 900)), (760, 36, 461, 900));
+        assert_eq!(snap("bottom-left", (0, 36, 1000, 901)), (0, 486, 500, 451));
     }
 
     #[test]

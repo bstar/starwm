@@ -318,6 +318,8 @@ pub struct Desk {
     dock_start: bool,
     /// Who is told of each change, and what was last told.
     subs: Vec<UnixStream>,
+    /// Who waits for a window, for which one, and until when.
+    waits: Vec<(UnixStream, String, Instant)>,
     said: BTreeMap<&'static str, String>,
     /// The room the maximized windows were last fitted to.
     room: ctl::Rect,
@@ -370,6 +372,7 @@ impl Desk {
             docks: ctl::read(&std::fs::read_to_string(ctl::path()).unwrap_or_default()),
             dock_start: false,
             subs: Vec::new(),
+            waits: Vec::new(),
             said: BTreeMap::new(),
             room: (0, 0, 0, 0),
         }
@@ -953,6 +956,13 @@ impl Ext for State {
                 }
                 return;
             }
+            // Answered at once if it is there; else when it is, or in time.
+            Ok(ctl::Ask::WinWait { who, seconds }) if self.window_by(&who).is_err() => {
+                if let Some(d) = desk!(self).as_mut() {
+                    d.waits.push((stream, who, Instant::now() + Duration::from_secs(seconds)));
+                }
+                return;
+            }
             Ok(ask) => self.desk_answer(ask),
             Err(e) => Err(e),
         };
@@ -1186,6 +1196,83 @@ impl Ext for State {
                 }
                 Ok(String::new())
             }
+            Ask::WinWait { who, .. } => {
+                let s = self.window_by(&who)?;
+                Ok(self.windows.iter().find(|w| w.toplevel.wl_surface() == &s).map_or(String::new(), |w| w.shell.slot.to_string()))
+            }
+            Ask::WinMinimize(who) => {
+                let s = self.window_by(&who)?;
+                if self.desk_fixed(&s) {
+                    return Err(format!("`{who}` is docked: `dock toggle` puts it away"));
+                }
+                self.desk_minimize(&s);
+                Ok(String::new())
+            }
+            Ask::WinMaximize { who, on } => {
+                let s = self.window_by(&who)?;
+                if self.desk_fixed(&s) {
+                    return Err(format!("`{who}` is docked: undock it first"));
+                }
+                self.desk_show(&s);
+                self.desk_maximize(&s, on);
+                Ok(String::new())
+            }
+            Ask::WinPin { who, on } => {
+                let s = self.window_by(&who)?;
+                if self.desk_fixed(&s) {
+                    return Err(format!("`{who}` is docked, and so on every workspace"));
+                }
+                let now = desk_ref!(self).as_ref().map_or(0, |d| d.workspace);
+                if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &s) {
+                    let on = on.unwrap_or(!w.shell.pinned);
+                    if on != w.shell.pinned {
+                        // Let go of, it stays on the workspace it is seen on.
+                        (w.shell.pinned, w.shell.workspace) = (on, now);
+                    }
+                }
+                self.desk_hide();
+                Ok(String::new())
+            }
+            Ask::WinTo { who, workspace } => {
+                if workspace >= WORKSPACES {
+                    return Err(format!("there are {WORKSPACES} workspaces, and no {}", workspace + 1));
+                }
+                let s = self.window_by(&who)?;
+                if self.desk_fixed(&s) {
+                    return Err(format!("`{who}` is docked, and so on every workspace"));
+                }
+                if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &s) {
+                    (w.shell.pinned, w.shell.workspace) = (false, workspace);
+                }
+                self.desk_hide();
+                self.desk_focus_top();
+                Ok(String::new())
+            }
+            Ask::WinSnap { who, part } => {
+                let s = self.window_by(&who)?;
+                if self.desk_fixed(&s) {
+                    return Err(format!("`{who}` is docked: undock it first"));
+                }
+                self.desk_show(&s);
+                if part == "full" {
+                    self.desk_maximize(&s, Some(true));
+                    return Ok(String::new());
+                }
+                self.desk_maximize(&s, Some(false));
+                let (x, y, w, h) = ctl::snap(&part, self.desk_work());
+                let framed = self.windows.iter().find(|w| w.toplevel.wl_surface() == &s).is_some_and(|w| w.shell.framed);
+                // The part is the frame's: the window is what is inside it.
+                let (t, foot) = if framed { (TITLE, FOOT) } else { (0, 0) };
+                self.desk_answer(Ask::WinMove { who, at: Some((x, y)), size: Some(((w - 2).max(64), (h - t - foot).max(64))) })
+            }
+            Ask::Run(command) => {
+                self.desk_run(&command);
+                Ok(String::new())
+            }
+            Ask::Launcher => {
+                self.launcher_toggle();
+                Ok(String::new())
+            }
             Ask::WinMove { who, at, size } => {
                 let s = self.window_by(&who)?;
                 if self.desk_fixed(&s) {
@@ -1392,7 +1479,22 @@ impl Ext for State {
                 self.desk_run(&run);
             }
         }
+        // Those waiting for a window: it is there, or their time is up.
+        let waits = desk!(self).as_mut().map(|d| std::mem::take(&mut d.waits)).unwrap_or_default();
+        let mut still = Vec::new();
+        for (mut stream, who, until) in waits {
+            let said = match self.window_by(&who) {
+                Ok(s) => format!("+{}\n", self.windows.iter().find(|w| w.toplevel.wl_surface() == &s).map_or(' ', |w| w.shell.slot)),
+                Err(e) if Instant::now() >= until => format!("-{e}\n"),
+                Err(_) => {
+                    still.push((stream, who, until));
+                    continue;
+                }
+            };
+            let _ = stream.write_all(said.as_bytes());
+        }
         let Some(d) = &mut desk!(self) else { return };
+        d.waits = still;
         let clock = clock::At::now().shown(&d.cfg);
         if clock != d.clock {
             (d.clock, d.dirty) = (clock, true);
