@@ -22,6 +22,7 @@ use starwm::scheme::playtronics::{self as settings, CommandKey, Config};
 use starwm::wl::deskhost::{suggest_scale, Key, Shell, Vt};
 use starwm::wl::*;
 
+pub mod clock;
 pub mod ctl;
 pub mod draw;
 pub mod launcher;
@@ -64,6 +65,11 @@ enum Act {
     Menu,
     Scheme(usize),
     Palette(usize),
+    /// The clock, whose menu sets how it reads, and what is on that.
+    Clock,
+    Hours12(bool),
+    Seconds,
+    Date(usize),
     /// A row of the launcher, by the item it shows.
     Pick(usize),
     Pin,
@@ -274,6 +280,8 @@ pub struct Desk {
     menu_key: String,
     menu_zones: Vec<Zone>,
     menu_open: bool,
+    /// The menu that is open, or was last, is the clock's.
+    menu_clock: bool,
     cfg: Config,
     cfg_stamp: Option<SystemTime>,
     frames: HashMap<ObjectId, Frame>,
@@ -318,6 +326,7 @@ pub struct Desk {
 impl Desk {
     pub fn new(host: &Host) -> Desk {
         let cfg = settings::load();
+        let shown = clock::At::now().shown(&cfg);
         let pal_name = if palette::NAMES.contains(&cfg.palette.as_str()) { cfg.palette.clone() } else { "graphite".into() };
         Desk {
             pal: palette::named(&pal_name).unwrap_or(palette::PALETTES[0]),
@@ -337,6 +346,7 @@ impl Desk {
             menu_key: String::new(),
             menu_zones: Vec::new(),
             menu_open: false,
+            menu_clock: false,
             cfg,
             cfg_stamp: settings::stamp(),
             frames: HashMap::new(),
@@ -348,7 +358,7 @@ impl Desk {
             clicked: None,
             keys: HashSet::new(),
             ground: None,
-            clock: now(),
+            clock: shown,
             ticked: Instant::now(),
             launcher: None,
             launch: Layer::new(host),
@@ -364,21 +374,6 @@ impl Desk {
             room: (0, 0, 0, 0),
         }
     }
-}
-
-/// The time and the date, as the bar shows them.
-fn now() -> (String, String) {
-    const DAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-    const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        libc::localtime_r(&t, &mut tm);
-    }
-    (
-        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min),
-        format!("{} {:02} {}", DAYS[tm.tm_wday.rem_euclid(7) as usize], tm.tm_mday, MONTHS[tm.tm_mon.rem_euclid(12) as usize]),
-    )
 }
 
 fn zone_at(zones: &[Zone], x: f64, y: f64) -> Option<Act> {
@@ -548,6 +543,8 @@ struct Bar<'a> {
     hover: Option<Act>,
     /// The menu is open.
     menu: bool,
+    /// The clock's menu is.
+    clock_menu: bool,
 }
 
 /// The foot of a frame: the strip under a window that carries the round
@@ -600,8 +597,23 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
 
     // From the right: the clock, the date, then the readouts.
     let mut right = wf - 12.0;
+    // Both are the clock: a press on it, with either button, opens its menu.
+    let mut cw = measure(Font::MonoMedium, 13.0, s, &b.clock.0) + 14.0;
+    if !b.clock.1.is_empty() {
+        cw += measure(Font::Mono, 11.0, s, &b.clock.1) + 10.0;
+    }
+    if b.clock_menu || b.hover == Some(Act::Clock) {
+        cv.rrect(wf - 5.0 - cw, 8.0, cw, 20.0, 3.0, p.raise);
+        if b.clock_menu {
+            cv.ring(wf - 5.0 - cw, 8.0, cw, 20.0, 3.0, p.acc);
+        }
+    }
+    zones.push(((wf - 5.0 - cw, 0.0, cw + 5.0, BAR as f32), Act::Clock));
     right = cv.text_right(Font::MonoMedium, 13.0, right, 23.0, &b.clock.0, p.fg) - 10.0;
-    right = cv.text_right(Font::Mono, 11.0, right, 22.5, &b.clock.1, p.dim) - 14.0;
+    if !b.clock.1.is_empty() {
+        right = cv.text_right(Font::Mono, 11.0, right, 22.5, &b.clock.1, p.dim) - 10.0;
+    }
+    right -= 4.0;
     cv.vline(right, 10.0, 16.0, p.line);
     right -= 14.0;
     let scale = if (s * 100.0).round() % 100.0 == 0.0 { format!("{s:.0}×") } else { format!("{s:.2}×") };
@@ -676,18 +688,17 @@ fn draw_dock(p: &Palette, s: f32, launch: &[String], entries: &[Entry], hover: O
     (cv, w, zones)
 }
 
-/// The menu under the desktop's name: the desktops there are, then the
-/// palettes, each with a mark by the one in use. Returns its height too.
-fn draw_menu(p: &Palette, s: f32, desktops: &[(&str, bool)], palettes: &[(&str, bool)], hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
-    let h = 8 + 22 + MENU_ROW * desktops.len() as i32 + 9 + 22 + MENU_ROW * palettes.len() as i32 + 8;
+/// A menu: headed sections of rows, each row with a mark when it is the
+/// one in use. Returns its height too.
+fn draw_menu(p: &Palette, s: f32, sections: &[(&str, Vec<(String, bool, Act)>)], hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
+    let h = 8 + sections.iter().map(|(_, rows)| 22 + MENU_ROW * rows.len() as i32).sum::<i32>() + 9 * (sections.len() as i32 - 1).max(0) + 8;
     let mut cv = Cv::new(MENU_W, h, s);
     let (wf, row) = (MENU_W as f32, MENU_ROW as f32);
     cv.rrect(0.0, 0.0, wf, h as f32, 6.0, p.panel);
     cv.ring(0.0, 0.0, wf, h as f32, 6.0, p.line);
     let mut zones = Vec::new();
     let mut y = 8.0;
-    let sections: [(&str, &[(&str, bool)], fn(usize) -> Act); 2] = [("DESKTOP", desktops, Act::Scheme), ("PALETTE", palettes, Act::Palette)];
-    for (k, (head, rows, act)) in sections.into_iter().enumerate() {
+    for (k, (head, rows)) in sections.iter().enumerate() {
         if k > 0 {
             y += 4.0;
             cv.hline(1.0, y, wf - 2.0, p.line);
@@ -695,21 +706,52 @@ fn draw_menu(p: &Palette, s: f32, desktops: &[(&str, bool)], palettes: &[(&str, 
         }
         cv.text(Font::Mono, 10.0, 14.0, y + 15.0, head, p.dim);
         y += 22.0;
-        for (i, (name, on)) in rows.iter().enumerate() {
-            let act = act(i);
-            if hover == Some(act) {
+        for (name, on, act) in rows {
+            if hover == Some(*act) {
                 cv.rrect(6.0, y, wf - 12.0, row, 4.0, p.raise);
             }
             if *on {
                 cv.rrect(15.0, y + 11.0, 6.0, 6.0, 1.0, p.acc);
             }
             let text = fit(Font::Sans, 13.0, s, name, wf - 44.0);
-            cv.text(Font::Sans, 13.0, 32.0, y + 18.5, &text, if *on || hover == Some(act) { p.fg } else { p.dim });
-            zones.push(((0.0, y, wf, row), act));
+            cv.text(Font::Sans, 13.0, 32.0, y + 18.5, &text, if *on || hover == Some(*act) { p.fg } else { p.dim });
+            zones.push(((0.0, y, wf, row), *act));
             y += row;
         }
     }
     (cv, h, zones)
+}
+
+/// What the menu under the desktop's name has: the desktops there are,
+/// then the palettes.
+fn desk_menu(pal_name: &str) -> Vec<(&'static str, Vec<(String, bool, Act)>)> {
+    vec![
+        ("DESKTOP", starwm::scheme::SCHEMES.iter().enumerate().map(|(i, sc)| (sc.name.to_string(), sc.id == settings::ID, Act::Scheme(i))).collect()),
+        ("PALETTE", palette::NAMES.iter().enumerate().map(|(i, n)| (capital(n), *n == pal_name, Act::Palette(i))).collect()),
+    ]
+}
+
+/// What the clock's menu has: how the time reads, then the date, each as
+/// it would read now.
+fn clock_menu(cfg: &Config, at: &clock::At) -> Vec<(&'static str, Vec<(String, bool, Act)>)> {
+    vec![
+        (
+            "TIME",
+            vec![
+                (format!("24-hour   {}", at.time(false, cfg.seconds)), !cfg.hours12, Act::Hours12(false)),
+                (format!("12-hour   {}", at.time(true, cfg.seconds)), cfg.hours12, Act::Hours12(true)),
+                ("Seconds".to_string(), cfg.seconds, Act::Seconds),
+            ],
+        ),
+        (
+            "DATE",
+            settings::DATES
+                .iter()
+                .enumerate()
+                .map(|(i, style)| (if *style == "off" { "None".to_string() } else { at.date(style) }, cfg.date == *style, Act::Date(i)))
+                .collect(),
+        ),
+    ]
 }
 
 /// A name as a menu has it.
@@ -756,6 +798,7 @@ trait Ext {
     fn desk_pointer_left(&mut self);
     fn desk_button(&mut self, button: u32, pressed: bool) -> bool;
     fn desk_act(&mut self, act: Act, layer: &HostId);
+    fn desk_clock(&mut self, key: &str, value: &str);
     fn desk_run(&mut self, command: &str);
     fn desk_key(&mut self, key: Key);
     fn desk_takes(&mut self, code: u32, sym: u32, pressed: bool, held: bool) -> Option<Key>;
@@ -1171,6 +1214,14 @@ impl Ext for State {
                 Ok(String::new())
             }
             Ask::Workspace(n) => Err(format!("there are {WORKSPACES} workspaces, and no {}", n + 1)),
+            Ask::Clock(None) => {
+                let d = desk_ref!(self).as_ref().ok_or("no desktop")?;
+                Ok(format!("clock {}\nseconds {}\ndate {}\n", if d.cfg.hours12 { 12 } else { 24 }, if d.cfg.seconds { "on" } else { "off" }, d.cfg.date))
+            }
+            Ask::Clock(Some((key, value))) => {
+                self.desk_clock(key, &value);
+                Ok(String::new())
+            }
             Ask::Palette(name) => {
                 let i = palette::NAMES.iter().position(|n| *n == name).ok_or(format!("no palette `{name}`: {}", palette::NAMES.join(", ")))?;
                 self.desk_act(Act::Palette(i), &layer);
@@ -1342,7 +1393,7 @@ impl Ext for State {
             }
         }
         let Some(d) = &mut desk!(self) else { return };
-        let clock = now();
+        let clock = clock::At::now().shown(&d.cfg);
         if clock != d.clock {
             (d.clock, d.dirty) = (clock, true);
         }
@@ -1606,7 +1657,7 @@ impl Ext for State {
         // The bar.
         let on = |from: &Option<(HostId, Act)>, layer: &Layer| from.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
         let hover = on(&d.hover, &d.bar);
-        let key = format!("{sw}|{s}|{}|{occupied:?}|{focused:?}|{}|{:?}|{hover:?}|{}|{}", d.workspace, self.windows.len(), d.clock, d.menu_open, pal.acc ^ pal.panel ^ pal.fg);
+        let key = format!("{sw}|{s}|{}|{occupied:?}|{focused:?}|{}|{:?}|{hover:?}|{:?}|{}", d.workspace, self.windows.len(), d.clock, (d.menu_open, d.menu_clock), pal.acc ^ pal.panel ^ pal.fg);
         if key != d.bar_key {
             let info = Bar {
                 workspace: d.workspace,
@@ -1615,7 +1666,8 @@ impl Ext for State {
                 windows: self.windows.len(),
                 clock: &d.clock,
                 hover,
-                menu: d.menu_open,
+                menu: d.menu_open && !d.menu_clock,
+                clock_menu: d.menu_open && d.menu_clock,
             };
             let (cv, zones) = draw_bar(&pal, s, sw, &info);
             d.bar.show(host, &cv, sw, BAR);
@@ -1638,19 +1690,17 @@ impl Ext for State {
         }
         d.dock.put((sw - d.dock_w) / 2, sh - DOCK - DOCK_GAP);
 
-        // The menu, under the name it opens from.
+        // The menu, under what it opens from.
         if d.menu_open {
             let hover = on(&d.hover, &d.menu);
-            let key = format!("{s}|{hover:?}|{}|{}", d.pal_name, pal.acc ^ pal.panel ^ pal.fg);
+            let key = format!("{s}|{hover:?}|{}|{}|{}|{:?}|{:?}", d.pal_name, pal.acc ^ pal.panel ^ pal.fg, d.menu_clock, d.clock, (d.cfg.hours12, d.cfg.seconds, &d.cfg.date));
             if key != d.menu_key {
-                let desktops: Vec<(&str, bool)> = starwm::scheme::SCHEMES.iter().map(|sc| (sc.name, sc.id == settings::ID)).collect();
-                let names: Vec<String> = palette::NAMES.iter().map(|n| capital(n)).collect();
-                let palettes: Vec<(&str, bool)> = names.iter().zip(palette::NAMES).map(|(shown, n)| (shown.as_str(), n == d.pal_name)).collect();
-                let (cv, h, zones) = draw_menu(&pal, s, &desktops, &palettes, hover);
+                let sections = if d.menu_clock { clock_menu(&d.cfg, &clock::At::now()) } else { desk_menu(&d.pal_name) };
+                let (cv, h, zones) = draw_menu(&pal, s, &sections, hover);
                 d.menu.show(host, &cv, MENU_W, h);
                 (d.menu_zones, d.menu_key) = (zones, key);
             }
-            let x = d.bar_zones.iter().find(|z| z.1 == Act::Menu).map_or(8, |z| z.0 .0 as i32);
+            let x = if d.menu_clock { sw - MENU_W - 5 } else { d.bar_zones.iter().find(|z| z.1 == Act::Menu).map_or(8, |z| z.0 .0 as i32) };
             d.menu.put(x, BAR + 4);
         } else if !d.menu_key.is_empty() {
             d.menu.hide();
@@ -1818,7 +1868,7 @@ impl Ext for State {
             // A press anywhere but on the menu or its name puts it away.
             let stays = match over.as_ref().and_then(|id| d.hits.get(id)) {
                 Some(Hit::Menu) => true,
-                Some(Hit::Bar) => d.hover.as_ref().is_some_and(|(_, a)| *a == Act::Menu),
+                Some(Hit::Bar) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::Menu | Act::Clock)),
                 _ => false,
             };
             if !stays {
@@ -1833,7 +1883,8 @@ impl Ext for State {
         }
         let Some(id) = over else { return false };
         let Some(hit) = d.hits.get(&id).cloned() else { return false };
-        if button != BTN_LEFT {
+        // The other buttons are for the clock alone.
+        if button != BTN_LEFT && !d.hover.as_ref().is_some_and(|(h, a)| *h == id && *a == Act::Clock) {
             d.swallow = true;
             return true;
         }
@@ -1885,6 +1936,20 @@ impl Ext for State {
         true
     }
 
+    /// Set one of the clock's ways, in the config file and here.
+    fn desk_clock(&mut self, key: &str, value: &str) {
+        if let Err(e) = settings::set(key, value) {
+            eprintln!("starwm: cannot write {}: {e}", settings::config_path().display());
+        }
+        let Some(d) = &mut desk!(self) else { return };
+        match key {
+            "clock" => d.cfg.hours12 = value == "12",
+            "seconds" => d.cfg.seconds = value == "on",
+            _ => d.cfg.date = value.to_string(),
+        }
+        (d.clock, d.dirty) = (clock::At::now().shown(&d.cfg), true);
+    }
+
     fn desk_act(&mut self, act: Act, layer: &HostId) {
         let window = match desk!(self).as_ref().and_then(|d| d.hits.get(layer)) {
             Some(Hit::Title(s)) => Some(s.clone()),
@@ -1909,9 +1974,21 @@ impl Ext for State {
                     self.desk_run(&command);
                 }
             }
-            (Act::Menu, _) => {
+            (Act::Menu | Act::Clock, _) => {
+                // A press on the one whose menu is open puts it away.
                 if let Some(d) = &mut desk!(self) {
-                    (d.menu_open, d.dirty) = (!d.menu_open, true);
+                    let clock = act == Act::Clock;
+                    (d.menu_open, d.menu_clock, d.dirty) = (!(d.menu_open && d.menu_clock == clock), clock, true);
+                }
+            }
+            (Act::Hours12(on), _) => self.desk_clock("clock", if on { "12" } else { "24" }),
+            (Act::Seconds, _) => {
+                let on = desk!(self).as_ref().is_some_and(|d| d.cfg.seconds);
+                self.desk_clock("seconds", if on { "off" } else { "on" });
+            }
+            (Act::Date(i), _) => {
+                if let Some(style) = settings::DATES.get(i) {
+                    self.desk_clock("date", style);
                 }
             }
             (Act::Scheme(i), _) => {
@@ -2380,7 +2457,7 @@ mod tests {
     fn the_bar_and_dock_say_where_their_buttons_are() {
         let p = palette::PALETTES[3];
         let clock = ("17:42".to_string(), "FRI 18 DEC".to_string());
-        let bar = Bar { workspace: 1, occupied: [true, true, false, false], focus: Some(('C', "Notes", "640 × 480")), windows: 3, clock: &clock, hover: None, menu: false };
+        let bar = Bar { workspace: 1, occupied: [true, true, false, false], focus: Some(('C', "Notes", "640 × 480")), windows: 3, clock: &clock, hover: None, menu: false, clock_menu: false };
         let (cv, zones) = draw_bar(&p, 2.0, 1280, &bar);
         assert_eq!((cv.w, cv.h), (2560, 72));
         assert_eq!(zone_at(&zones, 45.0, 18.0), Some(Act::Workspace(1)));
@@ -2396,7 +2473,11 @@ mod tests {
     #[test]
     fn the_menu_lists_desktops_then_palettes() {
         let p = palette::PALETTES[0];
-        let (cv, h, zones) = draw_menu(&p, 1.5, &[("NeXTSTEP", false), ("Playtronics", true)], &[("Graphite", true), ("Paper", false), ("Auto", false)], Some(Act::Palette(1)));
+        let sections = [
+            ("DESKTOP", vec![("NeXTSTEP".to_string(), false, Act::Scheme(0)), ("Playtronics".to_string(), true, Act::Scheme(1))]),
+            ("PALETTE", vec![("Graphite".to_string(), true, Act::Palette(0)), ("Paper".to_string(), false, Act::Palette(1)), ("Auto".to_string(), false, Act::Palette(2))]),
+        ];
+        let (cv, h, zones) = draw_menu(&p, 1.5, &sections, Some(Act::Palette(1)));
         assert_eq!((cv.w, cv.h), ((MENU_W as f32 * 1.5) as i32, (h as f32 * 1.5).round() as i32));
         assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Scheme(0), Act::Scheme(1), Act::Palette(0), Act::Palette(1), Act::Palette(2)]);
         assert!(zones.last().is_some_and(|z| z.0 .1 + z.0 .3 <= h as f32));

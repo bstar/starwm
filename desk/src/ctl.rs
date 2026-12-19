@@ -151,6 +151,8 @@ pub enum Ask {
     WinMove { who: String, at: Option<(i32, i32)>, size: Option<(i32, i32)> },
     Workspace(usize),
     Palette(String),
+    /// The clock's ways, or one of them set: the config's key and value.
+    Clock(Option<(&'static str, String)>),
     Status { json: bool },
     Events,
 }
@@ -168,6 +170,10 @@ win move WHO X,Y [--size WxH]
 win close WHO
 ws N                         switch workspace
 palette NAME                 graphite, paper, phosphor, cobalt or auto
+clock                        how the clock reads
+clock 12|24                  twelve hours with AM and PM, or twenty-four
+clock seconds on|off
+clock date day|us|iso|off    FRI 18 DEC, FRI DEC 18, 2026-12-18, or none
 status [--json]              one snapshot of everything
 events                       a line of JSON for each change, until stopped
 ";
@@ -243,6 +249,11 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         }
         ["ws", n] => n.parse::<usize>().ok().filter(|n| *n > 0).map(|n| Ask::Workspace(n - 1)).ok_or(format!("no workspace `{n}`")),
         ["palette", name] => Ok(Ask::Palette(name.to_lowercase())),
+        ["clock"] => Ok(Ask::Clock(None)),
+        ["clock", hours @ ("12" | "24")] => Ok(Ask::Clock(Some(("clock", hours.to_string())))),
+        ["clock", "seconds", on @ ("on" | "off")] => Ok(Ask::Clock(Some(("seconds", on.to_string())))),
+        ["clock", "date", style] if starwm::scheme::playtronics::DATES.contains(style) => Ok(Ask::Clock(Some(("date", style.to_string())))),
+        ["clock", ..] => Err("clock 12|24, clock seconds on|off, clock date day|us|iso|off".into()),
         ["status"] => Ok(Ask::Status { json }),
         ["events"] => Ok(Ask::Events),
         _ => Err(format!("not understood: {}\n{HELP}", rest.join(" "))),

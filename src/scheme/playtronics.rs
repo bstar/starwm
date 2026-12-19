@@ -89,11 +89,21 @@ pub struct Config {
     /// The size a program's windows open at, by its app id, in place of
     /// the one it would pick.
     pub sizes: Vec<(String, (i32, i32))>,
+    /// The clock counts twelve hours, with AM and PM, not twenty-four.
+    pub hours12: bool,
+    /// The clock shows the seconds.
+    pub seconds: bool,
+    /// How the date beside the clock reads: one of `DATES`.
+    pub date: String,
 }
+
+/// The ways the date can read: weekday, day and month; weekday, month and
+/// day; year-month-day; not at all.
+pub const DATES: [&str; 4] = ["day", "us", "iso", "off"];
 
 impl Default for Config {
     fn default() -> Config {
-        Config { palette: "graphite".into(), command_key: CommandKey::Alt, terminal: None, dock: Vec::new(), sizes: Vec::new() }
+        Config { palette: "graphite".into(), command_key: CommandKey::Alt, terminal: None, dock: Vec::new(), sizes: Vec::new(), hours12: false, seconds: false, date: "day".into() }
     }
 }
 
@@ -104,6 +114,10 @@ pub fn default_text() -> String {
      # command_key = alt|super|none   modifier for moving (left button) and sizing (right button) a window\n\
      #                           from anywhere, and, with Ctrl, for a window's letter, a workspace's number,\n\
      #                           Space for the launcher and Return for a terminal\n\
+     # clock       = 24|12       a twenty-four hour clock, or twelve hours with AM and PM
+     # seconds     = off|on      the clock shows the seconds
+     # date        = day|us|iso|off   the date beside it: FRI 18 DEC, FRI DEC 18, 2026-12-18, or none
+     #                           (these three are also on the menu a click on the clock opens)
      # terminal    = COMMAND     the terminal (Ctrl+Alt+Return, and first in the launcher); left out, kitty, or without it the first of $TERMINAL, foot, alacritty, ghostty\n\
      #\n\
      # dock [NAME =] COMMAND\n\
@@ -164,6 +178,14 @@ pub fn parse(text: &str) -> Config {
                 }
             }
             "terminal" if !v.is_empty() => cfg.terminal = Some(v.to_string()),
+            "clock" => cfg.hours12 = v.trim_end_matches(['h', 'H']) == "12",
+            "seconds" => cfg.seconds = matches!(v.to_lowercase().as_str(), "on" | "yes" | "true" | "1"),
+            "date" => {
+                let v = v.to_lowercase();
+                if DATES.contains(&v.as_str()) {
+                    cfg.date = v;
+                }
+            }
             _ => {}
         }
     }
@@ -174,22 +196,22 @@ pub fn load() -> Config {
     std::fs::read_to_string(config_path()).map(|t| parse(&t)).unwrap_or_default()
 }
 
-/// `text` with its palette set to `name`.
-fn with_palette(text: &str, name: &str) -> String {
+/// `text` with its `key` set to `name`.
+fn with_key(text: &str, key: &str, name: &str) -> String {
     let mut found = false;
     let mut out = String::new();
     for line in text.lines() {
         let t = line.trim_start();
-        if !found && !t.starts_with('#') && t.split_once('=').is_some_and(|(k, _)| k.trim() == "palette") {
+        if !found && !t.starts_with('#') && t.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
             found = true;
-            out.push_str(&format!("palette = {name}\n"));
+            out.push_str(&format!("{key} = {name}\n"));
         } else {
             out.push_str(line);
             out.push('\n');
         }
     }
     if !found {
-        out.push_str(&format!("palette = {name}\n"));
+        out.push_str(&format!("{key} = {name}\n"));
     }
     out
 }
@@ -197,8 +219,14 @@ fn with_palette(text: &str, name: &str) -> String {
 /// Write `name` into the config file as the palette, leaving the rest as
 /// it is.
 pub fn set_palette(name: &str) -> std::io::Result<()> {
+    set("palette", name)
+}
+
+/// Write `key = value` into the config file, over the line that sets the
+/// key now if there is one, leaving the rest as it is.
+pub fn set(key: &str, value: &str) -> std::io::Result<()> {
     let path = config_path();
-    let text = with_palette(&std::fs::read_to_string(&path).unwrap_or_else(|_| default_text()), name);
+    let text = with_key(&std::fs::read_to_string(&path).unwrap_or_else(|_| default_text()), key, value);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -223,11 +251,22 @@ mod tests {
 
     #[test]
     fn a_palette_is_written_over_the_one_there() {
-        let t = with_palette(&default_text(), "cobalt");
+        let t = with_key(&default_text(), "palette", "cobalt");
         assert_eq!(parse(&t).palette, "cobalt");
         assert_eq!(t.lines().count(), default_text().lines().count());
         assert!(t.contains("# palette     = graphite|"));
-        assert_eq!(with_palette("command_key = super\n", "paper"), "command_key = super\npalette = paper\n");
+        assert_eq!(with_key("command_key = super\n", "palette", "paper"), "command_key = super\npalette = paper\n");
+    }
+
+    #[test]
+    fn reads_the_clock() {
+        let c = parse("clock = 12h\nseconds = on\ndate = ISO\n");
+        assert!(c.hours12 && c.seconds);
+        assert_eq!(c.date, "iso");
+        assert_eq!(parse("clock = 24\ndate = sideways\n"), Config::default());
+        let t = with_key(&with_key(&default_text(), "clock", "12"), "clock", "24");
+        assert_eq!(t.lines().filter(|l| l.starts_with("clock")).count(), 1);
+        assert!(!parse(&t).hours12);
     }
 
     #[test]
