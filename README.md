@@ -327,6 +327,50 @@ terminal: the one set by `terminal`, else kitty. On a plain X display (`starwm`,
 `starwm nested`) there is nothing of Playtronics to run, and the default
 scheme runs in its place.
 
+#### From the command line
+
+The running desktop takes commands over a socket
+(`$XDG_RUNTIME_DIR/starwm-DISPLAY.sock`), and `starwm` is how they are sent:
+from a terminal inside it, or from anywhere else in the session, where the
+one started last is the one asked. `STARWM_SOCKET` names another.
+
+    starwm status [--json]       one snapshot of everything
+    starwm events                a line of JSON for each change, until stopped
+    starwm win list [--json]     letter, workspace, app, place and title
+    starwm win focus WHO         by letter, or by some of its title or app
+    starwm win move WHO X,Y [--size WxH]
+    starwm win close WHO
+    starwm ws N
+    starwm palette NAME
+    starwm msg help              all of them
+
+`events` first says how things are (the workspace, the palette, the window
+in focus, the windows, what is docked), then says each again whenever it
+changes, so a script has nothing to poll.
+
+#### Docked programs
+
+A program can be kept at the left or right edge of the screen. It has no
+title strip, cannot be moved, closed from the frame or maximized, is there
+on every workspace, and the windows have the room that is left: they open,
+maximize and are moved aside within it.
+
+    starwm dock staramp right --size 380
+    starwm dock starmessages --below staramp
+    starwm dock starcord left --size 300
+    starwm dock toggle starcord      put it away, or back
+    starwm undock staramp            a window among the others again
+    starwm dock list [--json]
+
+A program named is started in kitty (`kitty --class starwm.dock.NAME -e
+NAME`), which is how STAR/AMP, STAR/MESSAGES and STAR/CORD run; `--run
+COMMAND` starts something else, where `{class}` stands for the app id its
+window must have. A single letter docks the open window with that letter
+as it is. Those of one edge are one above the other and share its height;
+`--span N` gives one a height of its own. What is docked is kept in
+`$XDG_STATE_HOME/starwm/playtronics/docks` and started again with the
+desktop.
+
 Playtronics is a library of its own, loaded by the running compositor, and
 can be loaded again while it runs:
 
