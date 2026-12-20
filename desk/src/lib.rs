@@ -287,6 +287,7 @@ struct Frame {
     right: Layer,
     bottom: Layer,
     grip: Layer,
+    grip_input: Option<ctl::Rect>,
     /// What the title strip was drawn from.
     key: String,
     zones: Vec<Zone>,
@@ -302,7 +303,7 @@ impl Frame {
     fn new(host: &Host, surface: WlSurface) -> Frame {
         // Made bottom to top.
         let grip = Layer::new(host);
-        let frame = Frame { marks: None, shadow: None, surface, grip, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false };
+        let frame = Frame { marks: None, shadow: None, surface, grip, grip_input: None, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false };
         // Keep all decoration commits latched until the parent publishes
         // the matching client position, including on desync-capable hosts.
         for layer in frame.layers() {
@@ -2840,6 +2841,18 @@ impl Ext for State {
                         motion::intersect(grip, self.screens[output].rect)
                     } else { grip };
                     if gw > 0 && gh > 0 {
+                        // A nested compositor can restack synchronized child
+                        // surfaces. Never let the transparent grip hit the client.
+                        let hole = (f.outer.0 - gx, f.outer.1 - gy, f.outer.2, f.outer.3);
+                        if f.grip_input != Some(hole) {
+                            let region = host.compositor.create_region(&host.qh, ());
+                            region.add(0, 0, hole.2 + 2 * GRIP, hole.3 + 2 * GRIP);
+                            region.subtract(hole.0, hole.1, hole.2, hole.3);
+                            f.grip.surface.set_input_region(Some(&region));
+                            region.destroy();
+                            f.grip.surface.commit();
+                            f.grip_input = Some(hole);
+                        }
                         f.grip.solid(host, 0, gw, gh);
                         f.grip.put(gx, gy);
                     } else {
