@@ -374,6 +374,12 @@ under `$XDG_STATE_HOME/starport/starwm`. It skips the outer clipboard bridge
 and uses a separate control socket. Inside the window, `starwm outputs --json`
 addresses the nested display. Apps still run as the same user.
 
+Chromium launched from RUN or a new terminal uses a separate profile under
+`$XDG_CONFIG_HOME/starport/<wayland-display>/chromium`. This keeps new windows
+inside the viewer even when Chromium is running on the host. Logins and
+settings persist when the same display name is reused. An explicit
+`--user-data-dir` overrides this selection.
+
 Test with a release workspace build and
 `STARWM_TEST_PROFILE=release python3 tests/wayland_port.py` on Linux with
 Sway, swaymsg and Foot installed.

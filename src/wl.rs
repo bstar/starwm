@@ -2392,11 +2392,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     }
     let mut child = match command.split_first() {
         Some((program, args)) => {
-            let mut child = std::process::Command::new(program);
-            if port {
-                child.env("STARWM_SOCKET", &at);
-            }
-            Some(child.args(args).env("WAYLAND_DISPLAY", &name).env_remove("DISPLAY")
+            Some(deskhost::client_command(program, &name).args(args)
                 .spawn().map_err(|e| format!("{program}: {e}"))?)
         }
         None => None,

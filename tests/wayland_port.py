@@ -44,10 +44,21 @@ def run(root):
         saved.parent.mkdir(parents=True)
         original = "0\nwin7 - floating Survey\n"
         saved.write_text(original)
-        viewer = start(STAR, "wayland", "--port", "--", "foot", "sleep", "90")
+        # Simulate a host browser with an explicit profile override. Both
+        # launch paths must select the same viewer profile, even in a PTY.
+        env.update(CHROME_CONFIG_HOME=str(root/"host-config"), CHROME_USER_DATA_DIR=str(root/"host-profile"))
+        probe = 'printf "%s\\n" "$WAYLAND_DISPLAY" "$CHROME_CONFIG_HOME" "${CHROME_USER_DATA_DIR-unset}"'
+        viewer = start(STAR, "wayland", "--port", "--", "foot", "sh", "-c",
+                       probe + ' > "$XDG_RUNTIME_DIR/startup"; exec sleep 90')
         sock = until(lambda: next(root.glob("starport-wayland-*.sock"), None))
         env["STARWM_SOCKET"] = str(sock)
         until(lambda: status()["windows"])
+        display = sock.stem.removeprefix("starport-")
+        expected = [display, str(root/"config/starport"/display), "unset"]
+        call(STAR, "msg", "run", probe + ' > "$XDG_RUNTIME_DIR/launcher"')
+        for source in ("startup", "launcher"):
+            path = root/source
+            until(lambda: path.exists() and path.read_text().splitlines() == expected)
         screen, = status()["outputs"]
         assert screen["rect"] == [0, 0, 1920, 1080], screen
         assert screen["desktop"] == "playtronics", screen
@@ -75,6 +86,9 @@ def run(root):
             return next((w for w in status()["windows"] if w["app"] == "starport.desktop"), {})
 
         until(lambda: window().get("w") == 1920)
+        call(STAR, "msg", "run", probe + ' > "$XDG_RUNTIME_DIR/host"')
+        until(lambda: (root/"host").exists() and (root/"host").read_text().splitlines() == [
+            env["WAYLAND_DISPLAY"], env["CHROME_CONFIG_HOME"], env["CHROME_USER_DATA_DIR"]])
         slot = window()["slot"]
         call(STAR, "win", "maximize", slot, "on")
         until(lambda: window().get("w") == 3200)

@@ -3775,15 +3775,9 @@ impl Ext for State {
         reveal::launch(self, command, output);
         // A separate process group lets a slow-starting client keep its
         // initiating connector even when another program opens first.
-        let mut shell = std::process::Command::new("sh");
-        if starwm::config::port() {
-            shell.env("STARWM_SOCKET", starwm::wl::deskhost::socket_path(&self.display_name));
-        }
-        let started = shell
+        let started = starwm::wl::deskhost::client_command("sh", &self.display_name)
             .arg("-c")
             .arg(format!("( {command} ) </dev/null >/dev/null 2>&1 &"))
-            .env("WAYLAND_DISPLAY", &self.display_name)
-            .env_remove("DISPLAY")
             .process_group(0)
             .spawn();
         match started {
