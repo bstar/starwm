@@ -62,7 +62,10 @@ def prompt(task):
 Read its working instructions. Preserve active sessions, data and in-progress edits.
 {assignment}
 
-Follow the shared Playtronics spec in STAR/CORE docs/playtronics/README.md.
+Target a native-only application UI. Retire Kitty and text-cell presenters.
+Identify terminal dependencies to remove and the native replacement for each.
+Keep command-line launchers, headless APIs, SSH and real shell and agent PTYs.
+Apply the native rules in STAR/CORE docs/playtronics/README.md.
 Return a review packet with the base commit, relevant source paths, current
 behavior, measurements or explicit gaps, two design options, a recommended
 first change, dependencies, test plan and rollback. Use isolated fixtures.

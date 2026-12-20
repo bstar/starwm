@@ -37,6 +37,9 @@ class PreviewTests(unittest.TestCase):
         for task in preview.TASKS:
             text = preview.prompt(task)
             self.assertIn("First assignment", text)
+            self.assertIn("native-only application UI", text)
+            self.assertIn("Retire Kitty and text-cell presenters", text)
+            self.assertIn("real shell and agent PTYs", text)
             self.assertIn("Stop after reporting", text)
             self.assertNotIn("First implementation", text)
             self.assertLess(len(text.encode()), 32768)

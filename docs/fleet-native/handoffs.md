@@ -11,7 +11,7 @@ The portfolio agent can work across directories. The automation API already supp
 1. Select **Hand off to project** from a task or project menu. Pick the destination session, project and repository. Preview the exact prompt, allowed paths, requested outcome, dependencies and maximum follow-up work. Show the resolved host and checkout.
 2. Default to **Draft**. **Send for review** posts a pending card to the target project. **Run once** authorizes one prompt to a dedicated agent. A project may explicitly opt into narrowly scoped automation for known senders, task types and budgets. A request to implement a change never grants permission to answer approval dialogs.
 3. Show the originating task, assigned agent, last reported state, elapsed time and blocker in both projects. Questions return to the sender's inbox with a link to the exact task. Completion includes evidence and a review action. Accepting a result may unblock an already authorized dependent task.
-4. In cells, expose the same actions in the existing inbox with keyboard navigation. Keep tasks accessible with the renderer detached.
+4. Make every action keyboard accessible in the native inbox. Keep tasks accessible through the headless automation API with the viewer detached.
 
 ## Delivery contract
 

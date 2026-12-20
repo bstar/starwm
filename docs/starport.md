@@ -28,7 +28,7 @@ it. Install STAR/SCREEN on both ends and STAR/WM and STAR/PORT on the Linux
 host. The SSH viewer receives a streamed preview. Resizing the viewer scales
 that preview independently of the recording.
 
-Click the ring above the bottom rail or press **Ctrl+Shift+O** for recording
+Click **REC** beside **RUN** or press **Ctrl+Shift+O** for recording
 controls. **Ctrl+Shift+R** starts or stops a take. **Ctrl+Shift+P** pauses
 or resumes. Session audio and the selected microphone or line input use
 separate tracks. The SSH picker lists devices on the remote host. Choose
@@ -151,12 +151,15 @@ frames. Measure bulk transfer contention before promising low latency.
 Source checkouts during review were STAR/WM `edc30f7`, STAR/CORE `fe3f161`,
 and STAR/FOLD `7497b4b`. The tests used existing local binaries.
 
-## Terminal choices
+## Terminal panes
+
+These references concern shells and interactive programs hosted in PORT.
+FLEET application windows use the native scene path. Terminal protocol
+support in an embedded shell is independent of the application UI.
 
 | Reference | What to adopt or measure |
 | --- | --- |
 | [Ghostty VT](https://lib.ghostty.org/vt/index.html) | First candidate for the VT engine. Pin MIT-licensed 1.1.0 behind a small Rust wrapper. Test the [C render state](https://lib.ghostty.org/vt/guide-rendering.html) lifetime and dirty rows. Own PTY I/O, shaping, IME and the GPU surface. Keep [unstable snapshot bytes](https://lib.ghostty.org/vt/guide-snapshots.html) out of the network contract. |
-| [Kitty keyboard](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) and [graphics](https://sw.kovidgoyal.net/kitty/graphics-protocol/) | Negotiate keyboard enhancements with push/pop and legacy fallback. Cache images independently of placements. Test Unicode placeholders, deletion, scrollback and tmux. Keep [file and shared-memory image access](https://lib.ghostty.org/vt/guide-images.html) disabled for untrusted input. |
 | [WezTerm](https://wezterm.org/multiplexing.html) | Separate remote process ownership from native local tabs and panes. Preserve normal SSH and make persistent attachment explicit. |
 | [Foot](https://man.archlinux.org/man/extra/foot/foot.1.en) | Linux baseline for time to first prompt, memory and latency with many terminals. Share glyphs with quotas. Bound work per pane so one output flood cannot monopolize input. |
 | [Alacritty](https://github.com/alacritty/alacritty/blob/master/docs/features.md) | Keyboard-only scrollback navigation, selection, search and link hints are daily-use acceptance tests. |
@@ -169,7 +172,7 @@ a daily-driver release test grapheme clusters, wide characters, fallback fonts,
 ligatures across cursor boundaries, box drawing, fractional scale, IME, accessible
 text, scrollback reflow, alternate screen, bracketed paste, links, mouse reporting,
 theme changes and [synchronized output](https://ghostty.org/docs/help/synchronized-output)
-with a timeout. Run shells, editors, tmux, SSH and the FLEET cell interfaces.
+with a timeout. Run shells, editors, tmux and SSH inside a terminal pane.
 Use truthful terminfo and feature probes. Never install remote files implicitly.
 
 ## Division of work
@@ -177,7 +180,7 @@ Use truthful terminfo and feature probes. Never install remote files implicitly.
 | Owner | Responsibilities |
 | --- | --- |
 | STAR/PORT on the viewer | PTY and VT for ordinary terminal panes, fonts, native text, GPU composition, local cursor and hotspots, selection, animations, media decode, audio clock and output. |
-| STAR/CORE | Shared typed messages, scene and cell model, assets, media, capability negotiation and reusable presenter. |
+| STAR/CORE | Shared typed messages, native scenes, assets, media, capability negotiation and reusable renderer. |
 | STAR/WM on the host | Virtual outputs, workspace membership, authoritative window geometry, stacking, focus, input routing and generic Wayland surfaces. |
 | STAR/FOLD, STAR/FLUX and other apps | Domain state and actions. STAR/FLUX retains ownership of its terminals and jobs. A viewer never starts a competing reader on their PTYs. |
 
@@ -202,24 +205,28 @@ desktop on the host. Suppress overlapping native layers and duplicate audio.
 Avoid the screenshot readback path in [capture.rs](../src/session/capture.rs)
 for continuous streaming.
 
-**Direct presentation.** STAR/CORE's `terminal_graphics/renderer.rs` returns
-an RGBA image and `gpu.rs` maps output back to the CPU. Expose a render target
-for STAR/PORT, retain the existing Kitty presenter, and compare identical scenes.
+**Direct presentation.** Use PORT's existing GPU texture renderer for native
+scenes and its software renderer when necessary. Separate these components
+from CORE's terminal presenters. Named desktops currently pass SCREEN's
+preview through a PTY using Kitty image transfers. Replace that bridge with
+a direct relay for native canvas frames, recording controls, audio and input.
+Keep the recorder overlay outside the captured image and verify reattachment
+and drag layers over SSH before deleting the old path.
 Keep decoded video on the GPU where the platform permits. Count copies and
 synchronization stalls. Pace each output independently of video timestamps.
 
 ## Protocol proposal
 
 Reuse STAR/CORE v1 first. Its `terminal_graphics/protocol.rs` and
-`capabilities.rs` already cover cells, scenes, media, assets and input.
-Only the desktop envelope and view transfer below are new. These are proposed
-semantics, not assigned wire codes.
+`capabilities.rs` cover scenes, media, assets and input. Negotiate these
+independently of terminal features. Desktop and view transfer extensions
+below are proposals pending wire assignments.
 
 1. **Attach.** Launch a fixed helper through stock OpenSSH without a PTY.
    Honor host verification, SSH config and jump hosts. Exchange supported
    versions, limits and capabilities. Unknown optional features stay off.
-   Require a compatible major version for each extension. Offer cells or
-   ordinary SSH on incompatibility. Never interpret remote terminal text as
+   Require a compatible major version for each extension. Explain incompatible
+   versions in the native viewer. Never interpret remote terminal text as
    permission to launch a process or create a forwarding channel.
 2. **Bind.** Server supplies a session epoch and a single controlling lease.
    Map opaque output, window and scene IDs within that epoch. Associate the
@@ -228,9 +235,9 @@ semantics, not assigned wire codes.
    release held keys, propose the destination viewport, await a complete
    matching scene, switch atomically, then retire the old view. Roll back on
    timeout. Require explicit takeover for another viewer.
-3. **Resize.** Report logical bounds, physical pixels, scale, refresh in mHz,
-   cell metrics and a monotonic generation for each output. Coalesce consecutive
-   sizes. Host recalculates layout and sends a complete snapshot for the new
+3. **Resize.** Report logical bounds, physical pixels, scale, refresh in mHz
+   and a monotonic generation for each output. Scope grid dimensions to
+   embedded terminal surfaces. Coalesce consecutive sizes. Host recalculates layout and sends a complete snapshot for the new
    generation. Keep the old frame visible until ready. Cancel stale drags,
    reject stale coordinate events and use the committed inverse transform.
    Media generations are independent. Resizing should not restart playback.
@@ -262,10 +269,11 @@ semantics, not assigned wire codes.
 
 ## First build and decision gates
 
-1. **Terminal pane and one native app.** Launch a real shell with libghostty-vt
-   and a direct render target. Attach an unchanged STAR/FOLD controller in an
-   adjacent pane over SSH. Compare Kitty and STAR/PORT on the same host,
-   workload, viewport and fonts. Verify 4K Original, fallback proxy and cells.
+1. **Standalone native app.** Launch FOLD with no controlling terminal or
+   Kitty installation. Attach to a headless FOLD controller over SSH. Compare
+   local and remote presentation using the same workload, viewport and fonts.
+   Verify 4K Original, proxy playback and native clipboard and file drops.
+   Repeat alongside a shell and verify independent input routing.
 2. **Desktop handoff.** Create one disposable headless STAR/WM output. Move
    that running FOLD view into the workspace and back while a video plays.
    Add STAR/FLUX with a retained test shell and a generic Wayland window.
