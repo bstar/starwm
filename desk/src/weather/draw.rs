@@ -109,21 +109,29 @@ fn icon(cv: &mut Cv, p: &Palette, x: f32, y: f32, k: f32, n: u8, day: bool) {
     }
 }
 fn sun(cv: &mut Cv, x: f32, y: f32, rise: bool, c: u32) {
-    cv.hline(x - 8., y + 5., 16., c);
-    let mut lines = vec![];
-    for i in 0..8 {
-        let pt = |n: i32| {
-            let a = n as f32 * std::f32::consts::PI / 8.;
-            (x + 5. * a.cos(), y + 4. - 5. * a.sin())
-        };
-        lines.push((pt(i), pt(i + 1)));
+    // Leave the central ray open for the direction arrow.
+    let x = x.floor() + 0.5;
+    let base = y + 4.5;
+    let dir = if rise { -1. } else { 1. };
+    let tip = y - 5.5 + dir * 2.5;
+    let wing = tip - dir * 2.5;
+    let mut lines = vec![
+        ((x - 9., base), (x + 9., base)),
+        ((x - 5., base + 3.), (x + 5., base + 3.)),
+        ((x, tip), (x, tip - dir * 5.)),
+        ((x - 2.5, wing), (x, tip)),
+        ((x + 2.5, wing), (x, tip)),
+    ];
+    for side in [-1., 1.] {
+        lines.push(((x + side * 5., y - 1.), (x + side * 6.5, y - 2.5)));
+        lines.push(((x + side * 7., y + 1.5), (x + side * 9., y + 1.)));
     }
-    let dy = if rise { -2.5 } else { 2.5 };
-    lines.extend([
-        ((x - 3., y - 5. - dy / 2.), (x, y - 5. + dy / 2.)),
-        ((x, y - 5. + dy / 2.), (x + 3., y - 5. - dy / 2.)),
-    ]);
-    cv.stroke(&lines, 1.3, c);
+    let point = |i: i32| {
+        let angle = i as f32 * std::f32::consts::PI / 12.;
+        (x + 4.5 * angle.cos(), base - 4.5 * angle.sin())
+    };
+    lines.extend((0..12).map(|i| (point(i), point(i + 1))));
+    cv.stroke(&lines, 1.6, c);
 }
 pub fn bar(
     cv: &mut Cv,
