@@ -60,6 +60,8 @@ struct Head {
     origin: (i32, i32),
     refresh: i32,
     whole: u8,
+    pointer_inside: bool,
+    host_cursor: bool,
 }
 
 pub struct Embedded {
@@ -70,6 +72,19 @@ pub struct Embedded {
 }
 
 impl Embedded {
+    // Cursor motion damages only the old and new outputs. A leave event
+    // also clears the last image when the pointer exits the entire desktop.
+    pub fn redraw_cursor(&self, state: &State, old: smithay::utils::Point<f64, smithay::utils::Logical>) {
+        for h in &self.heads {
+            if state.space.output_geometry(&h.output).is_some_and(|g| {
+                let g = g.to_f64();
+                g.contains(old) || g.contains(state.pointer)
+            }) {
+                h.window.request_redraw();
+            }
+        }
+    }
+
     pub fn redraw(&self) {
         for h in &self.heads {
             h.window.request_redraw();
@@ -163,6 +178,8 @@ fn sync(state: &mut State, events: &ActiveEventLoop) -> Res<()> {
                 origin,
                 refresh,
                 whole: 2,
+                pointer_inside: false,
+                host_cursor: true,
             });
             e.heads.last_mut().unwrap()
         };
@@ -227,15 +244,25 @@ pub fn pump(pump: &mut Pump<()>, state: &mut State) {
 }
 
 fn handle(state: &mut State, id: WindowId, event: WindowEvent) {
-    let Some(Backend::Embedded(e)) = &state.backend else { return };
-    let Some(h) = e.heads.iter().find(|h| h.window.id() == id) else { return };
+    let Some(Backend::Embedded(e)) = &mut state.backend else { return };
+    let Some(h) = e.heads.iter_mut().find(|h| h.window.id() == id) else { return };
     let time = state.started.elapsed().as_millis() as u32;
     match event {
         WindowEvent::CloseRequested => state.quit(),
         WindowEvent::RedrawRequested => draw(state, id),
+        WindowEvent::CursorEntered { .. } => {
+            h.pointer_inside = true;
+            h.window.request_redraw();
+        }
+        WindowEvent::CursorLeft { .. } => {
+            h.pointer_inside = false;
+            h.window.request_redraw();
+        }
         WindowEvent::CursorMoved { position, .. } => {
+            h.pointer_inside = true;
             let p = position.to_logical::<f64>(h.scale);
-            let at = state.clamp((p.x + h.origin.0 as f64, p.y + h.origin.1 as f64).into());
+            let origin = h.origin;
+            let at = state.clamp((p.x + origin.0 as f64, p.y + origin.1 as f64).into());
             state.move_pointer(at, time);
             if let Some(p) = state.seat.get_pointer() {
                 p.frame(state);
@@ -283,7 +310,13 @@ fn handle(state: &mut State, id: WindowId, event: WindowEvent) {
 fn draw(state: &mut State, id: WindowId) {
     let Some(Backend::Embedded(mut e)) = state.backend.take() else { return };
     let h = e.heads.iter_mut().find(|h| h.window.id() == id).unwrap();
-    let elements = render::elements(state, &mut e.renderer, &h.output, false);
+    // Clients can supply arbitrary wl_pointer cursor surfaces and hotspots.
+    // Present them with the damaged scene instead of a second host arrow.
+    if h.host_cursor != state.lock.active {
+        h.host_cursor = state.lock.active;
+        h.window.set_cursor_visible(h.host_cursor);
+    }
+    let elements = render::elements(state, &mut e.renderer, &h.output, h.pointer_inside);
     let age = if h.whole > 0 {
         h.whole -= 1;
         h.window.request_redraw();

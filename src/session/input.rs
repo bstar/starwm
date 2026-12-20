@@ -229,6 +229,10 @@ impl State {
     }
 
     pub fn redraw_cursor(&mut self, old: Point<f64, Logical>) {
+        if let Some(Backend::Embedded(e)) = &self.backend {
+            e.redraw_cursor(self, old);
+            return;
+        }
         if !matches!(self.backend, Some(Backend::Udev(_))) {
             self.redraw();
             return;
