@@ -1,13 +1,62 @@
 # starwm
 
-An X11 window manager that can be any of several period desktops, written
-in Rust. It is meant to run nested: one window (or one workspace) of your
-normal Wayland compositor holds a complete NeXTSTEP, OS/2 Warp, Windows 7
-or Mac OS X Leopard desktop, with ordinary Linux programs running inside it.
+STAR/WM is a Wayland compositor and X11 window manager written in Rust.
+Run the Wayland desktop on the machine's monitors with `starwm session`,
+or inside a Wayland compositor with `starwm wayland --all-outputs`.
+Use `starwm wayland` for a single fullscreen host window.
 
 ## Schemes
 
-Each desktop is a *scheme*. Four exist:
+Run `starwm scheme` to see the full list. Playtronics and all eleven period
+schemes use the shared native Wayland desktop in Wayland mode. They share
+window management, the launcher, ten workspaces per monitor, notifications and screenshots.
+Each Wayland workspace remembers its scheme, Playtronics accent and layout.
+Open the desktop name in Playtronics or **Appearance** in a retro desktop
+menu. **Workspace N** changes only the numbered
+workspace shown on that display. Choose **All workspaces** to apply the next
+scheme or accent to every workspace. A mixed section has no shared selection.
+The scope returns to the current workspace after a choice. Launcher and
+`starwm scheme ID` selections apply to the active workspace.
+Period schemes always use floating windows and their original palettes.
+Switching back to Playtronics restores that workspace's preferred mode and
+accent. Other workspaces keep their settings. The choices are stored in
+`$XDG_STATE_HOME/starwm/playtronics/workspace-themes`.
+On Wayland each output has its own desktop surfaces and work area.
+Right-click empty space on a retro desktop for its desktop menu. On Windows 98 and NT 4, open **Start → Settings → Control Panel** to change the workspace theme.
+The launcher and keyboard shortcuts remain available in every scheme.
+
+| Scheme | Wayland desktop controls |
+| --- | --- |
+| Windows 3.11 | Program Manager with application groups |
+| Windows 98 and NT 4 | Bottom taskbar, Start menu and quick launch |
+| Windows XP and 7 | Luna or Aero taskbar and two-column Start menu |
+| Mac OS 9 | Finder menu bar, Control Strip, Window list and desktop icons |
+| Leopard | Menu bar and a centered Dock with hover magnification |
+| NeXTSTEP | Workspace menu, vertical dock and minimized windows |
+| OS/2 Warp | WarpCenter, tray shortcuts and Window List |
+| Ubuntu Hoary | Applications, Places and System above a window list and pager |
+| SUSE | K menu, quick launch, task buttons and pager |
+
+Aero and Leopard use transparent Wayland subsurfaces for their shell and
+window shadows. The native session composites them with GLES. When embedded,
+the outer compositor controls GPU acceleration. Artwork is rasterized on the
+CPU and reused across window moves. The Wayland version does not yet blur the
+live scene behind Aero glass.
+
+The Wayland shell draws server-side window frames from the imported theme
+resources. Applications that draw their own title bars retain those controls.
+The imported images and fonts stay in the user's data directory.
+
+The Wayland shell reads the scheme's configuration and imported artwork
+from its own directories. It uses the configured wallpaper, quick launch
+entries and desktop shortcuts where supported. Re-select the scheme after
+switching away or use `starwm restart --config` to reload these files.
+The shells do not yet implement every original effect or action. Examples
+include Aero blur, Finder application menus and draggable desktop objects.
+Playtronics panel applications are separate from these theme controls.
+
+The following descriptions and import instructions cover the original X11
+desktops, available with plain `starwm` or `starwm nested`.
 
 * `nextstep`: NeXTSTEP 3.3: title and resize bars, the dock, miniwindows,
   the floating main menu. Its config is
@@ -44,7 +93,8 @@ Or from the desktop itself: **Appearance** in NeXTSTEP's main menu, which a
 right press on the desktop brings up under the pointer, or **Desktop scheme**
 in Warp's and Windows 7's desktop menus and Leopard's Apple menu.
 
-The choice is kept in `$XDG_STATE_HOME/starwm/scheme`. A switch hands the
+The active choice is mirrored in `$XDG_STATE_HOME/starwm/scheme`. On Wayland a switch
+repaints the desktop with applications still open. On X11 a switch hands the
 windows back to the X server and starts the other scheme in place, as
 `starwm restart` does, so only one scheme's fonts and pictures are ever in
 memory.
@@ -69,9 +119,9 @@ git-ignored; imported icons live in your data directory).
 
     nix shell nixpkgs#cargo nixpkgs#rustc -c cargo build --release
 
-The binary is `target/release/starwm`. It needs only an X server at run time.
+The binary is `target/release/starwm`. The Wayland desktop needs no X server.
 Beside it are `libstarwm.so`, which is nearly all of it, `libstarwm_desk.so`
-(Playtronics), and a copy of Rust's standard library, which the three share:
+(the Wayland desktop), and a copy of Rust's standard library, which the three share:
 the four stay together. A link to the binary from elsewhere is enough.
 
 ## Import the original icons
@@ -264,7 +314,64 @@ To give it a workspace of its own under niri:
         open-fullscreen true
     }
 
-### Games: `starwm wayland`
+### Wayland on multiple monitors
+
+    starwm wayland --all-outputs -- foot
+    starwm outputs
+    starwm outputs --json
+    starwm win output A DP-4
+    starwm win snap A right
+
+Inside another Wayland compositor, `--all-outputs` requests a fullscreen
+window on each host monitor. The host controls placement, scale and refresh.
+Each display has workspaces **1–10** with independent windows, themes and
+layouts. Both monitors can show the same number. STAR/WM remembers the
+selection by connector in `$XDG_STATE_HOME/starwm/playtronics/workspace-outputs`.
+Click a workspace on its own bar or use **Ctrl + command modifier + 1–9**
+and **0** for workspace 10. **Super + number** also works except that
+**Super + 0** balances splits in tiling mode. With the default Super modifier,
+**Ctrl + Super + 0** always selects workspace 10.
+Use `starwm ws 2` on the active display or `starwm ws 2 DP-4` on a named
+display. `starwm win to A 2` uses window A's monitor.
+Use `starwm outputs --json` to check workspace, desktop, palette and layout.
+Drag a title strip between monitors. New windows open on the active display.
+Maximize, snap and fullscreen use the window's monitor. A fullscreen client
+can also request a particular output. Unplugging a monitor moves its windows
+to a remaining display. Each monitor has its own bar, dock and usable area.
+Set `dock_output = DP-4` in the Playtronics config to place side panels
+and their controls on that connector when it shows Playtronics. When it
+is absent or unset, they use the first monitor in left-to-right order. `starwm status --json` includes the outputs and each window's monitor.
+
+In the desktop's logical coordinates, the bounding box starts at (0,0).
+For example, with a 2560×2880 display left of a 3840×2160 display at scale
+one, the second display starts at (2560,0). The area below the shorter
+display is outside both monitors. X11 applications are not started by the
+Wayland theme engine.
+
+#### Running directly on the monitors
+
+From a login console use `starwm session --screen`. The Wayland session
+entry is in `share/wayland-sessions/starwm.desktop`. The session drives
+the primary GPU through DRM/KMS. It reads `$XDG_CONFIG_HOME/starwm/outputs`
+at startup. With no file, enabled connectors are sorted by name and placed
+side by side. To put the LG on the left and the M32U on the right, use
+
+    HDMI-A-1 at 0,0 mode 2560x2880
+    DP-4 at 2560,0 mode 3840x2160@143.988
+
+The first matching connector or quoted make/model substring wins. Other
+options are `scale 1.25`, `rotate 90` (also 180 or 270), `flipped`, `vrr`
+and `off`. Positions are logical after rotation and scaling. Each display
+uses the fastest refresh at the preferred size unless a mode is specified.
+Super+Shift+E suspends the themed native desktop and exits a nested test desktop. `starwm session --window` uses one test window.
+Both session modes run commands from `$XDG_CONFIG_HOME/starwm/autostart`,
+one shell command per line. `starwm session --bare` keeps the lower-level
+compositor without a theme, including optional xwayland-satellite support.
+
+For an isolated two-monitor test, run `cargo build --workspace` followed by
+`python3 tests/wayland_outputs.py` with Sway, swaymsg, foot and Mesa installed.
+
+### Games in a single host window
 
     starwm wayland -- wow-forever --battlenet
 
@@ -284,30 +391,29 @@ Proton, set `PROTON_ENABLE_WAYLAND=1` too (GE-Proton). A Wine prefix has one
 session: quit what is already running in it first, or the new program
 opens wherever that session is.
 
-The desktop is there too. `starwm wayland` starts its own Xwayland,
-rootless, and the scheme's window manager on it: the dock or WarpCenter,
-desktop icons, menus, frames, and command-key move and resize all work as in
-`nested`, and X11 programs get frames as usual. Each X window is shown as a
-subsurface of its own, in X's stacking order. Native Wayland windows (the
-game) sit above the desktop, placed in a cascade and drawing their own title
-bars; click raises and focuses them. `STARWM_WL_BARE=1` leaves X and the
-desktop out. `STARWM_WL_DEBUG=1` logs to stderr.
+`STARWM_WL_BARE=1` leaves the desktop out of single-window mode.
+`STARWM_WL_DEBUG=1` logs to stderr. The all-output nested mode uses a GPU
+composition pass to split the desktop across the host windows. For games
+that need raw relative motion or direct buffer forwarding, use single-window mode.
 
 ### Playtronics
 
-One scheme has no X window manager: `playtronics`, a floating desktop
-`starwm wayland` draws itself (a bar, a dock, a frame around each Wayland
-window, at the output's own scale). It is in the list with the others
-(`starwm scheme`), and is chosen the same way: `starwm scheme playtronics`,
-or from any desktop's menu under `starwm wayland`. The compositor changes
-over while it runs. Wayland windows stay open; X programs end with the X
-desktop when it is switched to, and X11 programs do not run in it yet. Its
-name in the bar opens a menu of the other desktops and of its palettes.
+Select `starwm scheme playtronics` or pick it from the desktop menu.
+The desktop's name in the bar opens the menu of schemes and palettes.
+Playtronics changes only the accent. The wallpaper pattern, panels and text keep their Graphite colors.
+Use `starwm palette NAME` or set `palette` in the configuration.
+
+- Available accents include graphite, paper, phosphor, cobalt, midnight, obsidian, ember, cherry, orchid, indigo, lagoon, pine, citron, amber, copper, petrol, plum, carbon, ivory, porcelain, mint, rose, lavender.
+- `auto` follows the current Omarchy accent, brightening dark colors for contrast.
+
+The following file controls the shared Wayland shell. Palette selection
+applies to Playtronics.
 
     ~/.config/starwm/playtronics/config
 
-    palette = graphite|paper|phosphor|cobalt|auto
-    command_key = alt|super|none
+    palette = graphite
+    command_key = super|alt|none
+    dock_output = DP-4
     terminal = COMMAND
     clock = 24|12
     seconds = off|on
@@ -315,23 +421,186 @@ name in the bar opens a menu of the other desktops and of its palettes.
     size APP = WIDTHxHEIGHT
     dock [NAME =] COMMAND
 
-The file is followed as it changes. A press on the clock, with either
+The file is followed as it changes. The default `command_key = super` applies
+to mouse drags in all three modes and to the Ctrl + command key shortcuts.
+Use `alt` to change the modifier or `none` to disable those combinations.
+Plain border dragging remains available.
+
+A press on the clock, with either
 button, opens a menu of how it reads: twenty-four hours or twelve with AM
 and PM, with or without the seconds, and the date as `FRI 18 DEC`,
 `FRI DEC 18`, `2026-12-18` or not at all. `size` is the size a program's windows
 open at, by its app id (`size kitty = 1400x900`); with none set kitty opens
 at 1200x760, and other programs at the size they ask for.
 
-RUN in the dock, or Ctrl + command key + Space, opens the launcher: type a
+### System monitor
+
+The Playtronics top bar shows CPU, RAM, GPU utilization where available,
+and download (↓) and upload (↑) rates for the default network interface.
+Both monitors share one sample per second. CPU and GPU temperatures appear when sensors and space are available.
+Click the readings for 60 seconds of history, memory use in GiB, separate
+network rates and CPU and GPU temperatures when available. Click again,
+click outside, or press Escape to close. Network graphs scale independently.
+
+### Wayland window layouts
+
+Each workspace starts in floating mode. Click the mode label in the bar or
+press **Super + M** to cycle. Each monitor arranges its own windows. Tiling and scrolling leave 16 logical
+pixels between windows and 8 around the layout. On Playtronics, Super + H/L wraps between the left panel,
+center and right panel on the panel monitor. Entering a collapsed panel
+reopens its last running app. Returning to the center restores the most
+recently focused visible window. Super + J/K cycles running apps on that
+side in rail order, or floating windows on this monitor in stable slot order.
+Minimized windows are skipped. In tiling and scrolling the layout gets
+first choice, so H/L enters a panel only at the horizontal edge.
+Use Super + Ctrl with a direction to go straight to a different monitor.
+
+| Shortcut | Action |
+| --- | --- |
+| Super + F | Restore floating positions and sizes |
+| Super + R | Scroll horizontally through columns, initially two visible |
+| Super + T | Tile in rows and columns |
+| Super + left drag | Move a floating window or preview a drop in tiling and scrolling |
+| Super + H / J / K / L or arrows | Navigate areas, cycle apps or follow layout neighbors |
+| Super + Ctrl + H / J / K / L or arrows | Focus the monitor left / down / up / right |
+| Super + Shift + H / J / K / L or arrows | Move a tile in that direction, or swap in scrolling mode |
+| Left drag a shared border | Resize adjacent tiles or scrolling columns and stacked rows |
+| Left drag a title bar | Move a tile without holding Super |
+| Super + right drag | Resize a floating window, a tiled split, or a scrolling column or row |
+| Super + Shift + R | Toggle resize mode. Use arrows or H/J/K/L, then Enter or Escape |
+| Super + A / Super + Shift + A | Select the parent group / return to its child |
+| Super + Y / U | Use clickable tabs / stacked titles for the focused group |
+| Super + Shift + Space | Float the focused window or return it to the layout |
+| Super + E | Toggle the focused group between a row and a column |
+| Super + Shift + B or V | Arrange the focused group side by side or top to bottom |
+| Super + 0 | Balance all splits on this monitor |
+| Super + B or V | Split the next tile side by side or top to bottom |
+| Super + plus or minus | Adjust the focused tile or scrolling column width by about 24 logical pixels per press. Hold to repeat |
+
+Tiling starts with a row of equally sized windows. New windows join the
+focused group. To put two terminals on the right of a browser, start with
+the browser and a terminal side by side. Focus the terminal, press
+**Super + V**, then **Super + Enter**. The bar shows TILE V while the split
+is pending. Super + Shift + H moves the new terminal out of the column.
+Super + E changes an existing group immediately. To add a window beside
+the whole column, press Super + A before opening the next window. The bar
+shows GROUP while a parent is selected. Use Super + E to leave a tabbed
+or stacked layout.
+
+In tiling mode, drag to an edge of another window to split it or to its
+center to swap places on the same monitor. In scrolling mode, drop on the
+upper or lower half to stack vertically. A side edge creates a separate
+column. You can drag across monitors in either mode. The highlighted block
+includes the frame. The tiler accounts for window minimum sizes. When the
+minimums cannot all fit, oversized buffers are clipped to their tiles. Use
+Super + Shift + Space to float a window that needs more room.
+
+Use `starwm mode` to read the current layout or pass `floating`, `scrolling`,
+`tiling` or `next`. Other commands include `starwm mode focus right`,
+`starwm mode move up`, `starwm mode split vertical` and `starwm mode grow`.
+The mode and window arrangements survive a desktop reload. In a nested
+session, the host compositor must pass through the shortcuts and mouse grabs.
+
+### Notifications
+
+StarWM sessions serve the standard freedesktop notification interface on the
+user bus. Up to three banners appear on the active monitor. They use the
+current palette. Hover over a banner to pause expiry.
+
+| Shortcut | Action |
+| --- | --- |
+| Super + N | Open or close notification history |
+| Super + Shift + N | Toggle Do Not Disturb. Critical alerts can still appear |
+| Escape | Close the notification center |
+
+Click a card to invoke the sender’s default action and focus its matching
+window, even on another workspace. STAR/FLEET names such as STAR/FLUX and
+STAR/CORD match their panel or app IDs. A hidden panel opens on its configured
+monitor. The app controls whether an action opens a particular conversation.
+Click an action button to send its action to the app, or × to dismiss a card.
+
+The center keeps the latest 50 notifications in memory. Expired cards can
+still focus a matching app. Transient notifications disappear on expiry.
+Reloading the desktop or ending the session clears the history and quiet mode.
+
+    starwm msg notifications status
+    starwm msg notifications toggle
+    starwm msg notifications quiet
+    starwm msg notifications clear
+
+Nested `starwm wayland` leaves notifications to the host by default. Set
+`STARWM_NOTIFICATIONS=1` to opt in or `STARWM_NOTIFICATIONS=0` to opt out.
+StarWM leaves an existing notification service in control.
+
+### Window animations
+
+Playtronics uses spring motion for horizontal scrolling, workspace
+changes, tile rearrangement and resizing. Workspaces slide vertically.
+Direct mouse movement follows the pointer. Panels stay on their monitor.
+The host needs Wayland viewporter support to display the transitions.
+
+Opening and minimizing take 150 ms. For a close requested through STAR/WM,
+the desktop briefly retains one window image in memory for the fade. It
+discards the image if the app stays open for a save prompt. Windows that
+close themselves, lack a readable frame or exceed 4.2 million pixels skip
+the fade. No image is saved to disk.
+
+Set `animations = off` in the Playtronics config to disable these window
+transitions across all Wayland schemes. Changes take effect automatically.
+
+**Super + W** asks the focused Wayland window to close. The application
+can prompt you to save changes. When running inside another compositor,
+the host must pass this shortcut through to STAR/WM.
+
+**Super + Space** toggles RUN. The dock button and Ctrl + command key + Space also open the launcher. To launch a program, type a
 few letters of a program's name (or its initials), and Enter opens the first
 match. Up, Down and Tab move through the list; Esc or a click elsewhere puts
 it away. It lists the installed programs, those opened most and latest
 first, and with them the open windows, the workspaces, the palettes and the
 other desktops. A line that starts with `>` is given to the shell as it is,
-and is offered again the next time. Ctrl + command key + Return opens a
-terminal: the one set by `terminal`, else kitty. On a plain X display (`starwm`,
+and is offered again the next time. **Super + Enter** (including keypad Enter)
+or Ctrl + command key + Return opens the configured `terminal`. By default,
+STAR/WM tries kitty first. On a plain X display (`starwm`,
 `starwm nested`) there is nothing of Playtronics to run, and the default
 scheme runs in its place.
+
+#### STAR/Shot
+
+The Wayland desktop can capture its own windows and panels in a direct
+session and inside a host compositor. Embedded shortcuts must reach
+STAR/WM. You can also launch the picker with `starwm msg screenshot`.
+
+| Shortcut | Capture |
+| --- | --- |
+| Super + S or Print Screen | Interactive picker |
+| Super + Alt + S | Focused window, including its frame, without overlapping windows |
+| Super + Shift + S | Active monitor |
+| Super + Ctrl + S | All monitors in one PNG |
+
+Drag in either direction, including across displays, and release to capture.
+Space switches between area and window selection. Use R for a region, W for
+a window, M for a monitor or A for all displays. Click to take the shot.
+C cycles between save and copy, copy only and save only. T cycles through
+no delay, five seconds and ten seconds. Esc cancels the picker or countdown.
+
+By default the desk saves a private PNG in `~/Pictures/Screenshots` and
+copies it to the STAR/WM Wayland clipboard using `wl-copy`. Set
+`STARWM_SCREENSHOT_DIR` in the session environment to override the folder.
+The desk also honors `OMASNAP_SCREENSHOT_DIR`. Click a saved thumbnail to
+annotate in Omasnap, with the system image viewer as a fallback. Right-click
+to dismiss. Images use logical pixels, with transparent gaps between monitors.
+The pointer, picker and thumbnail stay out of the capture.
+
+`bin/starshot` is a shortcut for `starwm msg screenshot`. Put it on PATH
+to use the optional launcher in `share/applications/starshot.desktop`.
+Direct captures print the saved path or clipboard result.
+
+    starshot
+    starshot window copy
+    starshot screen save
+    starshot all
+    starshot DP-4 save
+    starshot cancel
 
 #### From the command line
 
@@ -345,6 +614,8 @@ one started last is the one asked. `STARWM_SOCKET` names another.
     starwm win list [--json]     letter, workspace, app, place and title
     starwm win focus WHO         by letter, or by some of its title or app
     starwm win move WHO X,Y [--size WxH]
+    starwm outputs [--json]       monitor names, positions, scales and work areas
+    starwm win output WHO NAME    move to a monitor, preserving maximization
     starwm win close WHO
     starwm win minimize WHO
     starwm win maximize WHO [on|off]
@@ -369,16 +640,22 @@ changes, so a script has nothing to poll.
 
 #### Docked programs
 
+Panel applications belong to Playtronics. Switching the configured panel
+display to a retro workspace hides the applications, tabs, rails and
+resize handles. Running clients keep their state. Returning to Playtronics
+restores the panels that were open. Changing another display has no effect.
+
 A program can be kept at the left or right edge of the screen, from under
 the bar to the bottom. It has no title strip, is not marked when it has
 the focus, cannot be moved, closed from the frame or maximized, is there
-on every workspace, and the windows have the room that is left: they open,
-maximize and are moved aside within it. It has a line only on its inner side, which is dragged for its
-width, and a tab there that slides it away. Under each edge with docked
-programs is a rail of their icons, the one that is out lit: a press on an
-icon brings that program out, or puts it away, as does its button in the
-bar. The dock at the foot
-of the screen lies over what is docked once it is wide enough to reach it.
+on every Playtronics workspace, and stays above windows on its configured monitor.
+Side panels overlay the layout in all three modes, including fullscreen.
+Showing, hiding or resizing a panel leaves window geometry unchanged.
+Drag the panel’s inner edge to resize it. Each side has one shared tab.
+Click it to hide the active panel, then click it at the screen edge to
+reopen the last app used on that side. Switch apps using the icons in the
+rail below the panel. The active app is highlighted. Clicking its icon
+hides the panel. The bottom dock can overlap the rail when it grows wide enough.
 
     starwm dock staramp right --size 380
     starwm dock starmessages --below staramp
@@ -400,16 +677,62 @@ desktop.
 Playtronics is a library of its own, loaded by the running compositor, and
 can be loaded again while it runs:
 
-    cargo build --release && starwm reload
+    starwm restart --config
+    cargo build --release --workspace --locked && starwm restart
 
-The windows, their places, slots and workspaces, and the programs in them
-are kept: only the bar, the dock and the frames are taken down and drawn by
-the new build. This covers what is in `desk/`. A change to anything under
-`src/` makes another build of the compositor itself, which a running one
-cannot become: `starwm reload` then says so and leaves everything as it
-is, until `starwm wayland` is started again.
+The first command rereads settings using the running Playtronics code. The
+second loads a rebuilt desktop library. Both keep the Wayland server, open
+applications, workspaces and window positions alive. Restart targets
+`STARWM_SOCKET` or the current `WAYLAND_DISPLAY` and leaves other sessions alone.
+The older `starwm reload` command uses a shared state file.
 
-### As a session of its own
+Changes under `src/` rebuild the compositor core. A running session rejects a
+desktop built for another core before suspending the old desktop. Use
+`starwm restart --config` for settings until the next login.
+
+### Keeping a native session
+
+**Super+Shift+E** or **Suspend Session** in the launcher locks the native themed
+desktop and turns off the displays. Wake a display and authenticate with the
+existing PAM locker to resume. Applications and background jobs stay in the
+same login session and retain memory. This does not suspend the computer,
+switch users, survive a reboot or return control to a display manager.
+Ctrl+Alt+L locks without requesting display power-off.
+
+    starwm session status
+    starwm session suspend
+    starwm session save
+    starwm session restore
+    starwm session end --confirm
+
+End Session disconnects applications. Save work first. The launcher exposes
+this action only when you type `end session confirm`. Ctrl+Alt+Backspace
+remains the immediate exit shortcut.
+
+A fresh login can recover a layout, including workspace, connector, window
+bounds, pinning and minimized state. Recovery cannot reconstruct process memory,
+unsaved edits, open terminal commands or browser tabs. Add these optional lines
+to `$XDG_CONFIG_HOME/starwm/playtronics/config` to enable login recovery and
+permit particular applications to reopen.
+
+    session_restore = true
+    session_apps = chromium, legcord, org.example.Editor:example-editor
+
+Entries map Wayland app IDs to installed desktop entry IDs, without the
+`.desktop` suffix. Matching IDs may be written once. Only listed apps present
+in the checkpoint are launched via `gtk-launch`, once per app ID. Apps with
+multiple windows must recreate those windows themselves. STAR/WM matches
+returning windows by app ID for 30 seconds. Docks use their own startup rules.
+
+The native desktop records up to 128 ordinary windows every 30 seconds when
+changed. The two private files under `$XDG_STATE_HOME/starwm/playtronics`
+are `session-last` for login recovery and `session-saved` for an explicit save.
+Manual restore prefers the explicit save. Empty desktops preserve the previous
+checkpoint. No command lines, titles, document names or credentials are stored.
+Run `python tests/wayland_session.py` after a release workspace build to test
+on a private Sway display with foot and gtk-launch.
+
+### As an X11 session
 
 On an X server of its own, starwm is the whole desktop. `share/xsessions/starwm.desktop`
 is the session file a login screen lists; `starwm` has to be on the session's
@@ -508,9 +831,11 @@ application with no mapping shows the icon it supplies itself
 
 ## Layout
 
-    src/main.rs     command line, nested Xwayland, restarts and scheme switches
+    src/lib.rs      command line, nested Xwayland, restarts and scheme switches
     src/wl.rs       `starwm wayland`: the passthrough Wayland compositor
-    src/wl/xwl.rs   its rootless Xwayland, and X windows as subsurfaces
+    src/session/    native DRM and nested multi-output presentation
+    src/monitors.rs logical geometry and monitor selection
+    desk/src/       shared Wayland desktop, controls and scheme rendering
     src/scheme/rootless.rs  what a WM does differently on rootless X
     src/scheme/     the schemes and their registry (mod.rs)
     src/canvas.rs   software drawing; everything is rendered client-side

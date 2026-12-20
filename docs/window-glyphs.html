@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Playtronics window glyphs · STAR/WM</title>
+<style>
+*{box-sizing:border-box} :root{--paper:#f4f3ed;--ink:#20211f;--line:#cecec5;--blue:#243eca;--pale:#e3e7ff;--mono:"IBM Plex Mono","DejaVu Sans Mono",monospace;--size:16px}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.4 "IBM Plex Sans",Arial,sans-serif}
+main{max-width:1390px;margin:auto;padding:0 4vw 48px}
+header,nav,.flex,.bar,.actions{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{border-bottom:2px solid;padding:20px 0 16px;font: bold 14px var(--mono);letter-spacing:.04em}
+.brand{display:flex;gap:11px;align-items:center}.brand svg{color:var(--blue);width:29px;height:29px}
+small,.cap,thead,footer{font:11px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase}
+h1{font-size:clamp(36px,4.45vw,68px);letter-spacing:-.065em;margin:24px 0 4px;line-height:1.1}
+p{color:#565854;margin:8px 0 24px}button,select{font:inherit;color:inherit;background:none;cursor:pointer;border:0;padding:0}button:focus-visible,select:focus-visible{outline:3px solid #fc821f;outline-offset:-3px}
+.layout{display:grid;grid-template-columns:1.65fr 1fr;gap:3vw;align-items:start}
+nav{margin-bottom:13px;flex-wrap:wrap} .tabs{display:flex;gap:4px}.tabs button,select,.plain{font-size:13px;padding:7px 12px;border:1px solid var(--line);border-radius:4px;background:#fffefa}
+.tabs button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+table{border-collapse:collapse;width:100%;table-layout:fixed;border-block:2px solid}th{height:37px;font-weight:500}th:first-child{width:38%;text-align:left;padding-left:10px}td{padding:0;border-top:1px solid var(--line)}
+td button{display:flex;width:100%;height:62px;align-items:center;justify-content:center;border:1px solid transparent}
+td:first-child button{justify-content:flex-start;padding:0 8px;gap:13px;text-align:left;font-size:15px;line-height:1.18;font-weight:600;letter-spacing:-.02em}
+td small{display:block;font-size:10px;color:#626461;margin-top:3px}
+.num{font:12px var(--mono);color:#666860}
+td button:hover,.plain:hover,.tabs button:hover{background:#e4e3dd}
+td button[aria-pressed=true]{background:var(--pale);color:var(--blue);border-color:#a5aff4}
+td:first-child button[aria-pressed=true]{background:var(--blue);color:white}
+td:first-child button[aria-pressed=true] *{color:inherit}
+svg{display:block;flex:none}td svg{width:29px;height:29px}
+aside{position:sticky;top:14px;border:1px solid var(--ink);background:#fffefa;box-shadow:4px 4px var(--ink)}
+.pad{padding:18px 20px}.cap{font-weight:700;color:var(--blue)}h2{font-size:25px;line-height:1.1;letter-spacing:-.04em;margin:7px 0 0}
+.stage{border-block:1px solid var(--ink);padding:22px 19px;background:repeating-conic-gradient(#acb1ce 0 25%,#c6cbe5 0 50%) 0 0/4px 4px;display:grid;gap:19px}
+.win{min-width:0;border:1px solid black;box-shadow:2px 2px #111;background:#fff}
+.bar{height:calc(var(--size) + 14px);gap:4px;padding:0 4px;border-bottom:1px solid #161616;font:bold 12px Arial,sans-serif;white-space:nowrap}
+.bar button{display:grid;place-items:center;width:calc(var(--size) + 4px);height:calc(var(--size) + 4px);flex:none}
+.bar svg{width:var(--size);height:var(--size)}
+.bar button:hover{outline:1px dotted currentColor}.bar button:active{transform:translate(1px,1px)}
+.bar button[aria-pressed=true]{background:#203acf;color:white}
+.mac .bar{background:#ddd;box-shadow:inset 1px 1px white,inset -1px -1px #777;color:#151515}
+.mac b{display:flex;align-items:center;gap:6px;flex:1}
+.mac b:before,.mac b:after{content:"";flex:1;height:13px;background:repeating-linear-gradient(#777 0 1px,#fff 1px 2px)}
+.unix .bar{color:white;background:#161616}.unix button{color:#111;background:#ccc;box-shadow:inset 1px 1px white,inset -1px -1px #666}
+.unix b{flex:1;text-align:center}.modern .bar{background:#222932;color:#e9ebee;border-bottom-color:#0c0e11}.modern b{flex:1;color:#89d7cb;font:11px var(--mono);letter-spacing:.05em}
+.win:after{display:block;content:"";height:10px}.modern:after{background:#151b20}
+.scale{display:flex;gap:10px;align-items:center;font-size:13px}.scale select{margin-left:auto;padding:4px 6px}
+aside p{font-size:13px;margin:8px 0 13px}.selection{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:14px 0;border-block:1px solid var(--line);padding:14px 0}
+.pick{display:grid;justify-items:center;gap:7px;font:11px var(--mono);color:var(--blue)}.pick svg{width:34px;height:34px;color:var(--ink)}
+.actions{gap:7px;flex-wrap:wrap}.actions button{padding:11px 12px;font-weight:600;border-radius:4px;font-size:14px}.primary{background:var(--blue);color:white;flex:1}.primary:hover{background:#152699}
+#msg{margin-top:12px;font:12px/1.4 var(--mono);color:#515451;min-height:17px}footer{border-top:1px solid var(--line);padding-top:14px;margin-top:28px;color:#626461}
+@media(max-width:950px){.layout{grid-template-columns:1fr}aside{position:static;grid-row:1}.stage{gap:11px;padding:16px}.selection{display:none}.pad{padding:14px}h1{margin-top:18px}}
+@media(max-width:560px){main{padding-inline:12px}th:first-child{width:34%}thead{font-size:9px;letter-spacing:0}td:first-child button{font-size:12px;gap:5px;padding:0 2px}td small{font-size:8px}.num{font-size:10px}td svg{width:24px;height:24px}header small{font-size:9px}.tabs button{padding:6px 9px}.bar b{font-size:10px}.bar{gap:2px}.scale{gap:4px}.scale select{max-width:72px}}
+.light .bar{background:#edece6;color:#1f2830}.light b{color:#244a60}.dim .bar{background:#363942;color:#a6abba}.dim b{color:#a6abba}.light:after{background:#f9f8f2}.dim:after{background:#282b32}.tabs{flex-wrap:wrap}td small{letter-spacing:.04em}
+</style>
+<main>
+<header><div class="brand"><svg viewBox="0 0 28 28" fill="currentColor"><path d="M12 0h4v9l7-7 3 3-7 7h9v4h-9l7 7-3 3-7-7v9h-4v-9l-7 7-3-3 7-7H0v-4h9L2 5l3-3 7 7z"/></svg>STAR/WM</div><small>Playtronics &nbsp; / &nbsp; No. 02</small></header>
+<h1>Window glyphs</h1>
+<p>Choose a set or mix individual controls for Playtronics. Sets 17–32 are new.</p>
+<div class="layout">
+<section><nav><div class="tabs" id="tabs"></div><small id="count"></small></nav>
+<table aria-label="Glyph options"><thead><tr><th>Set</th><th>Minimize</th><th>Expand</th><th>Close</th><th>Pin</th></tr></thead><tbody id="rows"></tbody></table></section>
+<aside>
+<div class="pad flex"><div><div class="cap">Playtronics preview</div><h2 id="chosen"></h2></div><button class="plain" id="reset">Reset</button></div>
+<div class="stage" id="preview"></div>
+<div class="pad">
+<div class="scale"><strong>Title-bar size</strong><select id="size" aria-label="Title-bar glyph size"><option>12 px</option><option>14 px</option><option selected>16 px</option><option>18 px</option><option>20 px</option><option>24 px</option></select></div>
+<p>Click a control to see its pressed or alternate state. These previews only affect this page.</p>
+<div class="selection" id="selection"></div>
+<div class="actions"><button class="primary" id="copy">Copy choice</button><button class="plain" id="save">Save SVG sheet</button></div>
+<div id="msg" role="status"></div>
+</div></aside></div>
+<footer>STAR/WM &nbsp; · &nbsp; Original vector studies &nbsp; · &nbsp; 16 × 16 grid &nbsp; · &nbsp; Selection saved locally</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id), names=['Minimize','Expand','Close','Pin'], num=n=>String(n+1).padStart(2,'0');
+// Each master uses a 16-unit grid. A leading ! denotes a solid silhouette.
+const box='M2 2H14V14H2Z',ring='M14 8A6 6 0 1 1 2 8A6 6 0 1 1 14 8Z',cross='M3 3L13 13M13 3L3 13',plus='M3 8H13M8 3V13',pin='M5 2H11M6 2V7L4 10H12L10 7V2M8 10V14',tack='!M4 2H12V4H11V7L13 10H9L8 15L7 10H3L5 7V4H4Z';
+const sets=[
+['Platinum','Mac',1.25,box+'M4 9H12V11H4Z',box+'M2 2H9V9H2',box,'M3 3H13V10H3ZM6 5H10M8 10V14'],
+['Graphite','Mac',1.5,ring+'M5 8H11',ring+'M5 8H11M8 5V11',ring+'M6 6L10 10M10 6L6 10',ring+'M8 5V11M6 6H10'],
+['Finder tab','Mac',1.3,'M2 4H14V12H2ZM2 7H14','M2 3H14V13H2ZM2 6H14M6 6V13',box+'M5 5L11 11M11 5L5 11','M2 3H14V8H2ZM5 8L8 14L11 8'],
+['Seal','Mac',1.5,'!'+ring+'M4 7H12V9H4Z','!'+ring+'M7 4H9V7H12V9H9V12H7V9H4V7H7Z','!'+ring+'M5 6L6 5L8 7L10 5L11 6L9 8L11 10L10 11L8 9L6 11L5 10L7 8Z','!M3 2H13V9L8 14L3 9ZM6 5H10V7H6Z'],
+['Motif','Unix',1.4,'!M5 5H11V11H5Z',box,'M2 2H14V14H2ZM5 8H11','M5 3H11V8H5ZM8 8V14'],
+['Black cube','Unix',1.25,'M3 3H12V12H3ZM3 6H12M5 14H14V5','M2 2H11V11H2ZM5 14H14V5M2 5H11',cross,'M8 2L13 6L8 10L3 6ZM8 10V14'],
+['Open Look','Unix',1.5,'M3 5H13L8 11Z','M3 11H13L8 5Z','M3 3L13 13M13 3L3 13M2 2H5M11 2H14M2 14H5M11 14H14','M2 13L7 8M4 5L11 12M6 7L10 3M9 10L13 6M9 2L14 7'],
+['CDE','Unix',1.5,'M3 10H13V13H3Z','M2 3H14V13H2ZM2 6H14','M3 4L8 9L13 4M3 12H13',pin],
+['X terminal','Unix',1.4,'!M2 11H14V14H2Z','!M2 2H14V14H2ZM4 6H12V12H4Z','!M1 2H5L8 6L11 2H15L10 8L15 14H11L8 10L5 14H1L6 8Z',tack],
+['Iris','Unix',1.4,'M3 4L8 9L13 4M3 8L8 13L13 8','M3 8L8 3L13 8M3 12L8 7L13 12','M2 8L8 2L14 8L8 14ZM5 8H11','M5 2L11 2L13 5L8 10L3 5ZM8 10V14M6 5H10'],
+['Bitplane','Pixel',1,'!M3 9H5V11H11V9H13V13H3Z','!M2 2H14V14H2ZM4 4H12V12H4Z','!M2 2H5V4H7V6H9V4H11V2H14V5H12V7H10V9H12V11H14V14H11V12H9V10H7V12H5V14H2V11H4V9H6V7H4V5H2Z','!M4 1H12V3H11V7H13V10H9V15H7V10H3V7H5V3H4ZM7 3V7H9V3Z'],
+['Raster','Pixel',1,'!M2 4H5V6H7V8H9V6H11V4H14V7H12V9H10V11H6V9H4V7H2Z','!M2 12V9H4V7H6V5H10V7H12V9H14V12H11V10H9V8H7V10H5V12Z','!M2 2H6V5H10V2H14V6H11V10H14V14H10V11H6V14H2V10H5V6H2ZM7 7V9H9V7Z','!M6 2H10V4H12V8H10V10H9V14H7V10H6V8H4V4H6Z'],
+['Corner cut','Unix',1.6,'M3 7L8 12M3 12H8V7M13 9L8 4M13 4H8V9','M3 8V3H8M8 13H13V8M3 3L13 13',cross,'M4 3H12L10 6V9H6V6ZM8 9V14'],
+['Hairline','Mac',1.1,'M2 11H14',plus,cross,'M8 2A3 3 0 1 0 8 8A3 3 0 1 0 8 2ZM8 8V14'],
+['Dockyard','Unix',1.8,'M2 11H14M5 7L8 10L11 7','M2 6V2H6M10 2H14V6M14 10V14H10M6 14H2V10','M4 2H12L14 4V12L12 14H4L2 12V4ZM6 6L10 10M10 6L6 10','M3 5H13M5 2V8L8 11L11 8V2M8 11V14'],
+['Micro','Pixel',1,'!M4 10H12V12H4Z','!M4 4H12V12H4ZM6 6H10V10H6Z','!M4 4H6V6H10V4H12V6H10V10H12V12H10V10H6V12H4V10H6V6H4Z','!M5 3H11V5H10V8H12V10H9V13H7V10H4V8H6V5H5Z'],
+['Sash','Mac',1.25,'M2 4H14V7H2ZM3 11H13','M2 2H14V14H2ZM2 5H14M10 2V5','M2 2H14V14H2ZM2 2L14 14','M3 3H13V6H3ZM6 6V10L8 14L10 10V6'],
+['Ink drop','Mac',1.25,'!M2 8A6 6 0 0 0 14 8Z','!M8 2A6 6 0 0 1 8 14A6 6 0 0 1 8 2ZM8 5A3 3 0 0 0 8 11A3 3 0 0 0 8 5Z','!M8 1L15 8L8 15L1 8ZM5 7H11V9H5Z','!M8 15Q2 8 3 5A5 5 0 0 1 13 5Q14 8 8 15ZM8 3A2 2 0 0 0 8 7A2 2 0 0 0 8 3Z'],
+['Roll up','Mac',1.4,'M2 3H14V6H2ZM5 12L8 9L11 12','M2 3H14V6H2ZM5 9L8 12L11 9','M3 3H13V13H3ZM6 6L10 10M10 6L6 10','M4 2H12V14L8 11L4 14Z'],
+['Porthole','Mac',1.3,ring+'M3 10H13',ring+'M5 5H11V11H5Z',ring+'M4 12L12 4','M8 2A4 4 0 1 0 8 10A4 4 0 1 0 8 2ZM8 10V14M6 6H10'],
+['Keycap','Mac',1.5,'M2 5Q2 2 5 2H11Q14 2 14 5V11Q14 14 11 14H5Q2 14 2 11ZM5 9H11','M2 5Q2 2 5 2H11Q14 2 14 5V11Q14 14 11 14H5Q2 14 2 11ZM5 8H11M8 5V11','M2 5Q2 2 5 2H11Q14 2 14 5V11Q14 14 11 14H5Q2 14 2 11ZM6 6L10 10M10 6L6 10','M4 8H12V14H4ZM5 8V5A3 3 0 0 1 11 5V8M8 11V12'],
+['Twin peaks','Unix',1.6,'M2 5L8 11L14 5M2 13H14','M2 11L8 5L14 11M2 3H14','M2 3L8 8L14 3M2 13L8 8L14 13','M3 7L8 2L13 7H10V12H6V7ZM4 14H12'],
+['Workstation','Unix',1.3,'M2 3H14V11H2ZM5 14H11M5 8H8','M2 3H14V13H2ZM6 9L11 5M7 5H11V9','M2 3H14V13H2ZM6 6L10 10M10 6L6 10','M4 2H12V5H4ZM6 5V8L3 11H13L10 8V5M8 11V14'],
+['Compass','Unix',1.5,'M2 2L6 6M2 6H6V2M14 14L10 10M14 10H10V14','M6 2H2V6M2 2L6 6M10 14H14V10M14 14L10 10','M2 2L6 6M2 14L6 10M14 2L10 6M14 14L10 10','M8 2V5M8 11V14M2 8H5M11 8H14M8 5L11 8L8 11L5 8Z'],
+['Stencil','Unix',1.8,'M2 6V12H6M10 12H14V6M6 8H10','M6 2H2V6M10 2H14V6M2 10V14H6M10 14H14V10M8 7V9','M3 2V5L6 8L3 11V14M13 2V5L10 8L13 11V14','M3 3H6V7L4 9H12L10 7V3H13M8 9V14'],
+['Sunburst','Unix',1.4,'M2 12H14M4 9A4 4 0 0 1 12 9','M8 2V14M2 8H14M4 4L12 12M4 12L12 4','M3 3L13 13M3 13L13 3M8 2V4M8 12V14','M8 1L10 5L14 6L11 9L12 14L8 12L4 14L5 9L2 6L6 5Z'],
+['Relay','Unix',1.25,'!M2 4H14L8 10ZM3 12H13V14H3Z','!M2 12H14L8 6ZM3 2H13V4H3Z','!M2 2H14L9 8L14 14H2L7 8Z','!M8 1L14 7H10V11H9V15H7V11H6V7H2Z'],
+['Trace','Unix',1.2,'M2 3V13H14M5 4L12 11M6 11H12V5','M2 3V13H14M5 10L12 3M6 3H12V9','M2 3V13H14M6 3L13 10M6 10L13 3','M3 13L9 7M7 3L13 9M5 6L10 11M6 7L8 4M9 10L12 8M10 2L14 6'],
+['Eight bit','Pixel',1,'!M2 3H14V5H2ZM4 7H12V9H4ZM6 11H10V13H6Z','!M6 3H10V5H6ZM4 7H12V9H4ZM2 11H14V13H2Z','!M2 2H5V5H2ZM11 2H14V5H11ZM5 5H11V11H5ZM2 11H5V14H2ZM11 11H14V14H11Z','!M5 1H11V3H13V7H11V9H9V14H7V9H5V7H3V3H5ZM5 3V5H7V3Z'],
+['Sprite','Pixel',1,'!M2 8H4V10H12V8H14V13H2ZM7 2H9V5H11V7H9V9H7V7H5V5H7Z','!M2 2H7V4H4V7H2ZM9 2H14V7H12V4H9ZM2 9H4V12H7V14H2ZM12 9H14V14H9V12H12Z','!M2 2H14V14H2ZM4 4H6V6H4ZM10 4H12V6H10ZM6 6H10V10H6ZM4 10H6V12H4ZM10 10H12V12H10Z','!M4 2H12V6H10V8H12V10H14V12H9V15H7V12H2V10H4V8H6V6H4Z'],
+['Phosphor','Pixel',1,'!M2 4H4V10H12V4H14V12H2ZM6 6H10V8H6Z','!M2 4H14V12H12V6H4V12H2ZM7 8H9V14H7Z','!M2 3H5V5H7V7H9V5H11V3H14V6H12V8H10V10H12V12H14V14H10V12H8V10H6V12H4V14H2V11H4V9H6V8H4V6H2Z','!M4 2H12V4H14V10H10V12H9V15H7V12H6V10H2V4H4ZM5 5H11V8H5Z'],
+['Dot matrix','Pixel',1,'!M2 7H5V10H2ZM7 7H10V10H7ZM12 7H15V10H12Z','!M2 2H5V5H2ZM11 2H14V5H11ZM2 11H5V14H2ZM11 11H14V14H11Z','!M2 2H5V5H2ZM11 2H14V5H11ZM6 6H10V10H6ZM2 11H5V14H2ZM11 11H14V14H11Z','!M2 2H5V5H2ZM7 2H10V5H7ZM12 2H15V5H12ZM7 7H10V10H7ZM7 12H10V15H7Z']
+];
+let picks=[0,0,0,0],filter=location.hash==='#new'?'New':'All',states=[false,false,false,false];
+try{const old=JSON.parse(localStorage.getItem('star-glyph-v1'));if(old?.picks?.length===4&&old.picks.every(i=>Number.isInteger(i)&&sets[i])){picks=old.picks;if([...$('size').options].some(o=>o.value===old.size))$('size').value=old.size}}catch{}
+function glyph(n,i,alt=false,exporting=false){
+const a=sets[n], d=alt&&i===1?(a[0]==='Dot matrix'?'!M4 4H7V7H4ZM9 4H12V7H9ZM4 9H7V12H4ZM9 9H12V12H9Z':'M2 6H10V14H2ZM6 6V2H14V10H10'):a[i+3],solid=d[0]==='!';
+return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" '+(exporting?'color="#171717"':'aria-hidden="true"')+'><path d="'+d.replace(/^!/,'')+'" fill="'+(solid?'currentColor':'none')+'" fill-rule="evenodd" stroke="'+(solid?'none':'currentColor')+'" stroke-width="'+a[2]+'" stroke-linejoin="miter" stroke-linecap="square"/></svg>'}
+const label=()=>'Playtronics · '+names.map((v,i)=>v+' '+num(picks[i])+' '+sets[picks[i]][0]).join(' / ')+' · '+$('size').value;
+function render(){
+const same=picks.every(n=>n===picks[0]);
+$('chosen').textContent=same?num(picks[0])+' · '+sets[picks[0]][0]:'Custom mix';
+$('tabs').innerHTML=['All','New','Mac','Unix','Pixel'].map(x=>'<button aria-pressed="'+(filter===x)+'">'+x+'</button>').join('');
+$('rows').innerHTML=sets.map(([name,type],n)=>(filter==='New'?n<16:filter!=='All'&&type!==filter)?'':'<tr><td><button data-set="'+n+'" aria-pressed="'+(same&&picks[0]===n)+'"><span class="num">'+num(n)+'</span><span>'+name+'<small>'+type+(n>=16?' · New':'')+'</small></span></button></td>'+names.map((v,i)=>'<td><button data-set="'+n+'" data-col="'+i+'" title="'+name+' · '+v+'" aria-label="'+name+' '+v+'" aria-pressed="'+(picks[i]===n)+'">'+glyph(n,i)+'</button></td>').join('')+'</tr>').join('');
+$('count').textContent=$('rows').children.length+' sets';
+document.documentElement.style.setProperty('--size',parseInt($('size').value)+'px');
+$('selection').innerHTML=picks.map((n,i)=>'<div class="pick" title="'+names[i]+'">'+glyph(n,i)+names[i].slice(0,3).toUpperCase()+' '+num(n)+'</div>').join('');
+$('preview').innerHTML=[['modern','STAR/WM',[3,-1,0,1,2]],['modern light','Files',[3,-1,0,1,2]],['modern dim','Terminal',[3,-1,0,1,2]]].map(([style,title,order])=>'<div class="win '+style+'"><div class="bar">'+order.map(i=>i<0?'<b>'+title+'</b>':'<button data-test="'+i+'" aria-label="'+title+' '+names[i]+'" title="'+names[i]+'" aria-pressed="'+states[i]+'">'+glyph(picks[i],i,states[i])+'</button>').join('')+'</div></div>').join('');
+$('msg').textContent='Choose a set number or copy your mix.';
+try{localStorage.setItem('star-glyph-v1',JSON.stringify({picks,size:$('size').value}))}catch{}
+}
+function redraw(b){let sel=['set','col','test'].filter(k=>k in b.dataset).map(k=>'[data-'+k+'="'+b.dataset[k]+'"]').join('');let parent=b.closest('.win')?.classList.value.split(' ').join('.');render();if(sel)document.querySelector((parent?'.'+parent+' ':'')+sel)?.focus({preventScroll:true})}
+$('rows').onclick=e=>{let b=e.target.closest('button');if(!b)return;let n=+b.dataset.set;if('col'in b.dataset)picks[+b.dataset.col]=n;else picks.fill(n);states.fill(false);redraw(b)};
+$('tabs').onclick=e=>{if(e.target.tagName==='BUTTON'){filter=e.target.textContent;render();$('tabs').querySelector('[aria-pressed=true]').focus({preventScroll:true})}};
+$('size').onchange=render;
+$('reset').onclick=()=>{picks.fill(0);states.fill(false);filter='All';$('size').value='16 px';render()};
+$('preview').onclick=e=>{let b=e.target.closest('button');if(!b)return;let i=+b.dataset.test;states[i]=!states[i];redraw(b);$('msg').textContent=names[i]+' · '+(states[i]?'active':'normal')};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(label());$('msg').textContent='Copied. Paste your choice into chat.'}catch{prompt('Copy your selection',label())}};
+$('save').onclick=()=>{
+const body=picks.map((n,i)=>'<g id="'+names[i].toLowerCase()+'" transform="translate('+(i*24)+' 0)">'+glyph(n,i,false,true)+'</g>').join('');
+const url=URL.createObjectURL(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="352" height="64" viewBox="0 0 88 16"><title>'+label()+'</title>'+body+'</svg>'],{type:'image/svg+xml'}));
+const a=document.createElement('a');a.href=url;a.download='playtronics-'+picks.map(num).join('-')+'.svg';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);$('msg').textContent='Saved one SVG sheet with four named groups.'};
+render();
+</script></html>
