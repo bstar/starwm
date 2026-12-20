@@ -101,16 +101,6 @@ pub(super) fn below_panel(screen_y: i32, work_y: i32, content_y: i32, trim: i32)
     }
 }
 
-/// Keep a floating window reachable when the viewer moves or shrinks.
-/// A client can take time to resize or insist on its own minimum size.
-pub(super) fn fit_viewer((x, y, w, h): Rect, (sx, sy, sw, sh): Rect, (left, top, right, bottom): Rect) -> Rect {
-    let width = w.min((sw - left - right).max(1));
-    let height = h.min((sh - top - bottom).max(1));
-    let x = x.clamp(sx + left, (sx + sw - width - right).max(sx + left));
-    let y = y.clamp(sy + top, (sy + sh - height - bottom).max(sy + top));
-    (x, y, width, height)
-}
-
 fn center((x, y, w, h): Rect, (width, height): (i32, i32), framed: bool) -> (i32, i32) {
     let (top, bottom) = if framed { (TITLE, FOOT) } else { (0, 0) };
     let dy = ((h - height - top - bottom) / 2).max(BAR);
@@ -152,16 +142,6 @@ pub(super) fn place(state: &mut State, surface: &WlSurface, output: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn viewer_keeps_the_whole_frame_below_the_bar_and_inside_the_output() {
-        let room = (0, 36, 1920, 1044);
-        let trim = (1, 37, 1, 6);
-        assert_eq!(fit_viewer((1650, 886, 696, 480), room, trim), (1223, 594, 696, 480));
-        assert_eq!(fit_viewer((-300, -200, 696, 480), room, trim), (1, 73, 696, 480));
-        assert_eq!(fit_viewer((100, 120, 2200, 1100), room, trim), (1, 73, 1918, 1001));
-        assert_eq!(fit_viewer((80, 88, 200, 240), room, trim), (80, 88, 200, 240));
-    }
-
     #[test]
     fn panel_limits_include_frame_and_output_origin() {
         assert_eq!(below_panel(0, BAR, -200, TITLE + 1), BAR + TITLE + 1);

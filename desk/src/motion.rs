@@ -525,6 +525,15 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             }
         }
     }
+    // A drag changes the visible input region even with no client commits.
+    if starwm::config::port() {
+        for (id, region) in &mut d.input_regions {
+            if let Some(m) = state.mirrors.get(id).filter(|m| m.crop_offset != region.offset) {
+                region.apply(&state.host, m);
+                m.host.commit();
+            }
+        }
+    }
     a.flights.retain(|id, _| last.contains_key(id));
     a.last = last;
     let fading = !stop && d.handles.iter().flatten().any(|(_, _, fade)| fade.last.is_some());
@@ -691,6 +700,17 @@ mod tests {
         assert_eq!(pos, p);
         assert!((speed[0] - v[0]).abs() < 1e-8);
         assert_eq!(back.sample(now + Duration::from_millis(500)), (vector(from), [0.; 4], true));
+    }
+
+    #[test]
+    fn viewer_edges_hide_pixels_without_squeezing_the_window() {
+        let viewer = (0, 0, 1920, 1080);
+        let src = (0., 0., 960., 620.);
+        assert_eq!(clip((777, 687, 960, 620), viewer, src),
+            Some(((777, 687, 960, 393), Some((0., 0., 960., 393.)))));
+        assert_eq!(clip((-300, 600, 960, 620), viewer, src),
+            Some(((0, 600, 660, 480), Some((300., 0., 660., 480.)))));
+        assert_eq!(clip((200, 100, 960, 620), viewer, src), Some(((200, 100, 960, 620), None)));
     }
 
     #[test]

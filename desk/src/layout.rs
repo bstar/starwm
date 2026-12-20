@@ -1205,11 +1205,11 @@ fn source(state: &State, d: &Desk) -> Option<(WlSurface, (i32, i32))> {
         Some(Hit::Title(s) | Hit::Grip(s)) => {
             let f = d.frames.get(&s.id())?;
             let l = f.layers().into_iter().find(|l| l.id() == id)?;
-            Some((s.clone(), l.at?))
+            Some((s.clone(), l.input_origin()?))
         }
         None => {
             let mut s = state.reverse.get(&id)?.clone();
-            let (mut x, mut y) = (0, 0);
+            let (mut x, mut y) = state.mirrors.get(&s.id())?.crop_offset;
             while let Some(parent) = compositor::get_parent(&s) {
                 let at = compositor::with_states(&s, |st| st.cached_state.get::<SubsurfaceCachedState>().current().location);
                 x += at.x;
@@ -1241,7 +1241,7 @@ fn border_at(state: &State, d: &Desk) -> Option<(i32, i32)> {
         _ => return None,
     };
     let frame = d.frames.get(&s.id())?;
-    let at = frame.layers().iter().find(|l| l.id() == host)?.at?;
+    let at = frame.layers().iter().find(|l| l.id() == host)?.input_origin()?;
     let (px, py) = state.host.pointer_at;
     if title && py >= 3. {
         return None;

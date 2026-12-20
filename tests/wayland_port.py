@@ -84,8 +84,8 @@ def run(root):
         call(STAR, "win", "maximize", slot, "off")
         until(lambda: window().get("w") == 1920)
         assert window()["h"] == 1080
-        # Launch through the inner desktop and attempt to move the client
-        # through each edge. The visible frame must fit, even after a shrink.
+        # The viewer crops at its edges without moving or resizing the client.
+        # Keep the host's normal top panel reservation.
         inner = until(lambda: next(root.glob("starport-wayland-*.sock"), None))
 
         def inside(*args):
@@ -96,13 +96,16 @@ def run(root):
                          if w["app"] == "port-test" and w["w"] > 0), {})
 
         inside("run", "foot", "--app-id=port-test", "--window-size-pixels=700x480", "sleep", "60")
-        child = until(terminal)["slot"]
-        inside("win", "move", child, "1650,850")
-        until(lambda: (w := terminal()) and w["x"] + w["w"] == 1919 and w["y"] + w["h"] == 1074)
-        inside("win", "move", child, "-300,-200")
-        until(lambda: (w := terminal()) and (w["x"], w["y"]) == (1, 73))
+        initial = until(terminal)
+        child = initial["slot"]
+        for x, y in [(1650, 850), (-300, -200), (100, 100)]:
+            inside("win", "move", child, f"{x},{y}")
+            until(lambda: (w := terminal()) and (w["x"], w["y"]) == (x, max(73, y + 36)))
+            assert (terminal()["w"], terminal()["h"]) == (initial["w"], initial["h"])
         call(STAR, "win", "move", slot, "500,400", "--size", "600x420")
-        until(lambda: (w := terminal()) and w["x"] + w["w"] <= 599 and w["y"] + w["h"] <= 414)
+        until(lambda: json.loads(inside("status", "--json"))["outputs"][0]["rect"] == [0, 0, 600, 420])
+        w = terminal()
+        assert (w["w"], w["h"]) == (initial["w"], initial["h"]), w
         assert len(status()["windows"]) == 1
         call(STAR, "win", "close", slot)
         assert framed.wait(timeout=5) == 0

@@ -190,6 +190,11 @@ impl Layer {
         self.surface.id()
     }
 
+    // Pointer coordinates start at the visible corner of a clipped layer.
+    fn input_origin(&self) -> Option<(i32, i32)> {
+        self.at.map(|(x, y)| if starwm::config::port() { (x.max(0), y.max(0)) } else { (x, y) })
+    }
+
     /// See [`Mirror::put`]: its place is committed with the surface itself.
     fn put(&mut self, x: i32, y: i32) {
         if self.at != Some((x, y)) {
@@ -550,7 +555,7 @@ struct DockDrag {
 
 pub struct Desk {
     notifications: notifications::Center,
-    input_regions: HashMap<ObjectId, Vec<(bool, ctl::Rect)>>,
+    input_regions: HashMap<ObjectId, InputRegion>,
     layout: layout::Layout,
     motion: motion::Motion,
     layout_key: Option<&'static str>,
@@ -2676,25 +2681,14 @@ impl Ext for State {
             };
             // Drag samples bypass desk_spot. Resolve the actual frame trim
             // before publishing either the client or the title to the host.
-            let (x, y) = if fixed {
-                (x, y)
+            let y = if fixed {
+                y
             } else {
                 let screen = self.screens[output].rect;
                 let top = themes::room(theme_id, screen).1;
-                let bounded = if starwm::config::port() && !maximized && !d.layout.managed(surface)
-                    && !d.pending_resize.contains_key(&id) {
-                    let room = (screen.0, top, screen.2, screen.1 + screen.3 - top);
-                    let (bx, by, width, height) = placement::fit_viewer((x, y, ww, wh), room, (b, t + b, right, foot));
-                    if (width, height) != (ww, wh) {
-                        w.toplevel.with_pending_state(|st| st.size = Some((width, height).into()));
-                        w.toplevel.send_pending_configure();
-                    }
-                    (bx, by)
-                } else {
-                    (x, placement::below_panel(screen.1, top, y, t + b))
-                };
-                if bounded != (x, y) {
-                    clamped.push((index, bounded.0 - g.loc.x, bounded.1 - g.loc.y));
+                let bounded = placement::below_panel(screen.1, top, y, t + b);
+                if bounded != y {
+                    clamped.push((index, bounded - g.loc.y));
                 }
                 bounded
             };
@@ -2816,9 +2810,9 @@ impl Ext for State {
                 f.foot_key.clear();
             }
         }
-        for (index, x, y) in clamped {
+        for (index, y) in clamped {
             let w = &mut self.windows[index];
-            (w.x, w.y) = (x, y);
+            w.y = y;
             w.shell.move_pending = true;
             changed.push(w.toplevel.wl_surface().clone());
         }
@@ -3294,12 +3288,15 @@ impl Ext for State {
                 Some(Hit::Sash(_)) => shape = Some(Shape::EwResize),
                 Some(Hit::Scrim) => shape = Some(Shape::Default),
                 Some(Hit::Title(s)) => {
-                    hover = d.frames.get(&s.id()).and_then(|f| zone_at(&f.zones, px, py)).map(|a| (id, a));
+                    hover = d.frames.get(&s.id()).and_then(|f| {
+                        let (x, y) = f.title.input_origin()?;
+                        zone_at(&f.zones, px + (x - f.outer.0) as f64, py + (y - f.outer.1) as f64)
+                    }).map(|a| (id, a));
                     shape = Some(Shape::Default);
                 }
                 Some(Hit::Grip(s)) => {
                     if let Some(f) = d.frames.get(&s.id()) {
-                        let at = [&f.grip, &f.left, &f.right, &f.bottom].iter().find(|l| l.id() == id).and_then(|l| l.at).unwrap_or((0, 0));
+                        let at = [&f.grip, &f.left, &f.right, &f.bottom].iter().find(|l| l.id() == id).and_then(|l| l.input_origin()).unwrap_or((0, 0));
                         shape = Some(match f.edges(at.0 as f64 + px, at.1 as f64 + py) {
                             (-1, -1) => Shape::NwResize,
                             (1, -1) => Shape::NeResize,
@@ -3480,7 +3477,7 @@ impl Ext for State {
             }
             (Hit::Grip(s), None) => {
                 let edges = d.frames.get(&s.id()).map(|f| {
-                    let at = [&f.grip, &f.left, &f.right, &f.bottom].iter().find(|l| l.id() == id).and_then(|l| l.at).unwrap_or((0, 0));
+                    let at = [&f.grip, &f.left, &f.right, &f.bottom].iter().find(|l| l.id() == id).and_then(|l| l.input_origin()).unwrap_or((0, 0));
                     f.edges(at.0 as f64 + px, at.1 as f64 + py)
                 });
                 self.window_at_top(&s);
@@ -4178,6 +4175,24 @@ impl Ext for State {
     }
 }
 
+struct InputRegion {
+    rects: Vec<(bool, ctl::Rect)>,
+    offset: (i32, i32),
+}
+
+impl InputRegion {
+    fn apply(&mut self, host: &Host, m: &Mirror) {
+        let region = host.compositor.create_region(&host.qh, ());
+        self.offset = m.crop_offset;
+        for &(add, (x, y, w, h)) in &self.rects {
+            let (x, y) = (x.saturating_sub(self.offset.0), y.saturating_sub(self.offset.1));
+            if add { region.add(x, y, w, h); } else { region.subtract(x, y, w, h); }
+        }
+        m.host.set_input_region(Some(&region));
+        region.destroy();
+    }
+}
+
 // Gecko draws into child surfaces with empty input regions. The host must
 // hit-test the same surfaces as the client or those children swallow clicks.
 fn mirror_input(state: &mut State, surface: &WlSurface) {
@@ -4192,14 +4207,10 @@ fn mirror_input(state: &mut State, surface: &WlSurface) {
         }).collect::<Vec<_>>())
     });
     if let Some(rects) = rects {
-        if d.input_regions.get(&id) == Some(&rects) { return; }
-        let region = state.host.compositor.create_region(&state.host.qh, ());
-        for &(add, (x, y, w, h)) in &rects {
-            if add { region.add(x, y, w, h); } else { region.subtract(x, y, w, h); }
-        }
-        m.host.set_input_region(Some(&region));
-        region.destroy();
-        d.input_regions.insert(id, rects);
+        if d.input_regions.get(&id).is_some_and(|r| r.rects == rects && r.offset == m.crop_offset) { return; }
+        let mut input = InputRegion { rects, offset: (0, 0) };
+        input.apply(&state.host, m);
+        d.input_regions.insert(id, input);
     } else if d.input_regions.remove(&id).is_some() {
         m.host.set_input_region(None);
     } else { return; }
