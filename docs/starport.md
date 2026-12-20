@@ -1,8 +1,27 @@
 # STAR/PORT · Terminal and remote desktop design
 
-**Research proposal, December 2026.** The SSH experiments below used existing
-software. STAR/PORT, the desktop extension and the command examples are proposed.
-No change to the login desktop is required.
+**Prototype status, December 2026.** STAR/PORT has a local terminal, native
+FOLD and AMP windows, and a resizable [Playtronics desktop](../README.md#playtronics-in-a-starport-window).
+The desktop starts at 1920×1080. No change to the login desktop is required.
+
+## Try a named FOLD session
+
+Run `starport fold --session work` locally or
+`starport fold --ssh workstation --session work` for remote files.
+Click **Desktop** or press **Ctrl+Shift+D**. The existing FOLD controller
+keeps its selection while a new viewer opens on a local Playtronics desktop.
+The original terminal stays open. For SSH, the viewer connects directly to
+the same remote controller and renders its scene locally.
+
+Close the **outer Playtronics window** to return FOLD to the terminal pane.
+Save any other apps opened in that desktop first. Returning reattaches the
+viewer to the existing session. It never creates a replacement controller.
+Use `--attach-only` with the original command to recover a detached session.
+
+`starport desktop --ssh workstation` runs an entire desktop remotely via
+Waypipe. That path ends when the connection closes. Reconnecting the full
+desktop, moving a playing video between views and keeping other application
+windows across a disconnect are still design goals.
 
 ## One session, three views
 
@@ -19,7 +38,7 @@ any STAR software on the host.
 | Proposed user action | Result |
 | --- | --- |
 | `starport` | Local PTY with the user's shell. Ordinary `ssh host` keeps normal SSH semantics. |
-| `starport attach workstation --app fold --session work` | Start or resume a named FOLD controller over OpenSSH. Render the scene locally. |
+| `starport fold --ssh workstation --session work` | Start a named FOLD controller over OpenSSH. Add `--attach-only` to resume one. Render the scene locally. |
 | Expand to desktop | Attach to the associated remote STAR/WM workspace. Transfer the existing view into its assigned rectangle. |
 | Pull into tab | Keep one controller connection. Swap the controlling viewport and leave a return target on the desktop. |
 | Detach | Release input and local media resources. Keep explicitly retained remote sessions. End session is a separate action. |
@@ -29,6 +48,20 @@ shortcut even during pointer capture or fullscreen. Keep Playtronics as the
 default visual language. A remote theme cannot cover the trusted controls.
 
 ## Evidence from the current stack
+
+**Pane to desktop and back.** On a private 1500×860 Sway display, the
+GPU-backed viewer completed 100 local round trips and 100 more through
+loopback OpenSSH. Each pass changed the selection in both views and checked
+the rendered rows against the expected selection. The parent viewer kept
+34 file descriptors and 15 threads at the sampled returns. Its resident
+memory grew during warmup, then stayed within 145–146 MiB locally and
+133–134 MiB over SSH from round trip 50 through 100. These are observations
+from one machine. The test did not exercise media playback or a WAN.
+
+An earlier build exhausted the controller's 64-client limit at round trip
+32. The pane and desktop now share a viewer identity and use separate
+ranges of input IDs. To repeat the local selection and shell continuity
+check, run `python3 tests/wayland.py --desktop 100` from STAR/PORT.
 
 ![Playtronics with STAR/FOLD in Foot over loopback SSH at 1600 by 900](starport-ssh.png)
 
