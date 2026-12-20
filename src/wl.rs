@@ -1230,8 +1230,14 @@ impl State {
         let at = self.host.pointer_at;
         let Some(d) = &mut self.drag else { return };
         (d.dx, d.dy) = (at.0 - d.press.0, at.1 - d.press.1);
-        // A fast mouse sends thousands of events a second; the host shows
-        // one frame at a time.
+        // PORT already samples the desktop for each preview frame. Drain
+        // this dispatch's motion batch before desk_sync, without imposing
+        // another independent refresh timer on moves. Resizes still need
+        // configure/commit pacing.
+        if d.edges.is_none() && crate::config::port() {
+            self.host.show_waiting = true;
+            return;
+        }
         self.show_soon();
     }
 
@@ -1242,7 +1248,13 @@ impl State {
 
     /// How long until a waiting move is due, if one is waiting.
     pub fn show_in(&self) -> Option<std::time::Duration> {
-        self.host.show_waiting.then(|| self.frame_time().saturating_sub(self.host.shown_at.elapsed()))
+        self.host.show_waiting.then(|| {
+            if crate::config::port() && self.drag.as_ref().is_some_and(|d| d.edges.is_none()) {
+                std::time::Duration::ZERO
+            } else {
+                self.frame_time().saturating_sub(self.host.shown_at.elapsed())
+            }
+        })
     }
 
     /// Move what has moved now if a frame has gone by since the last
