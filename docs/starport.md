@@ -18,10 +18,24 @@ Save any other apps opened in that desktop first. Returning reattaches the
 viewer to the existing session. It never creates a replacement controller.
 Use `--attach-only` with the original command to recover a detached session.
 
-`starport desktop --ssh workstation` runs an entire desktop remotely via
-Waypipe. That path ends when the connection closes. Reconnecting the full
-desktop, moving a playing video between views and keeping other application
-windows across a disconnect are still design goals.
+## Record and resume a whole desktop
+
+Run `starport desktop --session work` or
+`starport desktop --ssh workstation --session work`. STAR/SCREEN hosts a
+1920×1080 Playtronics output, including the terminal and windows opened inside
+it. Install STAR/SCREEN on both ends and STAR/WM and STAR/PORT on the Linux
+host. The SSH viewer receives a streamed preview. Resizing the viewer scales
+that preview independently of the recording.
+
+Click **Record** or release app input with **Ctrl+Esc** and press **R**.
+Repeat to stop. Close the viewer or press **Ctrl+Shift+D** to finish any
+active recording and leave the desktop running. Repeat the command with
+`--attach-only` to resume. **Ctrl+Esc** then **Q** in Desk ends the desktop
+and closes its apps. Takes remain in `~/Videos/STAR-PORT/work.starscreen/`
+on the host. Use Studio to edit and export.
+
+Without a name, `starport desktop --ssh workstation` uses Waypipe and ends
+on disconnect. Moving a playing video between native views is still a design goal.
 
 ## One session, three views
 
@@ -165,8 +179,8 @@ Use truthful terminfo and feature probes. Never install remote files implicitly.
 Keep the remote desktop independent of physical monitors and the login session.
 Use the monitor change channel in [session/desktop.rs](../src/session/desktop.rs)
 and membership logic in [wl/outputs.rs](../src/wl/outputs.rs) as integration points.
-A durable headless presentation backend is required for detach. Today's nested
-Waypipe session alone cannot supply that lifecycle.
+STAR/SCREEN provides the retained desktop for named sessions. Native window
+transport still needs to support that lifecycle independently of the video stream.
 
 **Native windows.** Associate an authenticated application session with an
 opaque window ID issued by the desktop broker. A FLEET app needs an adapter
