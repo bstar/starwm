@@ -1,6 +1,7 @@
 use super::*;
 use Font::{Mono, MonoMedium as Bold, SansMedium as Sans};
 pub const WIDTH: i32 = 492;
+const RAIN_BLUE: u32 = 0xFF84D6FF;
 fn code(s: &str) -> u8 {
     s.parse().unwrap_or(255)
 }
@@ -102,7 +103,7 @@ fn icon(cv: &mut Cv, p: &Palette, x: f32, y: f32, k: f32, n: u8, day: bool) {
                 cv.stroke(
                     &[((x + a * k, y + 4. * k), (x + (a - 1.) * k, y + 7. * k))],
                     1.3 * k,
-                    p.acc,
+                    RAIN_BLUE,
                 );
             }
         }
@@ -193,10 +194,10 @@ pub fn bar(
             cv.vline(x + 9., 11., 14., p.line);
             if i == 1 {
                 let a = x + 24.;
-                cv.rrect(a - 3.5, 17., 7., 7., 3.5, *c);
+                cv.rrect(a - 3.5, 17., 7., 7., 3.5, RAIN_BLUE);
                 for j in 0..6 {
                     let v = j as f32 * 0.6;
-                    cv.fill(a - v, 12. + j as f32, v * 2. + 1., 1., *c);
+                    cv.fill(a - v, 12. + j as f32, v * 2. + 1., 1., RAIN_BLUE);
                 }
             } else {
                 sun(cv, x + 24., 19., i == 2, *c)
