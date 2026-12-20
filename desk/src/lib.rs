@@ -43,6 +43,7 @@ const GRIP: i32 = 8;
 const CORNER: i32 = 20;
 const DOCK: i32 = 44;
 const DOCK_GAP: i32 = 8;
+const RECORDER: [i32; 4] = [58, 6, 68, 32];
 /// The handle a docked program is put away and brought back by.
 const HANDLE_W: i32 = 16;
 const HANDLE_H: i32 = 76;
@@ -1258,12 +1259,13 @@ struct Entry {
 }
 
 /// The dock, as wide as what is in it.
-fn draw_dock(p: &Palette, s: f32, launch: &[String], entries: &[Entry], hover: Option<Act>, pressed: Option<Act>) -> (Cv, i32, Vec<Zone>) {
+fn draw_dock(p: &Palette, s: f32, recorder: bool, launch: &[String], entries: &[Entry], hover: Option<Act>, pressed: Option<Act>) -> (Cv, i32, Vec<Zone>) {
     let titles: Vec<String> = entries.iter().map(|e| fit(Font::Sans, 12.0, s, &e.title, 132.0)).collect();
     let widths: Vec<f32> = titles.iter().map(|t| (20.0 + measure(Font::Sans, 12.0, s, t)).ceil()).collect();
     let names: Vec<String> = launch.iter().map(|n| fit(Font::Mono, 11.0, s, n, 96.0)).collect();
     let name_widths: Vec<f32> = names.iter().map(|n| (20.0 + measure(Font::Mono, 11.0, s, n)).ceil()).collect();
-    let w = (6.0 + 48.0 + name_widths.iter().chain(&widths).map(|w| w + 4.0).sum::<f32>() + 6.0).ceil() as i32;
+    let pin = if recorder { (RECORDER[2] + 4) as f32 } else { 0.0 };
+    let w = (6.0 + 48.0 + pin + name_widths.iter().chain(&widths).map(|w| w + 4.0).sum::<f32>() + 6.0).ceil() as i32;
     let mut cv = Cv::new(w, DOCK, s);
     let (wf, hf) = (w as f32, DOCK as f32);
     cv.rrect(0.0, 0.0, wf, hf, 8.0, p.panel);
@@ -1275,7 +1277,15 @@ fn draw_dock(p: &Palette, s: f32, launch: &[String], entries: &[Entry], hover: O
     cv.ring(6.0, 6.0, 48.0, 32.0, 5.0, p.acc);
     cv.text_mid(Font::MonoMedium, 11.0, 30.0, 26.0, "RUN", p.peach());
     zones.push(((6.0, 0.0, 48.0, hf), Act::Run));
-    let mut x = 58.0;
+    let [x, y, width, height] = RECORDER.map(|n| n as f32);
+    if recorder {
+        // The dock owns the neutral launcher. The viewer owns the hit area,
+        // recording state and popup so those never enter the video.
+        cv.ring(x, y, width, height, 5.0, p.line);
+        cv.ring(x + 12., y + 11., 10., 10., 5., 0xffff8996);
+        cv.text_mid(Font::MonoMedium, 11.0, x + 43., y + 20., "REC", p.fg);
+    }
+    let mut x = x + pin;
     for (i, (name, width)) in names.iter().zip(&name_widths).enumerate() {
         let act = Act::Launch(i);
         if hover == Some(act) || pressed == Some(act) {
@@ -2880,6 +2890,8 @@ impl Ext for State {
         d.input_regions.retain(|id, _| self.mirrors.contains_key(id));
 
         // The bar.
+        let recorder = d.drag_layers.recorder() && self.screens.len() == 1;
+        let mut recorder_bounds = None;
         let on = |from: &Option<(HostId, Act)>, layer: &Layer| from.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
         for (i,(panel, screen)) in d.panels.iter_mut().zip(&self.screens).enumerate() {
             let workspace = d.views.on(i);
@@ -2937,18 +2949,25 @@ impl Ext for State {
             // The dock.
             let (hover, pressed) = (on(&d.hover, &panel.dock), on(&d.press, &panel.dock));
             let launch: Vec<String> = d.cfg.dock.iter().map(|(name, _)| name.to_uppercase()).collect();
-            let mut key = format!("{workspace}|{sw}|{s}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
+            let mut key = format!("{workspace}|{sw}|{s}|{recorder}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
             for e in entries.iter() {
                 key.push_str(&format!("|{}{}{}{}", e.slot, e.focused, e.minimized, e.title));
             }
             if key != panel.dock_key {
-                let (cv,w,zones) = draw_dock(&pal,s,&launch,entries,hover,pressed);
+                let (cv,w,zones) = draw_dock(&pal,s,recorder,&launch,entries,hover,pressed);
                 panel.dock.show(host, &cv, w, DOCK);
                 (panel.dock_zones, panel.dock_key, panel.dock_w) = (zones, key, w);
             }
             // Centred on the screen; it lies over what is docked once it is wide enough.
-            panel.dock.put(sx + (sw - panel.dock_w).max(0) / 2, sy + sh - DOCK - DOCK_GAP);
+            let dx = sx + (sw - panel.dock_w).max(0) / 2;
+            let dy = sy + sh - DOCK - DOCK_GAP;
+            panel.dock.put(dx, dy);
+            if recorder {
+                let [x, y, width, height] = RECORDER;
+                recorder_bounds = Some([dx + x, dy + y, width, height]);
+            }
         }
+        d.drag_layers.dock(recorder_bounds);
         // Open panels carry their tabs. Closed panels leave a button at the screen edge.
         let panels_enabled = d.panel_apps(&self.screens);
         let running = |app: &str| panels_enabled && self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
@@ -4594,9 +4613,17 @@ mod tests {
         // The workspace in use is the accent's.
         assert!(lit(&cv, p.acc) > 1000);
         let entries = [Entry { app: String::new(), slot: 'A', title: "Terminal".into(), focused: true, minimized: false }, Entry { app: String::new(), slot: 'C', title: "Notes".into(), focused: false, minimized: true }];
-        let (_, w, zones) = draw_dock(&p, 1.0, &["FILES".to_string()], &entries, None, None);
+        let (_, w, zones) = draw_dock(&p, 1.0, false, &["FILES".to_string()], &entries, None, None);
         assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Run, Act::Launch(0), Act::Window('A'), Act::Window('C')]);
         assert!(zones.last().is_some_and(|z| z.0 .0 + z.0 .2 <= w as f32));
+        let (_, pinned, shifted) = draw_dock(&p, 1.0, true, &["FILES".to_string()], &entries, None, None);
+        assert_eq!(pinned, w + RECORDER[2] + 4);
+        assert_eq!(shifted[0], zones[0]);
+        for ((rect, action), (prior, was)) in shifted[1..].iter().zip(&zones[1..]) {
+            assert_eq!(action, was);
+            assert_eq!(rect.0, prior.0 + (pinned - w) as f32);
+        }
+        assert_eq!(zone_at(&shifted, 90., 20.), None);
     }
 
     #[test]

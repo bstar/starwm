@@ -8,6 +8,8 @@ use std::os::unix::net::UnixDatagram;
 pub(super) struct Reporter {
     socket: Option<UnixDatagram>,
     previous: Option<serde_json::Value>,
+    recorder: bool,
+    dock: Option<[i32; 4]>,
 }
 
 impl Reporter {
@@ -24,6 +26,24 @@ impl Reporter {
         Self {
             socket,
             previous: None,
+            recorder: std::env::var_os("STARPORT_RECORDER_DOCK").is_some(),
+            dock: None,
+        }
+    }
+
+    pub fn recorder(&self) -> bool {
+        self.recorder && self.socket.is_some()
+    }
+
+    // Dock placement is independent of any active window drag. Report only
+    // transitions, including switching away from the Playtronics shell.
+    pub fn dock(&mut self, bounds: Option<[i32; 4]>) {
+        if self.dock == bounds || !self.recorder() {
+            return;
+        }
+        let packet = serde_json::to_vec(&serde_json::json!({"recorder": bounds})).unwrap();
+        if self.socket.as_ref().is_some_and(|s| s.send(&packet).is_ok()) {
+            self.dock = bounds;
         }
     }
 }

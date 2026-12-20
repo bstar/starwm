@@ -266,6 +266,7 @@ pub fn client_command(program: &str, display: &str) -> std::process::Command {
         // Keep the browser's own product subdirectory under each viewer.
         child.env("STARWM_SOCKET", socket_path(display))
             .env_remove("STARPORT_DRAG_SOCKET")
+            .env_remove("STARPORT_RECORDER_DOCK")
             .env_remove("CHROME_USER_DATA_DIR")
             .env("CHROME_CONFIG_HOME", crate::config::config_home().join("starport").join(display));
     }
