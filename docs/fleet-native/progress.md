@@ -1,0 +1,42 @@
+# Native application progress · 20 December 2026
+
+**Wave 1 is in progress.** A single headless FOLD controller can serve the standalone Playtronics list locally, over SSH and locally again without a presentation PTY. PORT handles hover locally. Keyboard selection and scrolling still wait for FOLD. The current scene path still uses grid-derived layout and full snapshots. The named desktop still has its separate Kitty preview bridge.
+
+## Large directories
+
+[FOLD 2376e0a](https://github.com/bstar/starfold/commit/2376e0a4c166ecd7cb347548c43c0d47945b0f5b) shares immutable order indices, formats a bounded range around the cursor and reuses overlapping rows while scrolling. A normal mark updates the cached row and count. The controller keeps absolute indices for hit testing. Search and some bulk selection changes can still traverse the whole result.
+
+| 100,000 entries | First scene, ms | Cursor, ms | Mark, ms | Wheel, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Single | 26.19 → 1.91 | 1.33 → 0.88 | 42.83 → 0.89 | 1.48 → 0.88 |
+| Commander | 66.73 → 1.78 | 1.82 → 0.87 | 84.75 → 0.90 | 2.26 → 0.88 |
+
+The release probe `directory_scene_timings` compares three paired runs against 7497b4b at 1200×800. First scene includes application construction after enumeration and sorting. Input values are medians of three 15-event medians through scene composition. These timings exclude filesystem reads, network and rendering. The 100-entry comparison was inconclusive. The final suite passed 886 tests and both ignored probes passed separately. An earlier PTY quit timeout cleared on targeted retry and full rerun.
+
+## Viewer and transport
+
+PORT separates per-app launch and peer checks from the common painter. It skips superseded viewport generations before rasterization. It draws a hover tint from the presented row geometry, leaving selected and marked rows alone. A 13-motion sweep on a local fixture went from 13 forwarded moves to 3, or 1,982 to 447 serialized input bytes. That count covers move messages only.
+
+Run the following in the PORT checkout with the release binaries and the dependencies in its README. Choose a suitable render node for the machine.
+
+```sh
+WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 WGPU_BACKEND=vulkan \
+  python3 -B tests/wayland.py --renderer gles2 --native-ssh \
+  --native-files 100000 --rtt-ms 40 --native-reconnects 100
+```
+
+The private Playtronics fixture raises FOLD's 50,000-entry limit only for this test. The window reported 100,000 files. It checked hover, click after local motion, wheel, keyboard selection, resize and matching list pixels after reconnect. At 1500×860 the first local hover took 18.4 ms and the SSH hover took 18.1 ms. Median Down-key times were 34.8 ms local and 66.8 ms over loopback SSH with 40 ms injected round-trip delay. Each attachment measured one hover and three keys through headless Sway screenshot readback. These samples cannot establish physical display latency, tail latency or WAN performance.
+
+### Repeated reconnects
+
+The initial stress test failed on viewer 65. PORT generated a new identity for every launch and CORE remembers input sequences for up to 64 identities per controller. PORT now reserves a separate input sequence range before attaching and reuses a private slot for the same named session and host within a login. Concurrent viewers hold separate locks. A new runtime directory or SSH alias still uses a new identity. This preserves the controller's existing admission checks. It cannot free slots in a controller that already reached the limit.
+
+With PORT 4b8bd6d the same 100,000-file controller passed 100 extra reattachments, alternating 50 SSH and 50 local viewers. Each matched the same list pixels. Both final viewers accepted Up and Down. The controller had seven open descriptors at every sample. Resident memory rose from 70,032 to 70,048 KiB by cycle 20 and held there through cycle 100. This measures the surviving owner, excluding temporary viewers. A separate private desktop handoff retained the selection and original shell. All 27 PORT release tests passed, along with formatting and Clippy.
+
+## Other projects
+
+[MESSAGES 9b12746](https://github.com/bstar/starmessages/commit/9b127468c6ec27ec2c9f53696d120b537c4f69ed) keeps in-memory drafts, caret positions, attachments, delayed transfers and send results with their original recipient. All 47 offline release tests passed with fictional data. The live Mac test remained disabled. AMP and FLUX have discovery reports. Their native presentation migrations are pending.
+
+## Next test
+
+Give PORT a bounded page of rows beyond the visible area and a revision for each listing. Test local keyboard and wheel movement within that page under delayed SSH. Invalidate on sort, filter, directory change and reconnect. Require the controller to reject a click on a replaced file before allowing file operations from cached rows. Test a reconnect during a disposable copy and a delayed preview during a directory change. Keep the existing launchers until the [release checks](README.md#design-and-release-checks) pass.

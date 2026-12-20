@@ -2,6 +2,8 @@
 
 **Native-only direction · 20 December 2026.** Start with one working FOLD window over SSH. Measure it before moving the other apps onto a shared renderer. The linked briefs are ready to review. They do not start work in a project.
 
+[Implementation progress and test results](progress.md) track the first FOLD and PORT prototype, the MESSAGES prerequisite and the remaining work before cutover.
+
 ## What should feel different
 
 Open a remote directory in a standalone Wayland window without launching a shell. Scroll through a cached page at the local display rate. Move the same session into Playtronics, detach, then reconnect on a smaller screen. The selected file, ongoing operations and controller survive. Text stays sharp and responsive controls keep working while thumbnails arrive. A Chromium window or a game build can share that desktop without adopting any STAR library.
