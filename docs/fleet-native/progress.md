@@ -1,6 +1,6 @@
 # Native application progress · 20 December 2026
 
-**Wave 1 is in progress.** A single headless FOLD controller can serve the standalone Playtronics list locally, over SSH and locally again without a presentation PTY. PORT handles hover locally. Keyboard selection and scrolling still wait for FOLD. The current scene path still uses grid-derived layout and full snapshots. The named desktop still has its separate Kitty preview bridge.
+**Wave 1 is in progress.** A single headless FOLD controller can serve the standalone Playtronics list locally, over SSH and locally again without a presentation PTY. PORT handles hover locally. Compatible peers also present plain arrow navigation and wheel movement from a bounded cache in Single and Commander. The current scene path still uses grid-derived layout and full snapshots. The named desktop still has its separate Kitty preview bridge.
 
 ## Large directories
 
@@ -37,6 +37,18 @@ With PORT 4b8bd6d the same 100,000-file controller passed 100 extra reattachment
 
 [MESSAGES 9b12746](https://github.com/bstar/starmessages/commit/9b127468c6ec27ec2c9f53696d120b537c4f69ed) keeps in-memory drafts, caret positions, attachments, delayed transfers and send results with their original recipient. All 47 offline release tests passed with fictional data. The live Mac test remained disabled. AMP and FLUX have discovery reports. Their native presentation migrations are pending.
 
+## Cached list navigation
+
+[CORE e21a671](https://github.com/bstar/starcore/commit/e21a6711088fce44ab3145bf466f7ef3fad33b81), [FOLD 1eaf9d9](https://github.com/bstar/starfold/commit/1eaf9d9) and PORT 6842f5f negotiate `list_page_v1`. The active listing supplies normal and selected rows with a revision. PORT projects eligible inputs over confirmed state and discards stale predictions. File operations stay authoritative in FOLD. While predicted rows await confirmation, a click can require repeating. Preview content, scroll thumb and status still await the controller. Tests with either older peer retained controller-driven navigation.
+
+| Loopback SSH fixture | Down median, ms | Wheel, ms |
+| --- | ---: | ---: |
+| Single, 100,000 files, 40 ms added RTT | 66.4 → 18.4 | 64.1 → 15.4 |
+| Single, 100,000 files, 120 ms added RTT | 132.0 → 18.9 | 145.3 → 15.7 |
+| Commander, 100 files, 120 ms added RTT | 131.5 → 19.4 | 144.8 → 16.0 |
+
+Baseline PORT 4b8bd6d and FOLD 2376e0a. Each cell compares three Down presses or one wheel gesture per build through headless compositor readback. Repeat the earlier command with `--rtt-ms 120` and optionally `--native-commander --native-files 100`. These are short, warm-cache checks. They exclude display scanout and network loss. A new 100-reattachment run kept seven controller descriptors at each sample. FOLD passed 888 tests and PORT passed 30 release tests.
+
 ## Next test
 
-Give PORT a bounded page of rows beyond the visible area and a revision for each listing. Test local keyboard and wheel movement within that page under delayed SSH. Invalidate on sort, filter, directory change and reconnect. Require the controller to reject a click on a replaced file before allowing file operations from cached rows. Test a reconnect during a disposable copy and a delayed preview during a directory change. Keep the existing launchers until the [release checks](README.md#design-and-release-checks) pass.
+Test a reconnect during a disposable copy, a delayed preview during a directory change and click behavior while navigation awaits confirmation. Keep existing launchers until the [release checks](README.md#design-and-release-checks) pass.
