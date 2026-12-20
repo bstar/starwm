@@ -11,7 +11,7 @@ ShellRoot {
         config: "omarchy-lock-password"
         onCompleted: result => {
             if (result === PamResult.Success) {
-                guard.unlock()
+                guard.locked = false
                 quitTimer.start()
             } else {
                 root.status = "Authentication failed. Try again"
