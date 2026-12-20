@@ -67,6 +67,9 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn config_path() -> PathBuf {
+    if crate::config::port() {
+        return crate::config::config_home().join("starport/playtronics/config");
+    }
     crate::config::config_path("starwm/playtronics", "STARWM_PLAYTRONICS_CONFIG")
 }
 
@@ -103,12 +106,12 @@ pub const DATES: [&str; 4] = ["day", "us", "iso", "off"];
 
 impl Default for Config {
     fn default() -> Config {
-        Config { palette: "graphite".into(), command_key: CommandKey::Super, terminal: None, dock: Vec::new(), sizes: Vec::new(), hours12: false, seconds: false, date: "day".into() }
+        Config { palette: if crate::config::port() { "midnight" } else { "graphite" }.into(), command_key: CommandKey::Super, terminal: None, dock: Vec::new(), sizes: Vec::new(), hours12: false, seconds: false, date: "day".into() }
     }
 }
 
 pub fn default_text() -> String {
-    "# starwm configuration for Playtronics\n\
+    let template = "# starwm configuration for Playtronics\n\
      #\n\
      # palette     = graphite   choose from the Playtronics menu; auto follows the Omarchy theme\n\
      # command_key = super|alt|none   modifier for moving (left button) and sizing (right button) a window\n\
@@ -130,7 +133,8 @@ pub fn default_text() -> String {
      \n\
      palette = graphite\n\
      command_key = super\n"
-        .to_string()
+        .to_string();
+    if crate::config::port() { template.replace("palette = graphite", "palette = midnight") } else { template }
 }
 
 pub fn parse(text: &str) -> Config {

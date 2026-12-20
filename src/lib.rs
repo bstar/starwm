@@ -44,10 +44,11 @@ usage:
   starwm session restore      restore the saved layout and configured apps
   starwm session end --confirm
                               end the native session and disconnect clients
-  starwm wayland [--all-outputs] [-- COMMAND...]
+  starwm wayland [--all-outputs | --port] [-- COMMAND...]
                               run as a Wayland compositor inside the current
                               Wayland session, on one monitor by default
                               or across all of them with --all-outputs
+                              --port opens a 1920x1080 Playtronics window
   starwm outputs [--json]     list monitors and work areas
   starwm win output WHO NAME  move a window to a monitor
   starwm scheme [ID]          switch the running desktop to another scheme
@@ -276,8 +277,12 @@ pub fn main() -> ExitCode {
             let opts = &args[1..args.iter().position(|a| a == "--").unwrap_or(args.len())];
             let result = match opts {
                 [] => wl::run(&command),
+                [arg] if arg == "--port" => {
+                    config::start_port();
+                    wl::run(&command)
+                }
                 [arg] if arg == "--all-outputs" => session::run(&args[1..]),
-                _ => return fail("usage: starwm wayland [--all-outputs] [-- COMMAND...]"),
+                _ => return fail("usage: starwm wayland [--all-outputs | --port] [-- COMMAND...]"),
             };
             match result {
                 Ok(()) => ExitCode::SUCCESS,

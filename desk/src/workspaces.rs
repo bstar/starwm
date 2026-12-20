@@ -55,7 +55,7 @@ impl Themes {
         let mut rows = std::array::from_fn(|_| Theme {
             scheme,
             accent: None,
-            pattern: 0,
+            pattern: if starwm::config::port() { pattern::parse("Arcade").unwrap_or_default() } else { 0 },
             playtronics: Style::Floating,
         });
         let mut lines = text.lines();

@@ -304,6 +304,7 @@ pub struct Host {
     pub xdg_surface: xdg_surface::XdgSurface,
     pub size: (i32, i32),
     pub configured: bool,
+    port_initial: bool,
     pub background: Option<ShmBuf>,
     pub formats: Vec<Format>,
     pub pointer: Option<wl_pointer::WlPointer>,
@@ -1719,6 +1720,13 @@ impl Dispatch<HSurface, ()> for State {
     fn event(state: &mut Self, surface: &HSurface, event: wayland_client::protocol::wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wayland_client::protocol::wl_surface::Event::Enter { output } = event {
             if *surface == state.host.root && !state.spanning {
+                // Keep the size hints through the commit that maps the window.
+                // Tiling compositors choose floating vs tiled on that commit.
+                if std::mem::take(&mut state.host.port_initial) {
+                    state.host.toplevel.set_min_size(0, 0);
+                    state.host.toplevel.set_max_size(0, 0);
+                    state.host.root.commit();
+                }
                 if let Some(&hz) = state.host.refresh.get(&output.id()) {
                     if hz != state.host.hz {
                         state.host.hz = hz;
@@ -2082,7 +2090,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
 
 /// The scheme chosen, as its file has it.
 pub fn scheme_choice() -> String {
-    if std::env::var_os("STARWM_WL_PLAYTRONICS").is_some() {
+    if crate::config::port() || std::env::var_os("STARWM_WL_PLAYTRONICS").is_some() {
         return crate::scheme::playtronics::ID.into();
     }
     crate::scheme::chosen().id.to_string()
@@ -2135,15 +2143,26 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     let shapes: Option<hshapes::WpCursorShapeManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let fractional: Option<hfracmgr::WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let _ = deskhost::library();
-    let desk = spanning || std::env::var_os("STARWM_WL_BARE").is_none();
+    let port = crate::config::port();
+    let desk = port || spanning || std::env::var_os("STARWM_WL_BARE").is_none();
 
     let root = compositor.create_surface(&qh, ());
     let root_viewport = viewporter.as_ref().map(|v| v.get_viewport(&root, &qh, ()));
     let xdg_surface = wm.get_xdg_surface(&root, &qh, ());
     let toplevel = xdg_surface.get_toplevel(&qh, ());
-    toplevel.set_title("STAR/WM".into());
-    toplevel.set_app_id("starwm".into());
-    toplevel.set_fullscreen(None);
+    let initial_size = (1920, 1080);
+    if port {
+        toplevel.set_title("STAR/PORT · Playtronics".into());
+        toplevel.set_app_id("starport.desktop".into());
+        // Request a floating, full-HD client area. Release the constraints
+        // after mapping so a viewer can resize the desktop.
+        toplevel.set_min_size(initial_size.0, initial_size.1);
+        toplevel.set_max_size(initial_size.0, initial_size.1);
+    } else {
+        toplevel.set_title("STAR/WM".into());
+        toplevel.set_app_id("starwm".into());
+        toplevel.set_fullscreen(None);
+    }
     root.commit();
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new().map_err(|e| e.to_string())?;
@@ -2195,8 +2214,9 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
             root,
             toplevel,
             xdg_surface,
-            size: (1920, 1080),
+            size: initial_size,
             configured: false,
+            port_initial: port,
             background: None,
             formats: Vec::new(),
             pointer: None,
@@ -2323,7 +2343,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     }
     if native {
         crate::session::announce(&name, false);
-    } else {
+    } else if !port {
         crate::clipboard::spawn_between(&name);
     }
     if let Some(portal) = portal {
@@ -2333,14 +2353,14 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
         crate::session::autostart(&name, None);
     }
     let mut child = match command.split_first() {
-        Some((program, args)) => Some(
-            std::process::Command::new(program)
-                .args(args)
-                .env("WAYLAND_DISPLAY", &name)
-                .env_remove("DISPLAY")
-                .spawn()
-                .map_err(|e| format!("{program}: {e}"))?,
-        ),
+        Some((program, args)) => {
+            let mut child = std::process::Command::new(program);
+            if port {
+                child.env("STARWM_SOCKET", &at);
+            }
+            Some(child.args(args).env("WAYLAND_DISPLAY", &name).env_remove("DISPLAY")
+                .spawn().map_err(|e| format!("{program}: {e}"))?)
+        }
         None => None,
     };
     let stats = std::env::var_os("STARWM_WL_STATS").is_some();
@@ -2368,6 +2388,24 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
                     break;
                 }
             }
+        }
+    }
+    if port {
+        // Give the nested clients a chance to shut down their PTYs and
+        // detach relays before the display connection goes away.
+        for window in &state.windows {
+            window.toplevel.send_close();
+        }
+        let _ = state.dh.flush_clients();
+        let deadline = Instant::now() + std::time::Duration::from_millis(300);
+        while !state.windows.is_empty() && Instant::now() < deadline {
+            if event_loop.dispatch(Some(std::time::Duration::from_millis(10)), &mut state).is_err() {
+                break;
+            }
+            let _ = state.dh.flush_clients();
+        }
+        if let Some(c) = &mut child {
+            let _ = c.try_wait();
         }
     }
     let _ = std::fs::remove_file(&at);

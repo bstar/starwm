@@ -3700,7 +3700,11 @@ impl Ext for State {
         reveal::launch(self, command, output);
         // A separate process group lets a slow-starting client keep its
         // initiating connector even when another program opens first.
-        let started = std::process::Command::new("sh")
+        let mut shell = std::process::Command::new("sh");
+        if starwm::config::port() {
+            shell.env("STARWM_SOCKET", starwm::wl::deskhost::socket_path(&self.display_name));
+        }
+        let started = shell
             .arg("-c")
             .arg(format!("( {command} ) </dev/null >/dev/null 2>&1 &"))
             .env("WAYLAND_DISPLAY", &self.display_name)
@@ -3766,7 +3770,15 @@ impl Ext for State {
     /// Start the terminal, with something to run in it or with its shell.
     fn desk_terminal(&mut self, run: Option<&str>) {
         let chosen = desk!(self).as_ref().and_then(|d| d.cfg.terminal.clone());
-        self.desk_run(&terminal_line(chosen.as_deref(), run));
+        if starwm::config::port() && chosen.is_none() {
+            let line = match run {
+                Some(cmd) => format!("starport -- sh -c '{}'", cmd.replace('\'', "'\\''")),
+                None => "starport".to_string(),
+            };
+            self.desk_run(&line);
+        } else {
+            self.desk_run(&terminal_line(chosen.as_deref(), run));
+        }
     }
 
     /// What of the desktop the launcher can be asked for.

@@ -100,9 +100,22 @@ pub fn config_home() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config")
 }
 
-/// `$XDG_STATE_HOME`.
+// Process-local so launching apps keeps their normal XDG directories. The
+// desktop library shares this flag with the compositor through libstarwm.
+static PORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn start_port() {
+    PORT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn port() -> bool {
+    PORT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Window manager state for the current desktop profile.
 pub fn state_home() -> PathBuf {
-    xdg("XDG_STATE_HOME", ".local/state")
+    let root = xdg("XDG_STATE_HOME", ".local/state");
+    if port() { root.join("starport") } else { root }
 }
 
 pub fn on_path(prog: &str) -> bool {

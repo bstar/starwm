@@ -257,7 +257,9 @@ pub fn ask_reload() -> Res<String> {
 
 /// Where the compositor on a display listens for commands.
 pub fn socket_path(display: &str) -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join(format!("starwm-{display}.sock"))
+    // Exclude viewer instances from the login desktop's fallback search.
+    let prefix = if crate::config::port() { "starport" } else { "starwm" };
+    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join(format!("{prefix}-{display}.sock"))
 }
 
 /// A running compositor to talk to: the one named, the one this program
