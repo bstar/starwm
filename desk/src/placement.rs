@@ -101,6 +101,14 @@ pub(super) fn below_panel(screen_y: i32, work_y: i32, content_y: i32, trim: i32)
     }
 }
 
+/// The title ends at the first content pixel. Keep that edge on the
+/// output even when the entire body extends below it. On a very short
+/// output the top panel still takes precedence.
+pub(super) fn frame_y(screen: Rect, work_y: i32, content_y: i32, trim: i32, framed: bool) -> i32 {
+    let y = if framed { content_y.min(screen.1 + screen.3) } else { content_y };
+    below_panel(screen.1, work_y, y, trim)
+}
+
 fn center((x, y, w, h): Rect, (width, height): (i32, i32), framed: bool) -> (i32, i32) {
     let (top, bottom) = if framed { (TITLE, FOOT) } else { (0, 0) };
     let dy = ((h - height - top - bottom) / 2).max(BAR);
@@ -151,6 +159,17 @@ mod tests {
         assert_eq!(below_panel(-900, -878, -940, 22), -856);
         assert_eq!(below_panel(0, 0, -10, 23), -10);
         assert_eq!(below_panel(0, BAR, 200, TITLE + 1), 200);
+    }
+
+    #[test]
+    fn title_stops_at_the_output_bottom_without_constraining_the_body() {
+        let screen = (0, 0, 1920, 1080);
+        assert_eq!(frame_y(screen, BAR, 1020, TITLE + 1, true), 1020);
+        assert_eq!(frame_y(screen, BAR, 1200, TITLE + 1, true), 1080);
+        assert_eq!(frame_y(screen, BAR, 1200, 1, false), 1200);
+        assert_eq!(frame_y((300, -900, 1440, 900), -878, 150, 22, true), 0);
+        assert_eq!(frame_y((0, 350, 900, 600), 350, 1200, 23, true), 950);
+        assert_eq!(frame_y((0, 0, 800, 60), BAR, 100, TITLE + 1, true), BAR + TITLE + 1);
     }
 
     #[test]

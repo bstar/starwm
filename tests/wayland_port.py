@@ -84,8 +84,8 @@ def run(root):
         call(STAR, "win", "maximize", slot, "off")
         until(lambda: window().get("w") == 1920)
         assert window()["h"] == 1080
-        # The viewer crops at its edges without moving or resizing the client.
-        # Keep the host's normal top panel reservation.
+        # Crop the body at the edges, keeping the title between the top panel
+        # and the bottom of the viewer, even after resizing the viewer.
         inner = until(lambda: next(root.glob("starport-wayland-*.sock"), None))
 
         def inside(*args):
@@ -98,12 +98,16 @@ def run(root):
         inside("run", "foot", "--app-id=port-test", "--window-size-pixels=700x480", "sleep", "60")
         initial = until(terminal)
         child = initial["slot"]
-        for x, y in [(1650, 850), (-300, -200), (100, 100)]:
+        for x, y in [(1650, 850), (-300, -200), (100, 100), (100, 1300)]:
             inside("win", "move", child, f"{x},{y}")
-            until(lambda: (w := terminal()) and (w["x"], w["y"]) == (x, max(73, y + 36)))
+            until(lambda: (w := terminal()) and (w["x"], w["y"]) == (x, min(1080, max(73, y + 36))))
             assert (terminal()["w"], terminal()["h"]) == (initial["w"], initial["h"])
         call(STAR, "win", "move", slot, "500,400", "--size", "600x420")
         until(lambda: json.loads(inside("status", "--json"))["outputs"][0]["rect"] == [0, 0, 600, 420])
+        # Output relocation may pull the window farther up for accessibility.
+        until(lambda: (w := terminal()) and 73 <= w["y"] <= 420)
+        inside("win", "move", child, "100,800")
+        until(lambda: terminal().get("y") == 420)
         w = terminal()
         assert (w["w"], w["h"]) == (initial["w"], initial["h"]), w
         assert len(status()["windows"]) == 1

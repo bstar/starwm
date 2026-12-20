@@ -356,7 +356,8 @@ Run `starwm wayland --port` for a separate desktop or
 `starwm wayland --port -- starport` to open a terminal inside it. The viewer
 requests a floating 1920×1080 client area on first map. Subsequent host resizes
 change the virtual output. Floating windows can extend past either side or
-the bottom. The viewer clips them at its edges and reserves the top panel.
+the bottom. The viewer clips the contents at its edges and keeps the title
+bar between the top panel and the bottom of the display.
 
 Click **TERM** or press **Alt+Enter** for a shell. Click **RUN** or press
 **Alt+Space** for the launcher. An updated STAR/WM host forwards **Super+Enter**

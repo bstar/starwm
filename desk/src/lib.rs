@@ -2730,7 +2730,7 @@ impl Ext for State {
             } else {
                 let screen = self.screens[output].rect;
                 let top = themes::room(theme_id, screen).1;
-                let bounded = placement::below_panel(screen.1, top, y, t + b);
+                let bounded = placement::frame_y(screen, top, y, t + b, decorated);
                 if bounded != y {
                     clamped.push((index, bounded - g.loc.y));
                 }
@@ -4232,7 +4232,7 @@ impl Ext for State {
         ));
         if fullscreen { return (x, y); }
         let trim = if w.shell.framed { TITLE } else { 0 } + i32::from(!maximized);
-        let bounded = placement::below_panel(screen.1, area(screen).1, y + g.loc.y, trim);
+        let bounded = placement::frame_y(screen, area(screen).1, y + g.loc.y, trim, w.shell.framed);
         (x, bounded - g.loc.y)
     }
 }
