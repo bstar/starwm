@@ -442,6 +442,26 @@ Click the readings for 60 seconds of history, memory use in GiB, separate
 network rates and CPU and GPU temperatures when available. Click again,
 click outside, or press Escape to close. Network graphs scale independently.
 
+### Playtronics weather
+
+Click **Set weather city** in the center of the top bar. Type a city or a
+city and full region name (for example, `Portland, Oregon`) and press Enter.
+Use **Location** to change it, **°C / °F** to switch units, or **Refresh** to
+request a new forecast. The bar shows the current temperature, this hour's
+precipitation probability, sunrise and sunset. Compact displays show fewer
+fields. Click again or press Escape to dismiss the forecast.
+
+The eight hourly readings and seven daily ranges use local time at the
+selected location and the desktop's 12/24-hour convention. The moon phase,
+illumination and upcoming dates are estimates from the mean lunar cycle.
+One Python 3 worker serves all outputs. It sends the chosen city to
+[Open-Meteo](https://open-meteo.com/) for geocoding and uses the resulting
+coordinates for forecasts. No location is requested until you choose one.
+Settings and the last successful response are stored under
+`$XDG_STATE_HOME/starwm/playtronics/` (normally `~/.local/state/starwm/playtronics/`).
+Forecasts refresh every 15 minutes. If offline, cached data up to six hours
+old is marked **CACHED** and retried every two minutes.
+
 ### Wayland window layouts
 
 Each workspace starts in floating mode. Click the mode label in the bar or
