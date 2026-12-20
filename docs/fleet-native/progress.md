@@ -35,7 +35,7 @@ With PORT 4b8bd6d the same 100,000-file controller passed 100 extra reattachment
 
 ## Other projects
 
-[MESSAGES 9b12746](https://github.com/bstar/starmessages/commit/9b127468c6ec27ec2c9f53696d120b537c4f69ed) keeps in-memory drafts, caret positions, attachments, delayed transfers and send results with their original recipient. All 47 offline release tests passed with fictional data. The live Mac test remained disabled. The four [design briefs](README.md#approved-layouts) now include the approved modes. Each managed project has its first native Rust implementation assignment. Browser prototypes use fixtures and do not establish native or SSH readiness.
+[MESSAGES 9b12746](https://github.com/bstar/starmessages/commit/9b127468c6ec27ec2c9f53696d120b537c4f69ed) keeps in-memory drafts, caret positions, attachments, delayed transfers and send results with their original recipient. All 47 offline release tests passed with fictional data. The live Mac test remained disabled. The four [design briefs](README.md#approved-layouts) include the approved modes. Browser prototypes use fixtures. Native evidence follows below.
 
 ## Cached list navigation
 
@@ -48,6 +48,19 @@ With PORT 4b8bd6d the same 100,000-file controller passed 100 extra reattachment
 | Commander, 100 files, 120 ms added RTT | 131.5 → 19.4 | 144.8 → 16.0 |
 
 Baseline PORT 4b8bd6d and FOLD 2376e0a. Each cell compares three Down presses or one wheel gesture per build through headless compositor readback. Repeat the earlier command with `--rtt-ms 120` and optionally `--native-commander --native-files 100`. These are short, warm-cache checks. They exclude display scanout and network loss. A new 100-reattachment run kept seven controller descriptors at each sample. FOLD passed 888 tests and PORT passed 30 release tests.
+
+## First native layouts
+
+These are opt-in builds. The production launchers and the live session are unchanged. Only FOLD has been exercised through the standalone PORT relay over SSH in this pass.
+
+| App | Native evidence | Remaining integration |
+| --- | --- | --- |
+| FOLD 0c8ba70 | 891 tests passed, two ignored. Single has a side inspector. Commander restores the wide scroll offset after a temporary compact layout. Both passed local → SSH → local with exact list pixels after 1500×860 → 780×640 → 1500×860. | Verify preview pacing, drag and drop and reconnect during a real operation with disposable data. |
+| FLUX 64b8afa | Four prototype tests and a private Wayland run. The project tree and compact rail share the same PTYs, selection and focus. Use Ctrl+Shift+L in the example. | Disposable agents and project fixtures only. Integrate the real broker, App Space and PORT. |
+| MESSAGES 766190f | 52 tests passed, one live test ignored. Ctrl+L switches between two columns and a compact thread in the offline Wayland demo. | Synthetic media and sends. Check the production bridge, composition, accessibility and reattachment. |
+| AMP c3f32af | 967 native-feature tests passed, five ignored. Verified app ID and independent folding of Player, EQ, Album, Activity and Playlist on private Sway. Alt+1 through Alt+5 or click a heading. | CPU presentation, 736×380 logical minimum. Verify narrow panels, accelerated presentation, native SSH output selection and device recovery. |
+
+After the layout changes, PORT f35271f sampled the enlarged list region. In the same headless 120 ms RTT fixture, median Down readback measured 18.7 ms for 100,000 files in Single and 19.1 ms for 100 files in Commander. Wheel readbacks were 15.8 and 16.5 ms respectively. Ten additional reattachments of the large fixture retained seven descriptors at both samples. Use `--native-legacy-layout` with the old four-row fixture to exclude the asynchronous preview below the list.
 
 ## Next test
 
