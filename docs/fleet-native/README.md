@@ -1,6 +1,6 @@
 # STAR/FLEET native application migration
 
-**Native-only direction · 20 December 2026.** Start with one working FOLD window over SSH. Measure it before moving the other apps onto a shared renderer. The linked briefs are ready to review. They do not start work in a project.
+**Native-only direction · 20 December 2026.** Start with one working FOLD window over SSH. Measure it before moving the other apps onto a shared renderer. The linked briefs record the approved layouts. They do not start work in a project.
 
 [Implementation progress and test results](progress.md) track the first FOLD and PORT prototype, the MESSAGES prerequisite and the remaining work before cutover.
 
@@ -29,7 +29,7 @@ FOLD, AMP, MESSAGES and FLUX will each ship one native application UI. End featu
 | STAR/WM | Focus, geometry, monitor/workspace membership, stacking, clipping, decorations and input ownership | `desk/src/lib.rs`, `src/wl.rs` |
 | STAR/SCREEN | Session capture, audio routing and compatibility streams for unmodified Wayland and XWayland clients | `src/compositor`, `src/ui/port.rs`, `src/remote_video.rs` |
 
-**Today.** PORT already draws FOLD scenes locally or over SSH and supports local AMP. Its native relay has two backend variants and disables several media, clipboard and terminal capabilities. Named desktops use SCREEN's streamed preview. Accelerated drag layers do not turn every window into a native scene. The four applications pin different CORE 0.27 revisions. Inspect the pinned code before assuming a feature exists.
+**Today.** PORT already draws FOLD scenes locally or over SSH and supports local AMP. Its native relay has two backend variants and disables several media, clipboard and terminal capabilities. Named desktops use SCREEN's streamed preview. Accelerated drag layers do not turn every window into a native scene. CORE revisions differ between applications. Inspect the pinned code before assuming a feature exists.
 
 **Proposed contract.** Use the existing local relay or OpenSSH without a PTY. First ship a complete scene with existing capabilities. Measure the cost of collection, serialization, transfer, rasterization and presentation independently. Introduce stable object IDs and incremental updates only where measurement shows a benefit. A patch identifies a session epoch, surface, base revision and resulting revision. Reject a mismatched base and request a fresh snapshot. Keep a bounded cache per session and a bounded queue per surface. Supersede obsolete visual updates while preserving ordered commands and media dependencies. Prioritize input over bulk transfers and measure head-of-line blocking under load.
 
@@ -50,6 +50,12 @@ Do not gate the first FOLD prototype on a new protocol or on FLUX automation. Th
 **Named desktop dependency.** PORT currently launches SCREEN through a PTY and uses Kitty image transfers for the desktop preview. Replace this bridge with direct canvas, audio, control and input messages between SCREEN and PORT. Recheck the pinned recorder, local drag layers, SSH, disconnect and reattach before removing the bridge. This work can proceed alongside the standalone apps.
 
 A native scene visible only on the client will be missing from a recording made solely from host pixels. Before enabling mixed desktops by default, prove a synchronized host capture composition or a client capture path with matching audio and privacy controls. Until then keep the existing composed recording path. Preserve support for unrelated apps, builds and games as a separate workstream. Hardware video, relative mouse input and gamepad coverage need their own tests.
+
+## Approved layouts
+
+The two directions in each design study are states of the same application. The [FOLD](starfold.md) toolbar switches between Single and Commander. [FLUX](starflux.md) and [MESSAGES](starmessages.md) each expose a compact view at any width. [AMP](staramp.md) preserves the stacked rack with independent folding. Reuse the same underlying owner across transitions.
+
+Use thin straight selection marks, graphite surfaces, pastel accents and a 40 logical pixel footer. Keep animated transitions local and interruptible. Use them for changes in layout, disclosure and focus. Typing, file scrolling and terminal output must respond immediately. Honor reduced motion and avoid ticking hidden animations.
 
 ## Design and release checks
 

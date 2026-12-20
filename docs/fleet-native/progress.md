@@ -35,7 +35,7 @@ With PORT 4b8bd6d the same 100,000-file controller passed 100 extra reattachment
 
 ## Other projects
 
-[MESSAGES 9b12746](https://github.com/bstar/starmessages/commit/9b127468c6ec27ec2c9f53696d120b537c4f69ed) keeps in-memory drafts, caret positions, attachments, delayed transfers and send results with their original recipient. All 47 offline release tests passed with fictional data. The live Mac test remained disabled. AMP and FLUX have discovery reports. Their native presentation migrations are pending.
+[MESSAGES 9b12746](https://github.com/bstar/starmessages/commit/9b127468c6ec27ec2c9f53696d120b537c4f69ed) keeps in-memory drafts, caret positions, attachments, delayed transfers and send results with their original recipient. All 47 offline release tests passed with fictional data. The live Mac test remained disabled. The four [design briefs](README.md#approved-layouts) now include the approved modes. Each managed project has its first native Rust implementation assignment. Browser prototypes use fixtures and do not establish native or SSH readiness.
 
 ## Cached list navigation
 
