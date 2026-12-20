@@ -18,7 +18,9 @@ def run(root):
                WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_HEADLESS_OUTPUTS="1",
                LD_LIBRARY_PATH=f"{BUILD}:{BUILD/'deps'}")
     config = root/"sway.conf"
-    config.write_text("xwayland disable\ndefault_border none\noutput HEADLESS-1 mode 3200x1900\n")
+    # Keep Sway's resize command in client pixels, independent of its font and frame.
+    config.write_text("xwayland disable\ndefault_border none\ndefault_floating_border none\n"
+                      "output HEADLESS-1 mode 3200x1900\n")
     children = []
 
     def start(*args):
@@ -57,6 +59,34 @@ def run(root):
         assert viewer.wait(timeout=5) == 0
         assert not sock.exists() and saved.read_text() == original
         print("Playtronics full HD, resize, workspace isolation and shutdown passed.")
+
+        # A bare client can still be resized by Sway. Exercise the actual
+        # STAR/WM host too, where only decorated clients get a title bar.
+        del env["STARWM_SOCKET"]
+        env["XDG_STATE_HOME"] = str(root/"host-state")
+        call(STAR, "scheme", "playtronics")
+        start(STAR, "wayland", "--all-outputs")
+        host = until(lambda: next(root.glob("starwm-wayland-*.sock"), None))
+        env["WAYLAND_DISPLAY"] = host.stem.removeprefix("starwm-")
+        framed = start(STAR, "wayland", "--port")
+        env["STARWM_SOCKET"] = str(host)
+
+        def window():
+            return next((w for w in status()["windows"] if w["app"] == "starport.desktop"), {})
+
+        until(lambda: window().get("w") == 1920)
+        slot = window()["slot"]
+        call(STAR, "win", "maximize", slot, "on")
+        until(lambda: window().get("w") == 3200)
+        maximized = window()
+        # The host panel and the viewer caption each take 36 logical pixels.
+        assert (maximized["y"], maximized["h"]) == (72, 1900 - 72), maximized
+        call(STAR, "win", "maximize", slot, "off")
+        until(lambda: window().get("w") == 1920)
+        assert window()["h"] == 1080
+        call(STAR, "win", "close", slot)
+        assert framed.wait(timeout=5) == 0
+        print("STAR/WM viewer title bar, maximize, restore and close passed.")
     finally:
         for child in reversed(children):
             if child.poll() is None:

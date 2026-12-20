@@ -75,6 +75,10 @@ pub use wayland_protocols::wp::relative_pointer::zv1::client::{
 pub use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1 as hshape_device, wp_cursor_shape_manager_v1 as hshapes};
 pub use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1 as hfracmgr, wp_fractional_scale_v1 as hfrac};
 pub use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
+use wayland_protocols::xdg::decoration::zv1::client::{
+    zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+    zxdg_toplevel_decoration_v1 as host_decoration,
+};
 pub use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 pub mod deskhost;
@@ -1619,6 +1623,8 @@ macro_rules! ignore_events {
 }
 
 ignore_events!(
+    ZxdgDecorationManagerV1,
+    host_decoration::ZxdgToplevelDecorationV1,
     WlCompositor,
     WlSubcompositor,
     HSub,
@@ -2151,6 +2157,17 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     let xdg_surface = wm.get_xdg_surface(&root, &qh, ());
     let toplevel = xdg_surface.get_toplevel(&qh, ());
     let initial_size = (1920, 1080);
+    // Negotiate the viewer's frame before the first commit. The host owns
+    // its controls and resize edges, outside the nested desktop's input area.
+    let _viewer_frame = if port {
+        globals.bind::<ZxdgDecorationManagerV1, _, _>(&qh, 1..=1, ()).ok().map(|manager| {
+            let frame = manager.get_toplevel_decoration(&toplevel, &qh, ());
+            frame.set_mode(host_decoration::Mode::ServerSide);
+            frame
+        })
+    } else {
+        None
+    };
     if port {
         toplevel.set_title("STAR/PORT · Playtronics".into());
         toplevel.set_app_id("starport.desktop".into());
