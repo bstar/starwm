@@ -555,6 +555,7 @@ struct DockDrag {
 }
 
 pub struct Desk {
+    drag_layers: drag_layers::Reporter,
     notifications: notifications::Center,
     input_regions: HashMap<ObjectId, InputRegion>,
     layout: layout::Layout,
@@ -667,6 +668,7 @@ impl Desk {
         layout.modes = std::array::from_fn(|i| themes.rows[i].mode());
         let pal_name = if palette::NAMES.contains(&cfg.palette.as_str()) { cfg.palette.clone() } else { "graphite".into() };
         Desk {
+            drag_layers: drag_layers::Reporter::new(),
             notifications: notifications::Center::new(host),
             input_regions: HashMap::new(),
             layout,
@@ -1446,6 +1448,7 @@ mod audio;
 mod motion;
 
 mod placement;
+mod drag_layers;
 mod workspaces;
 mod pattern;
 mod views;
@@ -3259,6 +3262,7 @@ impl Ext for State {
             }
         }
         motion::sync(self, false);
+        drag_layers::report(self);
         self.host.root.commit();
         let d = desk!(self).as_mut().unwrap();
         for (id, sub) in moved {

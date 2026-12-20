@@ -265,6 +265,7 @@ pub fn client_command(program: &str, display: &str) -> std::process::Command {
         // even when that process is connected to another Wayland display.
         // Keep the browser's own product subdirectory under each viewer.
         child.env("STARWM_SOCKET", socket_path(display))
+            .env_remove("STARPORT_DRAG_SOCKET")
             .env_remove("CHROME_USER_DATA_DIR")
             .env("CHROME_CONFIG_HOME", crate::config::config_home().join("starport").join(display));
     }
