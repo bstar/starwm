@@ -3,6 +3,7 @@
 **Prototype status, December 2026.** STAR/PORT has a local terminal, native
 FOLD and AMP windows, and a resizable [Playtronics desktop](../README.md#playtronics-in-a-starport-window).
 The desktop starts at 1920×1080. No change to the login desktop is required.
+See the [native application migration plan](fleet-native/README.md) for the proposed STAR/FLEET rollout and project briefs.
 
 ## Try a named FOLD session
 
