@@ -27,12 +27,16 @@ it. Install STAR/SCREEN on both ends and STAR/WM and STAR/PORT on the Linux
 host. The SSH viewer receives a streamed preview. Resizing the viewer scales
 that preview independently of the recording.
 
-Click **Record** or release app input with **Ctrl+Esc** and press **R**.
-Repeat to stop. Close the viewer or press **Ctrl+Shift+D** to finish any
-active recording and leave the desktop running. Repeat the command with
-`--attach-only` to resume. **Ctrl+Esc** then **Q** in Desk ends the desktop
-and closes its apps. Takes remain in `~/Videos/STAR-PORT/work.starscreen/`
-on the host. Use Studio to edit and export.
+Click the ring above the bottom rail or press **Ctrl+Shift+O** for recording
+controls. **Ctrl+Shift+R** starts or stops a take. **Ctrl+Shift+P** pauses
+or resumes. Session audio and the selected microphone or line input use
+separate tracks. The SSH picker lists devices on the remote host. Choose
+**MP4** to export to the host or copy the result back to the viewer.
+
+Close the viewer or press **Ctrl+Shift+D** to finish any active recording and
+leave the desktop running. Repeat the command with `--attach-only` to resume.
+**Ctrl+Esc** then **Q** ends the desktop and closes its apps. Takes remain
+in `~/Videos/STAR-PORT/work.starscreen/` on the host.
 
 Without a name, `starport desktop --ssh workstation` uses Waypipe and ends
 on disconnect. Moving a playing video between native views is still a design goal.
