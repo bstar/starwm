@@ -1,10 +1,7 @@
-//! Playtronics: a desktop of STAR/WM's own, drawn here and not by an X window
-//! manager.
+//! The native Wayland desktop for Playtronics and the period schemes.
 //!
-//! The compositor still composites nothing. The bar, the dock and each
-//! window's frame are surfaces of ours on the host, beside the programs'
-//! own: drawn in software into shared memory at the output's scale, and
-//! stacked with the windows they belong to.
+//! The bars, docks and window frames are subsurfaces alongside client
+//! content. They are drawn into shared memory at each monitor's scale.
 //!
 //! Everything shown is worked out again by [`State::desk_sync`] whenever
 //! something it shows has changed, and only what differs from what is up is
@@ -26,7 +23,10 @@ pub mod clock;
 pub mod ctl;
 pub mod draw;
 pub mod launcher;
+mod reveal;
 pub mod palette;
+mod themes;
+use starwm::monitors::{select, Monitor};
 
 use draw::{fit, measure, Cv, Font};
 use palette::Palette;
@@ -36,7 +36,7 @@ const BAR: i32 = 36;
 const TITLE: i32 = 36;
 /// The strip under a framed window, as deep as its corners are round.
 const FOOT: i32 = 6;
-const BUTTON: i32 = 44;
+const BUTTON: i32 = 38;
 /// How far outside a window's edge the pointer still sizes it, and how far
 /// from a corner it sizes both ways.
 const GRIP: i32 = 8;
@@ -44,19 +44,26 @@ const CORNER: i32 = 20;
 const DOCK: i32 = 44;
 const DOCK_GAP: i32 = 8;
 /// The handle a docked program is put away and brought back by.
-const HANDLE_W: i32 = 12;
-const HANDLE_H: i32 = 64;
+const HANDLE_W: i32 = 16;
+const HANDLE_H: i32 = 76;
 /// How tall the rail of icons under an edge's docked programs is.
 const RAIL: i32 = 40;
 /// How long a docked program takes to slide away or back, in milliseconds.
 const SLIDE: u64 = 200;
 /// How wide the strip is that a docked program's width is dragged by.
-const SASH: i32 = 8;
+const SASH: i32 = 14;
 /// A held key repeats after so many milliseconds, so many times a second.
 const KEY_DELAY: i32 = 280;
 const KEY_RATE: i32 = 40;
-const WORKSPACES: usize = 4;
+const WORKSPACES: usize = 10;
+// Internal IDs keep each connector's layout and theme independent.
+const SLOTS: usize = WORKSPACES * 16;
+fn local(ws: usize) -> usize { ws % WORKSPACES }
+fn bank(ws: usize) -> usize { ws - local(ws) }
 const MENU_W: i32 = 232;
+const DESK_MENU_W: i32 = 624;
+const RETRO_MENU_W: i32 = 284;
+const SCOPE_H: i32 = 36;
 const MENU_ROW: i32 = 28;
 /// Where a window that is not shown is kept.
 const AWAY: i32 = -30000;
@@ -67,6 +74,34 @@ type Zone = ((f32, f32, f32, f32), Act);
 /// What a press on something of ours does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
+    DesktopMenu,
+    Disabled,
+    Category(usize),
+    MacMenu(u8),
+    Branch(u8),
+    Search,
+    AllApps,
+    Folder(&'static str),
+    MenuApp(usize),
+    PowerMenu,
+    ToggleStrip,
+    OpenGroup(usize),
+    HideFront,
+    QuitFront,
+    SessionMenu,
+    Suspend,
+    ShowDesktop,
+    Trash,
+    Help,
+    Programs,
+    Places,
+    Spaces,
+    Tasks,
+    Shortcut(usize),
+    Group(usize),
+    Monitor,
+    Notify(notifications::Button),
+    CycleMode,
     Workspace(usize),
     /// The window in a slot.
     Window(char),
@@ -75,8 +110,10 @@ enum Act {
     Launch(usize),
     /// The menu of desktops and palettes, and what is on it.
     Menu,
+    ThemeScope(workspaces::Scope),
     Scheme(usize),
     Palette(usize),
+    Pattern(usize),
     /// The clock, whose menu sets how it reads, and what is on that.
     Clock,
     Hours12(bool),
@@ -95,8 +132,10 @@ enum Act {
 /// Which of our surfaces a host surface is.
 #[derive(Clone)]
 enum Hit {
-    Bar,
-    Dock,
+    Object(usize, usize),
+    Notifications,
+    Bar(usize),
+    Dock(usize),
     Menu,
     Launcher,
     /// The handle of a docked program.
@@ -117,6 +156,7 @@ struct Layer {
     sub: HSub,
     viewport: Option<WpViewport>,
     bufs: Vec<ShmBuf>,
+    picture: Option<(usize, i32, i32)>,
     at: Option<(i32, i32)>,
     /// What a plain one shows: its colour and size.
     plain: Option<(u32, i32, i32)>,
@@ -129,7 +169,15 @@ impl Layer {
         let sub = host.subcompositor.get_subsurface(&surface, &host.root, &host.qh, ());
         sub.set_desync();
         let viewport = host.viewporter.as_ref().map(|v| v.get_viewport(&surface, &host.qh, ()));
-        Layer { surface, sub, viewport, bufs: Vec::new(), at: None, plain: None, mapped: false }
+        Layer { surface, sub, viewport, bufs: Vec::new(), picture: None, at: None, plain: None, mapped: false }
+    }
+
+    // Panel content is cropped on the root commit. Its tab and rail must
+    // publish their buffers and positions on that same commit.
+    fn panel_layer(host: &Host) -> Self {
+        let layer = Self::new(host);
+        layer.sub.set_sync();
+        layer
     }
 
     fn id(&self) -> HostId {
@@ -158,12 +206,15 @@ impl Layer {
 
     /// Show a drawing, `w` by `h` logical units.
     fn show(&mut self, host: &Host, cv: &Cv, w: i32, h: i32) {
+        self.picture = None;
         let Some(i) = self.buffer(host, cv.w, cv.h) else { return };
+        self.picture = Some((i, w, h));
         let b = &self.bufs[i];
         unsafe { std::ptr::copy_nonoverlapping(cv.px.as_ptr().cast::<u8>(), b.ptr, cv.px.len() * 4) };
         b.busy.store(true, Ordering::Release);
         self.surface.attach(Some(&b.buffer), 0, 0);
         if let Some(v) = &self.viewport {
+            v.set_source(-1., -1., -1., -1.);
             v.set_destination(w.max(1), h.max(1));
         }
         self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
@@ -191,6 +242,7 @@ impl Layer {
             }
             self.surface.commit();
         }
+        if let Some((i, ..)) = self.picture { self.picture = Some((i, w, h)); }
         self.plain = Some((c, w, h));
     }
 
@@ -216,6 +268,8 @@ impl Drop for Layer {
 /// A window's frame: the title strip, three edges, and the margin around
 /// them all that takes the pointer for sizing.
 struct Frame {
+    marks: Option<([Layer; 4], u32, i32, i32, f32)>,
+    shadow: Option<themes::Shadow>,
     surface: WlSurface,
     title: Layer,
     left: Layer,
@@ -237,7 +291,52 @@ impl Frame {
     fn new(host: &Host, surface: WlSurface) -> Frame {
         // Made bottom to top.
         let grip = Layer::new(host);
-        Frame { surface, grip, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false }
+        let frame = Frame { marks: None, shadow: None, surface, grip, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false };
+        // Keep all decoration commits latched until the parent publishes
+        // the matching client position, including on desync-capable hosts.
+        for layer in frame.layers() {
+            layer.sub.set_sync();
+        }
+        frame
+    }
+
+    fn marks(&self) -> impl Iterator<Item = &Layer> {
+        self.marks.iter().flat_map(|m| m.0.iter())
+    }
+
+    fn focus_marks(&mut self, host: &Host, rect: ctl::Rect, scale: f32, accent: Option<u32>) {
+        let (x, y, w, h) = rect;
+        let Some(color) = accent.filter(|_| w >= 12 && h >= 4) else {
+            self.marks = None;
+            return;
+        };
+        let (width, height) = ((w / 3).min(76), (h / 2).min(27));
+        if !self.marks.as_ref().is_some_and(|m| (m.1, m.2, m.3, m.4) == (color, width, height, scale)) {
+            let region = host.compositor.create_region(&host.qh, ());
+            let layers = std::array::from_fn(|i| {
+                let mut layer = Layer::panel_layer(host);
+                layer.surface.set_input_region(Some(&region));
+                let cv = focus_corner(width, height, scale, color, i % 2 == 1, i >= 2);
+                layer.show(host, &cv, width, height);
+                layer
+            });
+            region.destroy();
+            self.marks = Some((layers, color, width, height, scale));
+        }
+        if let Some((layers, ..)) = &mut self.marks {
+            layers[0].put(x, y);
+            layers[1].put(x + w - width, y);
+            layers[2].put(x, y + h - height);
+            layers[3].put(x + w - width, y + h - height);
+        }
+    }
+
+    fn visual_layers(&self) -> impl Iterator<Item = &Layer> {
+        self.underlay().chain(self.marks())
+    }
+
+    fn underlay(&self) -> impl Iterator<Item = &Layer> {
+        self.shadow.iter().flat_map(|sh| sh.layers.iter()).chain(self.layers())
     }
 
     fn layers(&self) -> [&Layer; 5] {
@@ -245,6 +344,8 @@ impl Frame {
     }
 
     fn hide(&mut self) {
+        self.marks = None;
+        self.shadow = None;
         for l in [&mut self.grip, &mut self.left, &mut self.right, &mut self.bottom, &mut self.title] {
             l.hide();
         }
@@ -280,7 +381,175 @@ impl Frame {
     }
 }
 
+struct Panel {
+    shell: Option<themes::Shell>,
+    bar: Layer,
+    bar_key: String,
+    bar_zones: Vec<Zone>,
+    dock: Layer,
+    dock_key: String,
+    dock_zones: Vec<Zone>,
+    dock_w: i32,
+}
+
+impl Panel {
+    fn new(host: &Host) -> Self {
+        Self {
+            shell: None,
+            bar: Layer::new(host),
+            bar_key: String::new(),
+            bar_zones: Vec::new(),
+            dock: Layer::new(host),
+            dock_key: String::new(),
+            dock_zones: Vec::new(),
+            dock_w: 0,
+        }
+    }
+}
+
+fn area((x, y, w, h): ctl::Rect) -> ctl::Rect {
+    (x, y + BAR, w, (h - BAR - DOCK - 2 * DOCK_GAP).max(1))
+}
+
+// Use the connector name so rearranging outputs does not move the side panels.
+// Fall back to the first connected display until the chosen one returns.
+fn dock_output(screens: &[Monitor], name: &str) -> usize {
+    screens.iter().position(|s| s.name.eq_ignore_ascii_case(name)).unwrap_or(0)
+}
+
+fn dock_setting() -> String {
+    let text = std::fs::read_to_string(settings::config_path()).unwrap_or_default();
+    text.lines()
+        .rev()
+        .filter_map(|line| line.split_once('='))
+        .find(|(key, _)| key.trim() == "dock_output")
+        .map(|(_, value)| value.trim().to_string())
+        .unwrap_or_default()
+}
+
+// Playtronics floats the bottom dock over maximized windows. Keep the
+// top bar and side panels clear, regardless of the side rails' height.
+fn maximize_room(area: ctl::Rect, free: ctl::Rect, mode: layout::Style) -> ctl::Rect {
+    if mode == layout::Style::Floating {
+        (free.0, area.1, free.2, area.3 + DOCK + 2 * DOCK_GAP)
+    } else {
+        area
+    }
+}
+
+fn rooms(screens: &[Monitor], dock: usize, work: ctl::Rect) -> Vec<ctl::Rect> {
+    screens.iter().enumerate().map(|(i, s)| if i == dock { work } else { area(s.rect) }).collect()
+}
+
+// Without viewport cropping, only slide off an unobstructed outside edge.
+fn clear_edge(screens: &[Monitor], dock: usize, edge: ctl::Edge) -> bool {
+    let (x, y, w, h) = screens[dock].rect;
+    let width = ctl::column_limit(w);
+    let strip = (if edge == ctl::Edge::Left { x - width } else { x + w }, y, width, h);
+    !screens.iter().any(|s| starwm::monitors::overlap(strip, s.rect) > 0)
+}
+
+/// Hosts without wp_cursor_shape require a wl_pointer cursor surface.
+struct DeskCursor {
+    surface: HSurface,
+    buffer: ShmBuf,
+    hot: (i32, i32),
+}
+
+impl DeskCursor {
+    fn image(shape: Shape) -> (Cv, (i32, i32)) {
+        // The cursor buffer is displayed pixel-for-pixel on a 1x output.
+        const SCALE: f32 = 18.0 / 28.0;
+        let mut cv = Cv::new(28, 28, SCALE);
+        let angle = match shape {
+            Shape::EwResize => Some(0.0_f32),
+            Shape::NsResize => Some(90.0),
+            Shape::NwResize | Shape::SeResize => Some(45.0),
+            Shape::NeResize | Shape::SwResize => Some(-45.0),
+            _ => None,
+        };
+        let (lines, hot) = if shape == Shape::Crosshair {
+            (vec![((3.,14.),(11.,14.)), ((17.,14.),(25.,14.)), ((14.,3.),(14.,11.)), ((14.,17.),(14.,25.))], 14)
+        } else if shape == Shape::Pointer {
+            // Pointing hand for hosts without the cursor-shape protocol.
+            let outline = [(7., 14.), (7., 5.), (9., 3.), (11., 5.), (11., 11.),
+                (14., 10.), (21., 13.), (21., 18.), (18., 24.), (10., 24.),
+                (3., 16.), (4., 14.), (7., 15.)];
+            (outline.windows(2).map(|p| (p[0], p[1])).collect(), 3)
+        } else if shape == Shape::Move {
+            let mut lines = vec![((3.,14.),(25.,14.)), ((14.,3.),(14.,25.))];
+            for (end, base) in [(3.,7.), (25.,21.)] {
+                for side in [10.,18.] {
+                    lines.push(((end,14.),(base,side)));
+                    lines.push(((14.,end),(side,base)));
+                }
+            }
+            (lines, 14)
+        } else if let Some(angle) = angle {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let at = |x: f32, y: f32| (14.0 + x * cos - y * sin, 14.0 + x * sin + y * cos);
+            let mut lines = vec![(at(-11., 0.), at(11., 0.))];
+            for x in [-1., 1.] {
+                for y in [-5., 5.] {
+                    lines.push((at(x * 11., 0.), at(x * 6., y)));
+                }
+            }
+            (lines, 14)
+        } else {
+            // A one-pixel outline keeps the arrow legible over light and dark surfaces.
+            let rows = [
+                "#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#",
+                "#.......#", "#........#", "#.....#####", "#..#..#", "#.# #..#",
+                "##  #..#", "#    #..#", "     #..#", "      ##",
+            ];
+            let mut arrow = Cv::new(11, rows.len() as i32, 1.0);
+            for (y, row) in rows.iter().enumerate() {
+                for (x, pixel) in row.bytes().enumerate() {
+                    arrow.px[y * 11 + x] = match pixel {
+                        b'#' => 0xff101010,
+                        b'.' => 0xffffffff,
+                        _ => 0,
+                    };
+                }
+            }
+            return (arrow, (0, 0));
+        };
+        cv.stroke(&lines, 4.5, 0xff101010);
+        cv.stroke(&lines, 2.0, 0xffffffff);
+        let y = (hot as f32 * SCALE).round() as i32;
+        let x = if shape == Shape::Pointer { (9.0 * SCALE).round() as i32 } else { y };
+        (cv, (x, y))
+    }
+
+    fn new(host: &Host, shape: Shape) -> Option<Self> {
+        let (cv, hot) = Self::image(shape);
+        let buffer = ShmBuf::new(&host.shm, &host.qh, cv.w, cv.h, cv.w * 4, wl_shm::Format::Argb8888 as u32)?;
+        unsafe { std::ptr::copy_nonoverlapping(cv.px.as_ptr().cast::<u8>(), buffer.ptr, cv.px.len() * 4) };
+        Some(Self { surface: host.compositor.create_surface(&host.qh, ()), buffer, hot })
+    }
+}
+
+impl Drop for DeskCursor {
+    fn drop(&mut self) {
+        self.surface.destroy();
+    }
+}
+
+struct DockDrag {
+    index: usize,
+    width: i32,
+    start: f64,
+    moved: bool,
+}
+
 pub struct Desk {
+    notifications: notifications::Center,
+    input_regions: HashMap<ObjectId, Vec<(bool, ctl::Rect)>>,
+    layout: layout::Layout,
+    motion: motion::Motion,
+    layout_key: Option<&'static str>,
+    shots: shot::Shots,
+    cursors: HashMap<Shape, DeskCursor>,
     pal: Palette,
     /// The palette's name as chosen: `auto` follows the Omarchy theme.
     pal_name: String,
@@ -289,32 +558,39 @@ pub struct Desk {
     workspace: usize,
     /// Something shown may have changed.
     pub dirty: bool,
-    bar: Layer,
-    bar_key: String,
-    bar_zones: Vec<Zone>,
-    dock: Layer,
-    dock_key: String,
-    dock_zones: Vec<Zone>,
-    /// The handles of the docked programs, by program, and what each shows.
-    handles: HashMap<String, (Layer, String)>,
+    panels: Vec<Panel>,
+    dock_output: String,
+    menu_output: usize,
+    menu_at: (i32,i32),
+    scheme: &'static str,
+    views: views::Views,
+    themes: workspaces::Themes,
+    /// One persistent click target per edge, shared by all its applications.
+    handles: [Option<(Layer, String, TabFade)>; 2],
+    last_panel: [String; 2],
     /// The rails of the left edge and the right: what is drawn, and where a press lands.
     rails: [(Layer, String, Vec<Zone>); 2],
     /// The strips along their inner edges.
     sashes: HashMap<String, Layer>,
-    /// Those sliding away or back: since when, and whether back.
-    slides: HashMap<String, (Instant, bool)>,
+    /// Start time, initial hidden fraction and direction for each moving panel.
+    slides: HashMap<String, (Instant, f32, bool)>,
+    slide_offsets: HashMap<String, i32>,
     /// One being dragged: which, how wide it was, and where the pointer was.
-    sash: Option<(usize, i32, f64)>,
-    dock_w: i32,
+    sash: Option<DockDrag>,
     menu: Layer,
     menu_key: String,
     menu_zones: Vec<Zone>,
     menu_open: bool,
-    /// The menu that is open, or was last, is the clock's.
-    menu_clock: bool,
+    /// Which top-bar control owns the shared dropdown.
+    menu_kind: Act,
+    menu_scope: workspaces::Scope,
+    stats: monitor::Stats,
     cfg: Config,
     cfg_stamp: Option<SystemTime>,
     frames: HashMap<ObjectId, Frame>,
+    // Publish a maximize/restore origin only with its configured buffer.
+    pending_resize: HashMap<ObjectId, (Serial, i32, i32, bool)>,
+    latched: HashSet<ObjectId>,
     hits: HashMap<HostId, Hit>,
     /// The order our surfaces and the windows are in on the host.
     stack: Vec<HostId>,
@@ -332,6 +608,8 @@ pub struct Desk {
     clock: (String, String),
     ticked: Instant,
     /// The launcher, while it is up.
+    placement: placement::Placement,
+    recovery: recovery::Recovery,
     launcher: Option<launcher::Launcher>,
     launch: Layer,
     launch_key: String,
@@ -352,41 +630,57 @@ pub struct Desk {
     waits: Vec<(UnixStream, String, Instant)>,
     said: BTreeMap<&'static str, String>,
     /// The room the maximized windows were last fitted to.
-    room: ctl::Rect,
+    rooms: Vec<ctl::Rect>,
 }
 
 impl Desk {
     pub fn new(host: &Host) -> Desk {
         let cfg = settings::load();
         let shown = clock::At::now().shown(&cfg);
+        let themes = workspaces::Themes::load();
+        let mut layout = layout::Layout::default();
+        layout.modes = std::array::from_fn(|i| themes.rows[i].mode());
         let pal_name = if palette::NAMES.contains(&cfg.palette.as_str()) { cfg.palette.clone() } else { "graphite".into() };
         Desk {
+            notifications: notifications::Center::new(host),
+            input_regions: HashMap::new(),
+            layout,
+            motion: motion::Motion::new(),
+            layout_key: None,
             pal: palette::named(&pal_name).unwrap_or(palette::PALETTES[0]),
             pal_name,
             theme: palette::omarchy_stamp(),
             scale: 1.0,
-            workspace: 0,
+            views: Default::default(),
+            workspace: themes.active,
+            themes,
             dirty: true,
-            bar: Layer::new(host),
-            bar_key: String::new(),
-            bar_zones: Vec::new(),
-            dock: Layer::new(host),
-            dock_key: String::new(),
-            dock_zones: Vec::new(),
-            handles: HashMap::new(),
+            panels: vec![Panel::new(host)],
+            dock_output: dock_setting(),
+            menu_output: 0,
+            menu_at: (0,0),
+            scheme: settings::ID,
+            handles: [None, None],
+            last_panel: ["left", "right"].map(|side| std::fs::read_to_string(ctl::path().with_file_name(format!("last-{side}"))).unwrap_or_default()),
             sashes: HashMap::new(),
-            rails: [(Layer::new(host), String::new(), Vec::new()), (Layer::new(host), String::new(), Vec::new())],
+            cursors: HashMap::new(),
+            shots: shot::Shots::default(),
+            rails: std::array::from_fn(|_| (Layer::panel_layer(host), String::new(), Vec::new())),
             sash: None,
             slides: HashMap::new(),
-            dock_w: 0,
+            slide_offsets: HashMap::new(),
             menu: Layer::new(host),
             menu_key: String::new(),
             menu_zones: Vec::new(),
             menu_open: false,
-            menu_clock: false,
+            menu_kind: Act::Menu,
+            menu_scope: workspaces::Scope::Current,
+            stats: monitor::Stats::start(),
             cfg,
             cfg_stamp: settings::stamp(),
             frames: HashMap::new(),
+            pending_resize: HashMap::new(),
+            latched: HashSet::new(),
             hits: HashMap::new(),
             stack: Vec::new(),
             hover: None,
@@ -397,6 +691,8 @@ impl Desk {
             ground: None,
             clock: shown,
             ticked: Instant::now(),
+            placement: Default::default(),
+            recovery: Default::default(),
             launcher: None,
             launch: Layer::new(host),
             launch_key: String::new(),
@@ -413,7 +709,7 @@ impl Desk {
             subs: Vec::new(),
             waits: Vec::new(),
             said: BTreeMap::new(),
-            room: (0, 0, 0, 0),
+            rooms: Vec::new(),
         }
     }
 }
@@ -458,67 +754,123 @@ fn rail_width(icons: usize) -> i32 {
 
 /// The rail of one edge, under what is docked there: an icon for each
 /// program, lit while the program is out.
-fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>) -> (Cv, Vec<Zone>) {
+fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool) -> (Cv, Vec<Zone>) {
     let (wf, h) = (w as f32, RAIL as f32);
     let mut cv = Cv::new(w, RAIL, s);
     cv.fill(0.0, 0.0, wf, h, p.panel);
     cv.hline(0.0, 0.0, wf, p.line);
-    cv.vline(if edge == ctl::Edge::Left { wf - 1.0 } else { 0.0 }, 0.0, h, p.line);
+    if !sliding {
+        cv.vline(if edge == ctl::Edge::Left { wf - 1.0 } else { 0.0 }, 0.0, h, p.line);
+    }
     let mut zones = Vec::new();
+    let lift = 3.0;
     // From the screen's edge inward on the left; ending at it on the right.
     let mut x = if edge == ctl::Edge::Left { 6.0 } else { wf - rail_width(items.len()) as f32 + 6.0 };
     for (i, app, shown) in items {
         if hover == Some(Act::Handle(*i)) {
-            cv.rrect(x, 5.0, 38.0, h - 9.0, 5.0, p.raise);
+            cv.rrect(x, 5.0 - lift, 38.0, h - 9.0, 5.0, p.raise);
         }
         if *shown {
-            // A mark toward its program, above.
-            cv.rrect(x + 10.0, 1.0, 18.0, 2.0, 1.0, p.acc);
+            // Keep selection clear of the panel focus corners above.
+            cv.rrect(x + 10.0, h - 4.0 - lift, 18.0, 2.0, 1.0, p.acc);
         }
-        draw_icon(&mut cv, app, x + 19.0, h / 2.0 + 1.0, if *shown { p.fg } else { p.dim });
+        draw_icon(&mut cv, app, x + 19.0, h / 2.0 - 1.0 - lift, if *shown { p.fg } else { p.dim });
         zones.push(((x, 0.0, 38.0, h), Act::Handle(*i)));
         x += 38.0;
     }
     (cv, zones)
 }
 
+#[derive(Default)]
+struct TabFade {
+    phase: f32,
+    hover: bool,
+    last: Option<Instant>,
+}
+
+impl TabFade {
+    fn sample(&mut self, now: Instant, hover: bool, animate: bool) -> u32 {
+        // Advance the previous direction first so a reversal never jumps.
+        if let Some(last) = self.last {
+            let dt = now.duration_since(last).as_secs_f32();
+            let rate = if self.hover { 1.0 / 0.120 } else { -1.0 / 0.180 };
+            self.phase = (self.phase + dt * rate).clamp(0.0, 1.0);
+        }
+        self.hover = hover;
+        let target = if hover { 1.0 } else { 0.0 };
+        if !animate { self.phase = target; }
+        self.last = (self.phase != target).then_some(now);
+        let t = self.phase;
+        (112.0 * t * t * (3.0 - 2.0 * t)).round() as u32
+    }
+}
+
 /// The handle of a docked program: a tab with an arrow the way a press
 /// sends the program, `out` to the edge or back in from it.
-fn draw_handle(p: &Palette, s: f32, edge: ctl::Edge, out: bool, hover: bool) -> Cv {
+fn draw_handle(p: &Palette, s: f32, edge: ctl::Edge, out: bool, highlight: u32) -> Cv {
     let (w, h) = (HANDLE_W as f32, HANDLE_H as f32);
     let mut cv = Cv::new(HANDLE_W, HANDLE_H, s);
-    // A swelling of the program's own edge line: in its colour, flat where
-    // it meets the line and round away from it.
-    let c = if hover { p.acc } else { p.line };
-    cv.rrect(0.0, 0.0, w, h, 5.0, c);
-    cv.fill(if edge == ctl::Edge::Left { 0.0 } else { w / 2.0 }, 0.0, w / 2.0, h, c);
-    // Pointing left when it goes left.
-    let left = (edge == ctl::Edge::Left) == out;
-    let (tip, tail) = if left { (w / 2.0 - 2.0, w / 2.0 + 2.0) } else { (w / 2.0 + 2.0, w / 2.0 - 2.0) };
+    let tint = |a, b, n| 0xff00_0000 | palette::mix(a, b, n);
+    let face = tint(p.line, p.raise, 80);
+    let light = tint(face, 0xffffff, 56);
+    let dark = tint(face, 0, 130);
+    // Extend each rounded layer under the panel to keep the joint square.
+    let dock_left = edge == ctl::Edge::Left;
+    let mut layer = |inset: f32, dy: f32, color| {
+        let x = if dock_left { -6.0 } else { inset };
+        cv.rrect(x, inset + dy, w + 6.0 - inset, h - inset * 2.0, 6.0 - inset, color);
+    };
+    layer(0.0, 0.0, tint(p.panel, 0, 120));
+    layer(1.0, 0.0, light);
+    layer(1.0, 1.0, dark);
+    layer(2.0, 0.0, face);
+
+    // Only the lower lip of each groove brightens on hover.
+    let ridge = tint(light, 0xffffff, highlight);
     let mid = h / 2.0;
-    cv.stroke(&[((tail, mid - 5.0), (tip, mid)), ((tip, mid), (tail, mid + 5.0))], 1.5, if hover { p.on } else { p.fg });
+    for row in 0..5 {
+        let offset = 13.0 + row as f32 * 4.0;
+        for y in [mid - offset - 1.0, mid + offset - 1.0] {
+            cv.fill(4.0, y, w - 8.0, 1.0, dark);
+            cv.fill(4.0, y + 1.0, w - 8.0, 1.0, ridge);
+        }
+    }
+    let dir = if dock_left == out { -1.0 } else { 1.0 };
+    let (tip, tail) = (w / 2.0 + dir * 2.0, w / 2.0 - dir * 2.0);
+    let ink = tint(face, p.fg, 105);
+    cv.stroke(&[((tail, mid - 4.0), (tip, mid)), ((tip, mid), (tail, mid + 4.0))], 1.5, ink);
     cv
 }
 
 /// How far away a sliding docked program is: 0 in its place, 1 gone.
-fn slide_at(slides: &HashMap<String, (Instant, bool)>, app: &str) -> Option<f32> {
-    let (since, back) = slides.get(app)?;
-    let t = since.elapsed().as_millis() as f32 / SLIDE as f32;
-    if t >= 1.0 {
-        return None;
-    }
+fn slide_at(slides: &HashMap<String, (Instant, f32, bool)>, app: &str) -> Option<f32> {
+    let &(since, from, back) = slides.get(app)?;
+    let t = since.elapsed().as_secs_f32() * 1000.0 / SLIDE as f32;
+    let t = t.min(1.0);
     // Quick to start and slow to settle.
     let eased = 1.0 - (1.0 - t).powi(3);
-    Some(if *back { 1.0 - eased } else { eased })
+    let end = if back { 0.0 } else { 1.0 };
+    Some(from + (end - from) * eased)
+}
+
+fn panel_offset(width: i32, away: f32, edge: ctl::Edge) -> i32 {
+    // The last pixel is the divider, outside the client. Never leave it
+    // alone on the output while easing into or out of the closed position.
+    let pixels = (away * width as f32).round() as i32;
+    let pixels = if pixels >= width - 1 { width } else { pixels };
+    if edge == ctl::Edge::Left { -pixels } else { pixels }
 }
 
 /// Move the cells of those sliding toward the edge they are docked at.
-fn slid(cells: &mut [(String, ctl::Rect)], docks: &[ctl::Dock], slides: &HashMap<String, (Instant, bool)>) {
+fn slid(cells: &mut [(String, ctl::Rect)], docks: &[ctl::Dock], slides: &HashMap<String, (Instant, f32, bool)>) -> HashMap<String, i32> {
+    let mut offsets = HashMap::new();
     for (app, cell) in cells {
         let (Some(away), Some(k)) = (slide_at(slides, app), docks.iter().find(|k| k.app == *app)) else { continue };
-        let by = (away * cell.2 as f32).round() as i32;
-        cell.0 += if k.edge == ctl::Edge::Left { -by } else { by };
+        let dx = panel_offset(cell.2, away, k.edge);
+        cell.0 += dx;
+        offsets.insert(app.clone(), dx);
     }
+    offsets
 }
 
 fn zone_at(zones: &[Zone], x: f64, y: f64) -> Option<Act> {
@@ -552,10 +904,14 @@ fn title_of(surface: &WlSurface) -> String {
     compositor::with_states(surface, |s| s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().title.clone())).unwrap_or_default()
 }
 
-/// In the keys still to be acted on: the launcher, put up or away, and a
-/// terminal. No key has these for its symbol.
+/// Deferred desktop actions. No key has these for its symbol.
 const KEY_LAUNCHER: u32 = 1;
 const KEY_TERMINAL: u32 = 2;
+const KEY_CLOSE: u32 = 3;
+const KEY_MENU_CLOSE: u32 = 11;
+const KEY_LAYOUT: u32 = 8;
+const KEY_NOTIFICATIONS: u32 = 9;
+const KEY_QUIET: u32 = 10;
 const SPACE: u32 = 0x20;
 const RETURN: u32 = 0xff0d;
 
@@ -574,28 +930,18 @@ fn terminal_line(chosen: Option<&str>, run: Option<&str>) -> String {
     }
 }
 
-/// The key that asks for something of the desktop, with Ctrl and Alt held.
+/// Keys held with Ctrl and the configured command modifier.
 pub fn key(sym: u32) -> Option<Key> {
     match sym {
         0x61..=0x7a => Some(Key::Slot((sym as u8 - 0x20) as char)),
         0x41..=0x5a => Some(Key::Slot(sym as u8 as char)),
-        0x31..=0x39 if ((sym - 0x31) as usize) < WORKSPACES => Some(Key::Workspace((sym - 0x31) as usize)),
+        0x30 => Some(Key::Workspace(9)),
+        0x31..=0x39 => Some(Key::Workspace((sym - 0x31) as usize)),
         _ => None,
     }
 }
 
 // ---- drawing ------------------------------------------------------------
-
-/// A slot's letter in its box: filled when it is the one in focus.
-fn tag(cv: &mut Cv, p: &Palette, x: f32, y: f32, slot: char, lit: bool) {
-    if lit {
-        cv.rrect(x, y, 20.0, 20.0, 3.0, p.acc);
-    } else {
-        cv.ring(x, y, 20.0, 20.0, 3.0, p.line);
-    }
-    let mut letter = [0u8; 4];
-    cv.text_mid(Font::MonoMedium, 12.0, x + 10.0, y + 14.0, slot.encode_utf8(&mut letter), if lit { p.on } else { p.dim });
-}
 
 /// A title button's mark, in a box of fourteen units from `x`,`y`.
 fn icon(cv: &mut Cv, act: Act, x: f32, y: f32, c: u32, maximized: bool) {
@@ -618,8 +964,6 @@ fn icon(cv: &mut Cv, act: Act, x: f32, y: f32, c: u32, maximized: bool) {
 
 struct Title<'a> {
     text: &'a str,
-    readout: &'a str,
-    slot: char,
     focused: bool,
     pinned: bool,
     maximized: bool,
@@ -627,6 +971,48 @@ struct Title<'a> {
     pressed: Option<Act>,
     /// The edge around it: none when maximized.
     edge: i32,
+}
+
+// Playtronics set 32, on a 16-unit grid. Retro themes use their own artwork.
+fn focus_corner(w: i32, h: i32, scale: f32, color: u32, right: bool, bottom: bool) -> Cv {
+    let mut cv = Cv::new(w, h, scale);
+    cv.fill(0., if bottom { (h - 1) as f32 } else { 0. }, w as f32, 1., color);
+    cv.fill(if right { (w - 1) as f32 } else { 0. }, if bottom { 0. } else { 1. }, 1., (h - 1) as f32, color);
+    cv
+}
+
+fn playtronics_glyph(cv: &mut Cv, act: Act, x: f32, y: f32, c: u32, engaged: bool) {
+    let dots: &[(i32, i32)] = match act {
+        Act::Minimize => &[(2, 7), (7, 7), (12, 7)],
+        Act::Pin => {
+            // Five rows of the anchor, with a solid crossbar when pinned.
+            let rows = if engaged {
+                [0b01110, 0b00100, 0b10101, 0b11111, 0b00100]
+            } else {
+                [0b00100, 0b01110, 0b00100, 0b10101, 0b01110]
+            };
+            for (row, bits) in rows.into_iter().enumerate() {
+                for col in 0..5 {
+                    if bits & (0b10000 >> col) != 0 {
+                        cv.fill(x + 1.0 + 3.0 * col as f32, y + 1.0 + 3.0 * row as f32, 2.0, 2.0, c);
+                    }
+                }
+            }
+            return;
+        }
+        // Restore pulls the four maximize dots inward.
+        Act::Maximize if engaged => &[(4, 4), (9, 4), (4, 9), (9, 9)],
+        Act::Maximize | Act::Close => {
+            if act == Act::Close {
+                cv.fill(x + 6.0, y + 6.0, 4.0, 4.0, c);
+            }
+            &[(2, 2), (11, 2), (2, 11), (11, 11)]
+        }
+        _ => return,
+    };
+    for &(dx, dy) in dots {
+        cv.fill(x + dx as f32, y + dy as f32, 3.0, 3.0, c);
+    }
 }
 
 /// A title strip `w` wide, and where its buttons are.
@@ -650,27 +1036,22 @@ fn draw_title(p: &Palette, s: f32, w: i32, t: &Title) -> (Cv, Vec<Zone>) {
         let c = match act {
             Act::Close if over => p.on,
             Act::Pin if t.pinned => p.acc,
-            _ if t.focused || over => p.fg,
-            _ => p.dim,
+            _ if over || t.pressed == Some(act) => p.fg,
+            _ if t.focused => p.dim,
+            _ => 0xff00_0000 | palette::mix(p.dim, p.panel, 51),
         };
-        icon(&mut cv, act, x + 15.0, b + 11.0, c, t.maximized);
+        playtronics_glyph(&mut cv, act, x + (BUTTON - 16) as f32 / 2.0, b + 10.0, c, if act == Act::Pin { t.pinned } else { t.maximized });
         zones.push(((x, 0.0, BUTTON as f32, h), act));
         right = x;
     }
     // What a lit button drew past the round corners goes again.
     if radius > 0.0 {
         cv.keep_round(wf, h + 12.0, radius);
-        cv.ring(0.0, 0.0, wf, h + 12.0, radius, if t.focused { p.acc } else { p.line });
+        cv.ring(0.0, 0.0, wf, h + 12.0, radius, p.line);
     }
     cv.hline(b, h - 1.0, wf - 2.0 * b, p.line);
-    tag(&mut cv, p, b + 8.0, b + 8.0, t.slot, t.focused);
-    let from = b + 36.0;
-    let mut room = right - 12.0 - from;
-    let wide = measure(Font::Mono, 11.0, s, t.readout);
-    if room - wide > 72.0 {
-        cv.text_right(Font::Mono, 11.0, right - 12.0, b + 22.0, t.readout, p.dim);
-        room -= wide + 16.0;
-    }
+    let from = b + 12.0;
+    let room = right - 12.0 - from;
     if room > 12.0 {
         let text = fit(Font::SansMedium, 13.0, s, t.text, room);
         cv.text(Font::SansMedium, 13.0, from, b + 23.0, &text, if t.focused { p.fg } else { p.dim });
@@ -679,22 +1060,22 @@ fn draw_title(p: &Palette, s: f32, w: i32, t: &Title) -> (Cv, Vec<Zone>) {
 }
 
 struct Bar<'a> {
+    mode: &'static str,
     workspace: usize,
     occupied: [bool; WORKSPACES],
-    /// The window in focus: its slot, its title and its size.
-    focus: Option<(char, &'a str, &'a str)>,
-    windows: usize,
+    /// Title of the focused window.
+    focus: Option<&'a str>,
+    stats: &'a monitor::Stats,
+    monitor_open: bool,
     clock: &'a (String, String),
     hover: Option<Act>,
     /// The menu is open.
     menu: bool,
     /// The clock's menu is.
     clock_menu: bool,
-    /// What is docked, in the order it is kept: its name, and whether it is out.
-    docks: &'a [(String, bool)],
 }
 
-/// What a docked program is called in the bar: STAR/AMP is AMP.
+/// Short label for a panel icon, for example AMP for STAR/AMP.
 fn dock_label(app: &str) -> String {
     let short = app.strip_prefix("star").filter(|rest| !rest.is_empty()).unwrap_or(app);
     short.chars().take(8).collect::<String>().to_uppercase()
@@ -702,11 +1083,11 @@ fn dock_label(app: &str) -> String {
 
 /// The foot of a frame: the strip under a window that carries the round
 /// lower corners, which a program's own picture cannot have.
-fn draw_foot(p: &Palette, s: f32, w: i32, focused: bool) -> Cv {
+fn draw_foot(p: &Palette, s: f32, w: i32, _focused: bool) -> Cv {
     let (wf, h) = (w as f32, FOOT as f32);
     let mut cv = Cv::new(w, FOOT, s);
     cv.rrect(0.0, -12.0, wf, h + 12.0, 6.0, p.panel);
-    cv.ring(0.0, -12.0, wf, h + 12.0, 6.0, if focused { p.acc } else { p.line });
+    cv.ring(0.0, -12.0, wf, h + 12.0, 6.0, p.line);
     cv
 }
 
@@ -724,16 +1105,20 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
         } else if b.hover == Some(Act::Workspace(i)) {
             cv.rrect(x, 7.0, 30.0, 22.0, 4.0, p.raise);
         }
-        let c = if here { p.on } else if b.occupied[i] { p.fg } else { p.dim };
+        let c = if here { p.on } else if b.occupied[i] { p.mint() } else { p.dim };
         cv.text_mid(Font::MonoMedium, 11.0, x + 15.0, 22.0, &format!("{:02}", i + 1), c);
         zones.push(((x, 0.0, 32.0, BAR as f32), Act::Workspace(i)));
         x += 32.0;
     }
     x += 6.0;
-    let mode = "FLOAT";
+    let mode = b.mode;
     let mw = measure(Font::Mono, 10.0, s, mode) + 14.0;
+    if b.hover == Some(Act::CycleMode) {
+        cv.rrect(x, 8.0, mw, 20.0, 3.0, p.raise);
+    }
+    zones.push(((x, 0., mw, BAR as f32), Act::CycleMode));
     cv.ring(x, 8.0, mw, 20.0, 3.0, p.line);
-    cv.text(Font::Mono, 10.0, x + 7.0, 21.5, mode, p.dim);
+    cv.text(Font::Mono, 10.0, x + 7.0, 21.5, mode, p.lilac());
     x += mw + 6.0;
     // The desktop's own name: its menu has the others, and the palettes.
     let name = "PLAYTRONICS";
@@ -742,7 +1127,16 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
         cv.rrect(x, 8.0, nw, 20.0, 3.0, p.raise);
     }
     cv.ring(x, 8.0, nw, 20.0, 3.0, if b.menu { p.acc } else { p.line });
-    cv.text(Font::MonoMedium, 10.0, x + 7.0, 21.5, name, p.fg);
+    // Alternate warm and cool pastels, lightly tinted by the workspace accent.
+    let colors = [
+        0x6cd5ff, 0xff8fbe, 0xffd26c, 0x74f1b9, 0xb590ff, 0xff9677,
+        0x68eeef, 0xf590f7, 0xcdf671, 0x86a9ff, 0xff7e8f,
+    ];
+    let mut pen = x + 7.0;
+    for (letter, rgb) in name.chars().zip(colors) {
+        let ink = 0xff00_0000 | palette::mix(rgb, p.acc, 26);
+        pen += cv.text(Font::MonoMedium, 10.0, pen, 21.5, letter.encode_utf8(&mut [0; 4]), ink);
+    }
     zones.push(((x, 0.0, nw, BAR as f32), Act::Menu));
     x += nw + 12.0;
     cv.vline(x, 10.0, 16.0, p.line);
@@ -769,45 +1163,20 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
     right -= 4.0;
     cv.vline(right, 10.0, 16.0, p.line);
     right -= 14.0;
-    let scale = if (s * 100.0).round() % 100.0 == 0.0 { format!("{s:.0}×") } else { format!("{s:.2}×") };
-    for (label, value) in [("WIN", b.windows.to_string()), ("SCALE", scale)] {
-        right = cv.text_right(Font::Mono, 12.0, right, 22.5, &value, p.fg) - 6.0;
-        right = cv.text_right(Font::Mono, 10.0, right, 22.0, label, p.dim) - 16.0;
-    }
-    // What is docked: a press puts one away or brings it back.
-    if !b.docks.is_empty() {
-        right += 4.0;
-        cv.vline(right, 10.0, 16.0, p.line);
-        right -= 10.0;
-        for (i, (app, shown)) in b.docks.iter().enumerate().rev() {
-            let label = dock_label(app);
-            let lw = measure(Font::MonoMedium, 10.0, s, &label) + 14.0;
-            let x = right - lw;
-            if b.hover == Some(Act::Handle(i)) {
-                cv.rrect(x, 8.0, lw, 20.0, 3.0, p.raise);
-            }
-            cv.ring(x, 8.0, lw, 20.0, 3.0, if *shown { p.acc } else { p.line });
-            cv.text(Font::MonoMedium, 10.0, x + 7.0, 21.5, &label, if *shown { p.fg } else { p.dim });
-            zones.push(((x - 2.0, 0.0, lw + 4.0, BAR as f32), Act::Handle(i)));
-            right = x - 4.0;
-        }
-        right -= 8.0;
-    }
+    right = monitor::bar(&mut cv, p, b, right, right - x - 78., &mut zones);
 
-    if let Some((slot, title, size)) = b.focus {
-        tag(&mut cv, p, x, 8.0, slot, true);
-        x += 28.0;
-        let room = (right - x - 110.0).min(wf * 0.4);
+    if let Some(title) = b.focus {
+        let room = (right - x).min(wf * 0.4);
         if room > 24.0 {
             let text = fit(Font::Sans, 13.0, s, title, room);
-            x += cv.text(Font::Sans, 13.0, x, 23.0, &text, p.fg) + 12.0;
-            cv.text(Font::Mono, 11.0, x, 22.5, size, p.dim);
+            cv.text(Font::Sans, 13.0, x, 23.0, &text, p.fg);
         }
     }
     (cv, zones)
 }
 
 struct Entry {
+    app: String,
     slot: char,
     title: String,
     focused: bool,
@@ -817,7 +1186,7 @@ struct Entry {
 /// The dock, as wide as what is in it.
 fn draw_dock(p: &Palette, s: f32, launch: &[String], entries: &[Entry], hover: Option<Act>, pressed: Option<Act>) -> (Cv, i32, Vec<Zone>) {
     let titles: Vec<String> = entries.iter().map(|e| fit(Font::Sans, 12.0, s, &e.title, 132.0)).collect();
-    let widths: Vec<f32> = titles.iter().map(|t| (44.0 + measure(Font::Sans, 12.0, s, t)).ceil()).collect();
+    let widths: Vec<f32> = titles.iter().map(|t| (20.0 + measure(Font::Sans, 12.0, s, t)).ceil()).collect();
     let names: Vec<String> = launch.iter().map(|n| fit(Font::Mono, 11.0, s, n, 96.0)).collect();
     let name_widths: Vec<f32> = names.iter().map(|n| (20.0 + measure(Font::Mono, 11.0, s, n)).ceil()).collect();
     let w = (6.0 + 48.0 + name_widths.iter().chain(&widths).map(|w| w + 4.0).sum::<f32>() + 6.0).ceil() as i32;
@@ -830,7 +1199,7 @@ fn draw_dock(p: &Palette, s: f32, launch: &[String], entries: &[Entry], hover: O
         cv.rrect(6.0, 6.0, 48.0, 32.0, 5.0, p.raise);
     }
     cv.ring(6.0, 6.0, 48.0, 32.0, 5.0, p.acc);
-    cv.text_mid(Font::MonoMedium, 11.0, 30.0, 26.0, "RUN", p.acc);
+    cv.text_mid(Font::MonoMedium, 11.0, 30.0, 26.0, "RUN", p.peach());
     zones.push(((6.0, 0.0, 48.0, hf), Act::Run));
     let mut x = 58.0;
     for (i, (name, width)) in names.iter().zip(&name_widths).enumerate() {
@@ -848,11 +1217,10 @@ fn draw_dock(p: &Palette, s: f32, launch: &[String], entries: &[Entry], hover: O
         if e.focused || hover == Some(act) || pressed == Some(act) {
             cv.rrect(x, 6.0, *width, 32.0, 5.0, p.raise);
         }
-        tag(&mut cv, p, x + 6.0, 12.0, e.slot, e.focused);
-        cv.text(Font::Sans, 12.0, x + 34.0, 26.5, title, if e.focused { p.fg } else { p.dim });
+        cv.text(Font::Sans, 12.0, x + 10.0, 26.5, title, if e.focused { p.mint() } else { p.dim });
         if e.minimized {
             // Put away: a line under where it would be.
-            cv.hline(x + 34.0, 33.0, width - 44.0, p.line);
+            cv.hline(x + 10.0, 33.0, width - 20.0, p.line);
         }
         zones.push(((x, 0.0, *width, hf), act));
         x += width + 4.0;
@@ -862,32 +1230,71 @@ fn draw_dock(p: &Palette, s: f32, launch: &[String], entries: &[Entry], hover: O
 
 /// A menu: headed sections of rows, each row with a mark when it is the
 /// one in use. Returns its height too.
-fn draw_menu(p: &Palette, s: f32, sections: &[(&str, Vec<(String, bool, Act)>)], hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
-    let h = 8 + sections.iter().map(|(_, rows)| 22 + MENU_ROW * rows.len() as i32).sum::<i32>() + 9 * (sections.len() as i32 - 1).max(0) + 8;
-    let mut cv = Cv::new(MENU_W, h, s);
-    let (wf, row) = (MENU_W as f32, MENU_ROW as f32);
-    cv.rrect(0.0, 0.0, wf, h as f32, 6.0, p.panel);
-    cv.ring(0.0, 0.0, wf, h as f32, 6.0, p.line);
+fn draw_menu(p: &Palette, s: f32, sections: &[(&str, Vec<(String, bool, Act)>)], hover: Option<Act>, scope: Option<(usize, workspaces::Scope)>) -> (Cv, i32, Vec<Zone>) {
+    let desktop = sections.iter().any(|(_, rows)| rows.iter().any(|r| matches!(r.2, Act::Palette(_))));
+    let width = if desktop { DESK_MENU_W } else if scope.is_some() { RETRO_MENU_W } else { MENU_W };
+    let offset = if scope.is_some() { SCOPE_H } else { 0 };
+    let h = offset + if desktop {
+        let rows = sections[0].1.len().max(sections[1].1.len().div_ceil(2));
+        38 + MENU_ROW * rows as i32
+    } else {
+        16 + sections.iter().map(|(_, rows)| 22 + MENU_ROW * rows.len() as i32).sum::<i32>() + 9 * (sections.len() as i32 - 1).max(0)
+    };
+    let mut cv = Cv::new(width, h, s);
+    let (wf, row) = (width as f32, MENU_ROW as f32);
+    let col = if desktop { wf / if sections.len() > 2 { 4. } else { 3. } } else { wf };
+    cv.rrect(0., 0., wf, h as f32, 6., p.panel);
+    cv.ring(0., 0., wf, h as f32, 6., p.line);
     let mut zones = Vec::new();
-    let mut y = 8.0;
-    for (k, (head, rows)) in sections.iter().enumerate() {
-        if k > 0 {
-            y += 4.0;
-            cv.hline(1.0, y, wf - 2.0, p.line);
-            y += 5.0;
+    if let Some((workspace, selected)) = scope {
+        use workspaces::Scope;
+        let half = (wf - 16.) / 2.;
+        cv.rrect(8., 7., wf - 16., 29., 5., p.line);
+        for (i, (value, label)) in [(Scope::Current, format!("Workspace {}", local(workspace) + 1)),
+                                   (Scope::All, "All workspaces".to_owned())].into_iter().enumerate() {
+            let x = 8. + i as f32 * half;
+            let act = Act::ThemeScope(value);
+            let active = value == selected;
+            let bg = if active { p.acc } else if hover == Some(act) { p.raise } else { p.panel };
+            cv.rrect(x + 1., 8., half - 2., 27., 4., bg);
+            cv.text_mid(Font::SansMedium, 12., x + half / 2., 26., &label, if active { p.on } else { p.fg });
+            zones.push(((x, 7., half, 29.), act));
         }
-        cv.text(Font::Mono, 10.0, 14.0, y + 15.0, head, p.dim);
-        y += 22.0;
-        for (name, on, act) in rows {
+    }
+    let mut y = 8. + offset as f32;
+    for (k, (head, rows)) in sections.iter().enumerate() {
+        let palettes = desktop && k == 1;
+        let mut x = 0.;
+        if desktop && k > 0 {
+            x = if palettes { col } else { 3. * col };
+            y = 8. + offset as f32;
+            cv.vline(x, y, h as f32 - 16. - offset as f32, p.line);
+        } else if k > 0 {
+            cv.hline(1., y + 4., wf - 2., p.line);
+            y += 9.;
+        }
+        cv.text(Font::Mono, 10., x + 14., y + 15., head, p.dim);
+        y += 22.;
+        for (index, (name, on, act)) in rows.iter().enumerate() {
+            if palettes && index == rows.len().div_ceil(2) {
+                x += col;
+                y = 30. + offset as f32;
+            }
             if hover == Some(*act) {
-                cv.rrect(6.0, y, wf - 12.0, row, 4.0, p.raise);
+                cv.rrect(x + 6., y, col - 12., row, 4., p.raise);
             }
             if *on {
-                cv.rrect(15.0, y + 11.0, 6.0, 6.0, 1.0, p.acc);
+                cv.rrect(x + 15., y + 11., 6., 6., 1., p.acc);
             }
-            let text = fit(Font::Sans, 13.0, s, name, wf - 44.0);
-            cv.text(Font::Sans, 13.0, 32.0, y + 18.5, &text, if *on || hover == Some(*act) { p.fg } else { p.dim });
-            zones.push(((0.0, y, wf, row), *act));
+            if let Act::Palette(i) = *act {
+                if let Some(sample) = palette::named(palette::NAMES[i]) {
+                    let at = x + col - 43.;
+                    cv.rrect(at, y + 9., 30., 10., 3., sample.acc);
+                }
+            }
+            let text = fit(Font::Sans, 13., s, name, col - if palettes { 80. } else { 44. });
+            cv.text(Font::Sans, 13., x + 32., y + 18.5, &text, if *on || hover == Some(*act) { p.fg } else { p.dim });
+            zones.push(((x, y, col, row), *act));
             y += row;
         }
     }
@@ -896,11 +1303,19 @@ fn draw_menu(p: &Palette, s: f32, sections: &[(&str, Vec<(String, bool, Act)>)],
 
 /// What the menu under the desktop's name has: the desktops there are,
 /// then the palettes.
-fn desk_menu(pal_name: &str) -> Vec<(&'static str, Vec<(String, bool, Act)>)> {
-    vec![
-        ("DESKTOP", starwm::scheme::SCHEMES.iter().enumerate().map(|(i, sc)| (sc.name.to_string(), sc.id == settings::ID, Act::Scheme(i))).collect()),
-        ("PALETTE", palette::NAMES.iter().enumerate().map(|(i, n)| (capital(n), *n == pal_name, Act::Palette(i))).collect()),
-    ]
+fn desk_menu(pal_name: &str, scheme: &str, pattern: usize) -> Vec<(&'static str, Vec<(String, bool, Act)>)> {
+    let mut sections = vec![
+        (
+            "DESKTOP",
+            starwm::scheme::SCHEMES.iter().enumerate().map(|(i, sc)| (sc.name.to_string(), sc.id == scheme, Act::Scheme(i))).collect(),
+        ),
+    ];
+    if scheme == settings::ID {
+        sections.push(("ACCENT", palette::NAMES.iter().enumerate().map(|(i, n)| (capital(n), *n == pal_name, Act::Palette(i))).collect()));
+        sections.push(("PATTERN", pattern::NAMES.iter().enumerate()
+            .map(|(i, n)| (n.to_string(), i == pattern, Act::Pattern(i))).collect()));
+    }
+    sections
 }
 
 /// What the clock's menu has: how the time reads, then the date, each as
@@ -950,10 +1365,23 @@ macro_rules! desk_ref {
     };
 }
 
+mod shot;
+mod layout;
+mod notifications;
+mod monitor;
+mod motion;
+
+mod placement;
+mod workspaces;
+mod pattern;
+mod views;
+mod recovery;
+
 /// What is done to the compositor's state here: its own are in the library.
 trait Ext {
     fn desk_mark(&mut self);
     fn desk_work(&self) -> (i32, i32, i32, i32);
+    fn room_for(&self, i: usize) -> ctl::Rect;
     fn desk_adopt(&mut self, shell: &mut Shell) -> (i32, i32);
     fn desk_decorate(&mut self, toplevel: &ToplevelSurface, ours: bool);
     fn desk_resettle(&mut self, toplevel: &ToplevelSurface);
@@ -964,7 +1392,6 @@ trait Ext {
     fn desk_tick(&mut self);
     fn desk_command(&self) -> CommandKey;
     fn desk_enter(&mut self);
-    fn desk_leave(&mut self);
     fn desk_sync(&mut self);
     fn desk_pointer(&mut self);
     fn desk_pointer_left(&mut self);
@@ -977,6 +1404,7 @@ trait Ext {
     fn desk_show(&mut self, surface: &WlSurface);
     fn desk_minimize(&mut self, surface: &WlSurface);
     fn desk_workspace(&mut self, n: usize);
+    fn desk_slot(&mut self, n: usize);
     fn desk_hide(&mut self);
     fn desk_focus_top(&mut self);
     fn desk_maximize(&mut self, surface: &WlSurface, on: Option<bool>);
@@ -988,15 +1416,17 @@ trait Ext {
     fn launcher_repeat(&mut self, sym: u32);
     fn launcher_go(&mut self, i: usize);
     fn desk_terminal(&mut self, run: Option<&str>);
+    fn dock_screen(&self) -> usize;
     fn desk_area(&self) -> ctl::Rect;
     fn dock_cells(&self) -> (ctl::Rect, Vec<(String, ctl::Rect)>);
     fn docks_settle(&mut self);
     fn slide_run(&mut self);
-    fn desk_fixed(&self, surface: &WlSurface) -> bool;
+    fn desk_docked(&self, surface: &WlSurface) -> bool;
     fn desk_request(&mut self, stream: UnixStream);
     fn desk_answer(&mut self, ask: ctl::Ask) -> Result<String, String>;
     fn window_by(&self, who: &str) -> Result<WlSurface, String>;
     fn windows_json(&self) -> String;
+    fn outputs_json(&self) -> String;
     fn docks_json(&self) -> String;
     fn events_now(&self) -> Vec<(&'static str, String)>;
     fn events_say(&mut self);
@@ -1012,47 +1442,64 @@ impl Ext for State {
     /// The room windows have: between the bar and the dock, and between
     /// the programs docked at the sides.
     fn desk_work(&self) -> (i32, i32, i32, i32) {
-        self.dock_cells().0
+        self.desk_area()
+    }
+
+    fn dock_screen(&self) -> usize {
+        desk_ref!(self).as_ref().map_or(0, |d| dock_output(&self.screens, &d.dock_output))
     }
 
     fn desk_area(&self) -> ctl::Rect {
-        let (w, h) = self.host.size;
-        (0, BAR, w, (h - BAR - DOCK - 2 * DOCK_GAP).max(64))
+        self.room_for(self.dock_screen())
     }
 
-    /// The room left to the windows, and where each docked program that
-    /// is up goes.
+    fn room_for(&self, i: usize) -> ctl::Rect {
+        let rect = self.screens[i].rect;
+        desk_ref!(self).as_ref().map_or_else(|| area(rect), |d| themes::room(d.themes.rows[d.views.on(i)].scheme,rect))
+    }
+
+    /// Return the target maximize area and the currently displayed panel cells.
     fn dock_cells(&self) -> (ctl::Rect, Vec<(String, ctl::Rect)>) {
         let area = self.desk_area();
         let Some(d) = desk_ref!(self).as_ref() else { return (area, Vec::new()) };
+        if !d.panel_apps(&self.screens) {return (area,Vec::new())}
         let running = |k: &&ctl::Dock| self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
         let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown).filter(running).collect();
-        // They have the screen's height under the bar; the windows keep
-        // clear of the dock at the foot as before.
-        let (room, mut cells) = ctl::layout(&up, tall(self.host.size, &d.docks));
+        // Side panels stop at their rails. Their width alone constrains maximize.
+        let (x, y, w, h) = self.screens[self.dock_screen()].rect;
+        let (_, top, _, height) = tall((w, h), &d.docks);
+        let beside = (x, y + top, w, height);
+        let (free, mut cells) = ctl::layout(&up, beside);
+        let work = maximize_room(area, free, d.layout.modes[d.views.on(self.dock_screen())]);
         if !d.slides.is_empty() {
             // One sliding is still to be seen, on its way; the room is
             // already what it will be.
-            let seen: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown || slide_at(&d.slides, &k.app).is_some()).filter(running).collect();
-            cells = ctl::layout(&seen, tall(self.host.size, &d.docks)).1;
-            slid(&mut cells, &d.docks, &d.slides);
+            let seen: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown || d.slides.contains_key(&k.app)).filter(running).collect();
+            cells = ctl::layout(&seen, beside).1;
+            // With a viewport the client stays at its final logical origin.
+            // Only its visible pixels move, together with the tab and frame.
+            if self.host.viewporter.is_none() {
+                slid(&mut cells, &d.docks, &d.slides);
+            }
         }
-        ((room.0, area.1, room.2, area.3), cells)
+        (work, cells)
     }
 
     /// Keep those sliding moving until each is where it goes.
     fn slide_run(&mut self) {
         use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
         let Some(handle) = &self.loop_handle else { return };
-        let again = handle.insert_source(Timer::from_duration(Duration::from_millis(8)), move |_, _, state: &mut State| {
+        let refresh = self.screens[self.dock_screen()].refresh.clamp(60000, 240000);
+        let interval = Duration::from_micros(1_000_000_000 / refresh as u64);
+        let again = handle.insert_source(Timer::from_duration(interval), move |_, _, state: &mut State| {
             let Some(d) = desk!(state).as_mut() else { return TimeoutAction::Drop };
             let apps: Vec<String> = d.slides.keys().cloned().collect();
-            d.slides.retain(|_, (since, _)| since.elapsed() < Duration::from_millis(SLIDE));
+            d.slides.retain(|_, (since, _, _)| since.elapsed() < Duration::from_millis(SLIDE));
             let moving = !d.slides.is_empty();
             d.dirty = true;
             state.docks_settle();
             if moving {
-                return TimeoutAction::ToDuration(Duration::from_millis(8));
+                return TimeoutAction::ToDuration(interval);
             }
             // There: one put away is hidden, and the focus is another's.
             state.desk_hide();
@@ -1067,33 +1514,57 @@ impl Ext for State {
         }
     }
 
-    /// Put each docked program's window where it goes, at the size it has
-    /// there, and fit the maximized windows to the room that leaves.
+    /// Position panel content independently of normal windows.
     fn docks_settle(&mut self) {
         let (work, cells) = self.dock_cells();
         let Some(d) = desk!(self).as_mut() else { return };
-        let refit = std::mem::replace(&mut d.room, work) != work;
+        let dock = dock_output(&self.screens, &d.dock_output);
+        let panels_enabled = d.panel_apps(&self.screens);
+        if !panels_enabled {
+            d.sash = None;
+            d.slides.clear();
+        }
+        let mut next = rooms(&self.screens, dock, work);
+        for (i,screen) in self.screens.iter().enumerate() {
+            let id = d.themes.rows[d.views.on(i)].scheme;
+            if id != settings::ID {
+                next[i] = themes::room(id, screen.rect);
+            } else if i != dock {
+                next[i] = maximize_room(next[i], next[i], d.layout.modes[d.views.on(i)]);
+            }
+        }
+        let previous_rooms = std::mem::replace(&mut d.rooms, next);
+        let refit = previous_rooms != d.rooms;
         let mut places = Vec::new();
         for w in &mut self.windows {
             let surface = w.toplevel.wl_surface().clone();
             let Some(app) = docked(&w.shell).map(str::to_string) else {
+                if !refit || w.toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Fullscreen)) {
+                    continue;
+                }
+                let g = geometry(&surface).unwrap_or_default();
+                let i = select(&self.screens, (w.x + g.loc.x, w.y + g.loc.y, g.size.w.max(1), g.size.h.max(1)));
+                let work = d.rooms[i];
+                if previous_rooms.get(i) == Some(&work) { continue; }
                 let maximized = w.toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Maximized));
-                if refit && maximized {
+                if maximized {
                     let t = if w.shell.framed { TITLE } else { 0 };
                     w.toplevel.with_pending_state(|s| s.size = Some((work.2, work.3 - t).into()));
-                    if w.toplevel.is_initial_configure_sent() {
-                        w.toplevel.send_pending_configure();
-                    }
-                    places.push((surface, work.0, work.1 + t));
-                } else if refit && !maximized && !w.shell.hidden {
-                    // One the docked programs would now cover moves aside,
-                    // as far as there is room to.
-                    if let Some(g) = geometry(&surface).filter(|g| g.size.w > 0) {
-                        let left = w.x + g.loc.x;
-                        let to = left.min(work.0 + work.2 - g.size.w - 1).max(work.0 + 1);
-                        if to != left {
-                            places.push((surface, to, w.y + g.loc.y));
-                        }
+                    let serial = w.toplevel.is_initial_configure_sent()
+                        .then(|| w.toplevel.send_pending_configure()).flatten();
+                    // Publish the new left edge with the matching buffer, even
+                    // when a panel reverses before the last resize was drawn.
+                    let id = surface.id();
+                    let (x, y) = (work.0 - g.loc.x, work.1 + t - g.loc.y);
+                    if let (Some(serial), Some(sub)) = (serial, self.mirrors.get(&id)
+                        .and_then(|m| m.sub.as_ref()).filter(|_| g.size.w > 0 && g.size.h > 0)) {
+                        let previous = d.pending_resize.get(&id).map_or(true, |p| p.3);
+                        d.pending_resize.insert(id.clone(), (serial, x, y, previous));
+                        if d.latched.insert(id) { sub.set_sync(); }
+                    } else if let Some(pending) = d.pending_resize.get_mut(&id) {
+                        (pending.1, pending.2) = (x, y);
+                    } else {
+                        places.push((surface, work.0, work.1 + t));
                     }
                 }
                 continue;
@@ -1105,11 +1576,11 @@ impl Ext for State {
                 (w.shell.pinned, w.shell.minimized) = (false, false);
                 continue;
             };
-            (w.shell.pinned, w.shell.minimized) = (true, !k.shown && slide_at(&d.slides, &k.app).is_none());
+            (w.shell.pinned, w.shell.minimized) = (true, !panels_enabled || !k.shown && !d.slides.contains_key(&k.app));
             let Some((_, (x, y, cw, ch))) = cells.iter().find(|c| c.0 == app) else { continue };
             // It has a line only where it meets the desktop, on its inner
             // side, and one above it where another is docked over it.
-            let (left, top) = (i32::from(k.edge != ctl::Edge::Left), i32::from(*y > BAR));
+            let (left, top) = (i32::from(k.edge != ctl::Edge::Left), i32::from(*y > self.screens[dock].rect.1 + BAR));
             let want = (cw - 1, ch - top);
             let asked = format!("{}x{}", want.0, want.1);
             if w.shell.kept.get("dock.asked") != Some(&asked) {
@@ -1136,7 +1607,7 @@ impl Ext for State {
         }
     }
 
-    fn desk_fixed(&self, surface: &WlSurface) -> bool {
+    fn desk_docked(&self, surface: &WlSurface) -> bool {
         self.windows.iter().any(|w| w.toplevel.wl_surface() == surface && docked(&w.shell).is_some())
     }
 
@@ -1155,7 +1626,30 @@ impl Ext for State {
         }
         let text = String::from_utf8_lossy(&line);
         let words: Vec<&str> = text.lines().next().unwrap_or("").split('\x1f').filter(|w| !w.is_empty()).collect();
+        match words.as_slice() {
+            ["session-end", "--confirm"] => return recovery::request(self, "end", stream),
+            [word] if word.starts_with("session-") && *word != "session-end" => {
+                return recovery::request(self, &word[8..], stream);
+            }
+            _ => {}
+        }
+        if matches!(words.as_slice(), ["restart-desktop"] | ["restart-config"]) {
+            // After the swap only the new library may interpret the opaque Desk.
+            match self.restart_desktop(words[0] == "restart-config") {
+                Ok(()) => { let _ = writeln!(stream, "+Playtronics restarted"); }
+                Err(e) => { let _ = writeln!(stream, "-{e}"); }
+            }
+            return;
+        }
         let said = match ctl::parse(&words) {
+            Ok(ctl::Ask::Screenshot(mode, dest)) => {
+                let interactive = matches!(mode.as_str(), "pick" | "area" | "cancel");
+                match stream.try_clone().map_err(|e| e.to_string()).and_then(|s| shot::request(self, &mode, &dest, Some(s))) {
+                    Ok(()) if !interactive => return,
+                    Ok(()) => Ok(String::new()),
+                    Err(e) => Err(e),
+                }
+            }
             Ok(ctl::Ask::Events) => {
                 // What there is now, then each change as it comes.
                 let now: String = self.events_now().iter().map(|(k, v)| format!("{{\"event\":\"{k}\",\"value\":{v}}}\n")).collect();
@@ -1202,6 +1696,31 @@ impl Ext for State {
             .ok_or(format!("no window `{who}`"))
     }
 
+    fn outputs_json(&self) -> String {
+        let outputs = self
+            .screens
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let (x, y, w, h) = m.rect;
+                let (a, b, c, e) = self.room_for(i);
+                let profile = desk_ref!(self).as_ref().map(|d| {
+                    let ws = d.views.on(i);
+                    format!(r#","workspace":{},"desktop":{},"mode":{},"palette":{},"pattern":{}"#,local(ws)+1,ctl::quote(d.themes.rows[ws].scheme),
+                        ctl::quote(d.layout.modes[ws].name()),ctl::quote(d.look(ws).1.name),ctl::quote(pattern::NAMES[d.themes.rows[ws].pattern]))
+                }).unwrap_or_default();
+                format!(
+                    r#"{{"name":{},"rect":[{x},{y},{w},{h}],"work":[{a},{b},{c},{e}],"scale":{},"refresh_mhz":{}{profile}}}"#,
+                    ctl::quote(&m.name),
+                    m.scale,
+                    m.refresh
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("[{outputs}]")
+    }
+
     fn windows_json(&self) -> String {
         let focus = self.keyboard.current_focus();
         let each: Vec<String> = self
@@ -1211,17 +1730,19 @@ impl Ext for State {
                 let s = w.toplevel.wl_surface();
                 let g = self.bounds(s).map_or((0, 0, 0, 0), |g| (w.x + g.loc.x, w.y + g.loc.y, g.size.w, g.size.h));
                 format!(
-                    "{{\"slot\":\"{}\",\"title\":{},\"app\":{},\"workspace\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"focused\":{},\"minimized\":{},\"pinned\":{},\"docked\":{}}}",
+                    "{{\"slot\":\"{}\",\"title\":{},\"app\":{},\"workspace\":{},\"output\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"focused\":{},\"minimized\":{},\"visible\":{},\"pinned\":{},\"docked\":{}}}",
                     w.shell.slot,
                     ctl::quote(&title_of(s)),
                     ctl::quote(&app_of(s)),
-                    w.shell.workspace + 1,
+                    local(w.shell.workspace) + 1,
+                    ctl::quote(&self.screens[select(&self.screens,g)].name),
                     g.0,
                     g.1,
                     g.2,
                     g.3,
                     focus.as_ref() == Some(s),
                     w.shell.minimized,
+                    !w.shell.hidden,
                     w.shell.pinned,
                     docked(&w.shell).map_or("null".to_string(), ctl::quote),
                 )
@@ -1245,7 +1766,7 @@ impl Ext for State {
                     k.edge.name(),
                     k.size,
                     k.span.map_or("null".to_string(), |s| s.to_string()),
-                    k.shown
+                    k.shown && d.panel_apps(&self.screens)
                 )
             })
             .collect();
@@ -1256,8 +1777,21 @@ impl Ext for State {
     fn events_now(&self) -> Vec<(&'static str, String)> {
         let Some(d) = desk_ref!(self).as_ref() else { return Vec::new() };
         let focus = self.keyboard.current_focus();
-        let focus = self.windows.iter().find(|w| focus.as_ref() == Some(w.toplevel.wl_surface())).map_or("null".to_string(), |w| format!("\"{}\"", w.shell.slot));
-        vec![("workspace", (d.workspace + 1).to_string()), ("palette", ctl::quote(&d.pal_name)), ("focus", focus), ("windows", self.windows_json()), ("docks", self.docks_json())]
+        let focus = self
+            .windows
+            .iter()
+            .find(|w| focus.as_ref() == Some(w.toplevel.wl_surface()))
+            .map_or("null".to_string(), |w| format!("\"{}\"", w.shell.slot));
+        vec![
+            ("outputs", self.outputs_json()),
+            ("desktop", ctl::quote(d.scheme)),
+            ("mode", ctl::quote(d.layout.modes[d.workspace].name())),
+            ("workspace", (local(d.workspace) + 1).to_string()),
+            ("palette", ctl::quote(&d.pal_name)),
+            ("focus", focus),
+            ("windows", self.windows_json()),
+            ("docks", self.docks_json()),
+        ]
     }
 
     /// Tell those listening what has changed since they were last told.
@@ -1281,20 +1815,80 @@ impl Ext for State {
     /// Do what was asked over the socket, and say how it went.
     fn desk_answer(&mut self, ask: ctl::Ask) -> Result<String, String> {
         use ctl::Ask;
-        let layer = desk_ref!(self).as_ref().map(|d| d.bar.id()).ok_or("no desktop")?;
+        let layer = desk_ref!(self).as_ref().map(|d| d.panels[0].bar.id()).ok_or("no desktop")?;
         match ask {
+            Ask::Screenshot(mode, dest) => shot::request(self, &mode, &dest, None).map(|_| String::new()),
+            Ask::Notifications(cmd) => {
+                let d = desk!(self).as_mut().ok_or("no desktop")?;
+                d.dirty = true;
+                d.notifications.command(&cmd, &self.screens[self.active].name)
+            }
+            Ask::Mode(args) => layout::command(self, &args.iter().map(String::as_str).collect::<Vec<_>>()),
             Ask::Help | Ask::Events => Ok(ctl::HELP.into()),
+            Ask::Outputs { json: true } => Ok(self.outputs_json()),
+            Ask::Outputs { json: false } => Ok(self
+                .screens
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let (x, y, w, h) = m.rect;
+                    let (a, b, c, d) = self.room_for(i);
+                    format!("{}  {w}x{h} at {x},{y}  {:.3} Hz  scale {}  work {a},{b} {c}x{d}\n", m.name, m.refresh as f64 / 1000., m.scale)
+                })
+                .collect()),
+            Ask::WinOutput { who, name } => {
+                let i = self.screens.iter().position(|o| o.name.eq_ignore_ascii_case(&name)).ok_or(format!("no output named {name}"))?;
+                let s = self.window_by(&who)?;
+                if self.desk_docked(&s) {
+                    return Err(format!("{who} is docked: undock it first"));
+                }
+                let (a, b, c, d) = self.room_for(i);
+                if let Some(desk) = desk!(self).as_mut() {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &s) { w.shell.workspace = desk.views.on(i); }
+                    desk.layout.moved(&s, &self.screens[i].name, (a,b,c,d));
+                }
+                let win = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &s).ok_or("no such window")?;
+                let g = geometry(&s).unwrap_or_default();
+                let t = if win.shell.framed { TITLE } else { 0 };
+                let (full, max) = win.toplevel.with_pending_state(|st| {
+                    (st.states.contains(xdg_toplevel_state::Fullscreen), st.states.contains(xdg_toplevel_state::Maximized))
+                });
+                let center = |w: i32, h: i32| (a + (c - w).max(0) / 2 - g.loc.x, b + t + (d - h - t).max(0) / 2 - g.loc.y);
+                if let Some((x, y, w, h)) = &mut win.shell.restore {
+                    (*x, *y) = center(*w, *h);
+                }
+                if full {
+                    win.saved = Some(center(g.size.w, g.size.h));
+                }
+                let (x, y) = if max || full {
+                    let (x, y, w, h) = if full { self.screens[i].rect } else { (a, b + t, c, (d - t).max(1)) };
+                    win.toplevel.with_pending_state(|st| {
+                        st.size = Some((w, h).into());
+                        st.fullscreen_output = None;
+                    });
+                    win.toplevel.send_pending_configure();
+                    (x - g.loc.x, y - g.loc.y)
+                } else {
+                    center(g.size.w, g.size.h)
+                };
+                self.place(&s, x, y);
+                self.desk_mark();
+                Ok(String::new())
+            }
             Ask::DockList { json: true } => Ok(self.docks_json()),
             Ask::DockList { json: false } => {
                 let d = desk_ref!(self).as_ref().ok_or("no desktop")?;
                 let lines = d.docks.iter().zip(ctl::labels(&d.docks)).map(|(k, label)| {
                     let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
-                    let state = if !running { "not running" } else if k.shown { "shown" } else { "hidden" };
+                    let state = if !running { "not running" } else if k.shown && d.panel_apps(&self.screens) { "shown" } else { "hidden" };
                     format!("{label:<3} {:<14} {:<6} {:<5} {state}\n", k.app, k.edge.name(), k.size)
                 });
                 Ok(lines.collect())
             }
             Ask::Dock { app, edge, size, span, below, run } => {
+                if !desk_ref!(self).as_ref().is_some_and(|d|d.panel_apps(&self.screens)) {
+                    return Err("Panel applications require Playtronics on the configured dock output.".into());
+                }
                 // An open window by its letter, or a program by its name.
                 let found = if app.len() == 1 { Some(self.window_by(&app)?) } else { None };
                 let name = match &found {
@@ -1335,6 +1929,9 @@ impl Ext for State {
                 Ok(said)
             }
             Ask::DockToggle(app) => {
+                if !desk_ref!(self).as_ref().is_some_and(|d|d.panel_apps(&self.screens)) {
+                    return Err("Panel applications require Playtronics on the configured dock output.".into());
+                }
                 let d = desk!(self).as_mut().ok_or("no desktop")?;
                 let labels = ctl::labels(&d.docks);
                 let i = d.docks.iter().zip(&labels).position(|(k, l)| k.app == app || l.eq_ignore_ascii_case(&app)).ok_or(format!("`{app}` is not docked"))?;
@@ -1343,13 +1940,24 @@ impl Ext for State {
                 let swapped = ctl::only(&mut d.docks, Some(i));
                 let k = d.docks[i].clone();
                 save_docks(&d.docks);
+                let side = usize::from(k.edge == ctl::Edge::Right);
+                d.last_panel[side] = k.app.clone();
+                let path = ctl::path().with_file_name(format!("last-{}", k.edge.name()));
+                if let Err(e) = std::fs::write(path, &k.app) {
+                    eprintln!("starwm: cannot remember panel selection: {e}");
+                }
+                // Reverse from the current position, sharing the existing timer.
+                let ticking = !d.slides.is_empty();
+                let from = slide_at(&d.slides, &k.app).unwrap_or(if k.shown { 1.0 } else { 0.0 });
+                // A rail switch can interrupt a slide on the same edge.
+                d.slides.retain(|app, _| !d.docks.iter().any(|other| other.edge == k.edge && other.app == *app));
                 let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
-                if running && !swapped {
+                if running && !swapped && (self.host.viewporter.is_some() || clear_edge(&self.screens, self.dock_screen(), k.edge)) {
                     // It slides there.
                     if let Some(d) = desk!(self).as_mut() {
-                        d.slides.insert(k.app.clone(), (Instant::now(), k.shown));
+                        d.slides.insert(k.app.clone(), (Instant::now(), from, k.shown));
                     }
-                    self.slide_run();
+                    if !ticking { self.slide_run(); }
                 }
                 if k.shown && !running && !k.run.is_empty() {
                     self.desk_run(&k.run);
@@ -1400,7 +2008,7 @@ impl Ext for State {
                     let g = self.bounds(s).map_or((0, 0, 0, 0), |g| (w.x + g.loc.x, w.y + g.loc.y, g.size.w, g.size.h));
                     let place = match docked(&w.shell) {
                         Some(_) => "docked".to_string(),
-                        None => (w.shell.workspace + 1).to_string(),
+                        None => (local(w.shell.workspace) + 1).to_string(),
                     };
                     format!("{}  {place:<6} {:<22} {:>5},{:<5} {:>4}x{:<4}  {}\n", w.shell.slot, app_of(s), g.0, g.1, g.2, g.3, title_of(s))
                 });
@@ -1413,9 +2021,7 @@ impl Ext for State {
             }
             Ask::WinClose(who) => {
                 let s = self.window_by(&who)?;
-                if let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &s) {
-                    w.toplevel.send_close();
-                }
+                motion::close(self, &s);
                 Ok(String::new())
             }
             Ask::WinWait { who, .. } => {
@@ -1424,7 +2030,7 @@ impl Ext for State {
             }
             Ask::WinMinimize(who) => {
                 let s = self.window_by(&who)?;
-                if self.desk_fixed(&s) {
+                if self.desk_docked(&s) {
                     return Err(format!("`{who}` is docked: `dock toggle` puts it away"));
                 }
                 self.desk_minimize(&s);
@@ -1432,7 +2038,7 @@ impl Ext for State {
             }
             Ask::WinMaximize { who, on } => {
                 let s = self.window_by(&who)?;
-                if self.desk_fixed(&s) {
+                if self.desk_docked(&s) {
                     return Err(format!("`{who}` is docked: undock it first"));
                 }
                 self.desk_show(&s);
@@ -1441,10 +2047,10 @@ impl Ext for State {
             }
             Ask::WinPin { who, on } => {
                 let s = self.window_by(&who)?;
-                if self.desk_fixed(&s) {
+                if self.desk_docked(&s) {
                     return Err(format!("`{who}` is docked, and so on every workspace"));
                 }
-                let now = desk_ref!(self).as_ref().map_or(0, |d| d.workspace);
+                let now = desk_ref!(self).as_ref().map_or(0, |d| d.views.on(self.monitor_for(&s)));
                 if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &s) {
                     let on = on.unwrap_or(!w.shell.pinned);
                     if on != w.shell.pinned {
@@ -1460,11 +2066,18 @@ impl Ext for State {
                     return Err(format!("there are {WORKSPACES} workspaces, and no {}", workspace + 1));
                 }
                 let s = self.window_by(&who)?;
-                if self.desk_fixed(&s) {
+                if self.desk_docked(&s) {
                     return Err(format!("`{who}` is docked, and so on every workspace"));
                 }
+                let output = self.monitor_for(&s);
+                let workspace = bank(desk_ref!(self).as_ref().ok_or("no desktop")?.views.on(output)) + workspace;
                 if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &s) {
                     (w.shell.pinned, w.shell.workspace) = (false, workspace);
+                }
+                if let Some(i) = desk_ref!(self).as_ref().and_then(|d|d.views.output(workspace)) {
+                    if self.monitor_for(&s) != i {
+                        self.desk_answer(ctl::Ask::WinOutput {who: who.clone(),name:self.screens[i].name.clone()})?;
+                    }
                 }
                 self.desk_hide();
                 self.desk_focus_top();
@@ -1472,7 +2085,10 @@ impl Ext for State {
             }
             Ask::WinSnap { who, part } => {
                 let s = self.window_by(&who)?;
-                if self.desk_fixed(&s) {
+                if desk_ref!(self).as_ref().is_some_and(|d| d.layout.managed(&s)) {
+                    return Err("use mode move, Super+drag or switch to floating first".into());
+                }
+                if self.desk_docked(&s) {
                     return Err(format!("`{who}` is docked: undock it first"));
                 }
                 self.desk_show(&s);
@@ -1481,7 +2097,7 @@ impl Ext for State {
                     return Ok(String::new());
                 }
                 self.desk_maximize(&s, Some(false));
-                let (x, y, w, h) = ctl::snap(&part, self.desk_work());
+                let (x, y, w, h) = ctl::snap(&part, self.room_for(self.monitor_for(&s)));
                 let framed = self.windows.iter().find(|w| w.toplevel.wl_surface() == &s).is_some_and(|w| w.shell.framed);
                 // The part is the frame's: the window is what is inside it.
                 let (t, foot) = if framed { (TITLE, FOOT) } else { (0, 0) };
@@ -1497,7 +2113,10 @@ impl Ext for State {
             }
             Ask::WinMove { who, at, size } => {
                 let s = self.window_by(&who)?;
-                if self.desk_fixed(&s) {
+                if desk_ref!(self).as_ref().is_some_and(|d| d.layout.managed(&s)) {
+                    return Err("use mode move, Super+drag or switch to floating first".into());
+                }
+                if self.desk_docked(&s) {
                     return Err(format!("`{who}` is docked: undock it first"));
                 }
                 let g = self.bounds(&s).map_or((0, 0), |g| (g.loc.x, g.loc.y));
@@ -1515,7 +2134,15 @@ impl Ext for State {
                 if let Some((x, y)) = at {
                     // The place is the frame's corner, as the readout has it.
                     self.place(&s, x - g.0, y + t - g.1);
+                    views::follow(self, &s);
                 }
+                Ok(String::new())
+            }
+            Ask::WorkspaceOn(n, name) => {
+                if n >= WORKSPACES { return Err("workspace must be 1–10".into()); }
+                let i = self.screens.iter().position(|o| o.name.eq_ignore_ascii_case(&name)).ok_or(format!("no output named {name}"))?;
+                let ws = desk_ref!(self).as_ref().ok_or("no desktop")?.views.on(i);
+                self.desk_slot(bank(ws) + n);
                 Ok(String::new())
             }
             Ask::Workspace(n) if n < WORKSPACES => {
@@ -1531,7 +2158,24 @@ impl Ext for State {
                 self.desk_clock(key, &value);
                 Ok(String::new())
             }
+            Ask::Pattern(name) => {
+                let d = desk_ref!(self).as_ref().ok_or("no desktop")?;
+                let Some(name) = name else {
+                    let selected = d.themes.rows[d.workspace].pattern;
+                    return Ok(pattern::NAMES.iter().enumerate().map(|(i, n)|
+                        format!("{} {n}\n", if i == selected { "*" } else { " " })).collect());
+                };
+                if d.scheme != settings::ID {
+                    return Err("This retro theme uses its own wallpaper.".into());
+                }
+                let i = pattern::parse(&name).ok_or_else(||format!("Unknown pattern: {}", pattern::NAMES.join(", ")))?;
+                self.desk_act(Act::Pattern(i), &layer);
+                Ok(String::new())
+            }
             Ask::Palette(name) => {
+                if desk_ref!(self).as_ref().is_some_and(|d| d.scheme != settings::ID) {
+                    return Err("This retro theme uses its own palette.".into());
+                }
                 let i = palette::NAMES.iter().position(|n| *n == name).ok_or(format!("no palette `{name}`: {}", palette::NAMES.join(", ")))?;
                 self.desk_act(Act::Palette(i), &layer);
                 Ok(String::new())
@@ -1542,10 +2186,19 @@ impl Ext for State {
                 let focus = self.keyboard.current_focus();
                 let focus = self.windows.iter().find(|w| focus.as_ref() == Some(w.toplevel.wl_surface())).map(|w| w.shell.slot);
                 if json {
+                    let mode = d.layout.modes[d.workspace].name();
+                    let preview = layout::preview(d);
+                    let launcher = d.launcher.is_some();
+                    let outputs = self.outputs_json();
+                    let grip = self.host.pointer_over.as_ref().and_then(|(surface, _)| match d.hits.get(&surface.id()) {
+                        Some(Hit::Sash(i)) if self.host.shape == Some(Shape::EwResize) => d.docks.get(*i),
+                        _ => None,
+                    }).map_or_else(|| "null".into(), |k| ctl::quote(&k.app));
                     return Ok(format!(
-                        "{{\"desktop\":\"playtronics\",\"palette\":{},\"workspace\":{},\"workspaces\":{WORKSPACES},\"scale\":{},\"screen\":[{},{}],\"work\":[{x},{y},{w},{h}],\"focus\":{},\"windows\":{},\"docks\":{}}}",
+                        "{{\"desktop\":{},\"outputs\":{outputs},\"mode\":\"{mode}\",\"launcher\":{launcher},\"drop_preview\":{preview},\"dock_grip\":{grip},\"palette\":{},\"workspace\":{},\"workspaces\":{WORKSPACES},\"scale\":{},\"screen\":[{},{}],\"work\":[{x},{y},{w},{h}],\"focus\":{},\"windows\":{},\"docks\":{}}}",
+                        ctl::quote(d.scheme),
                         ctl::quote(&d.pal_name),
-                        d.workspace + 1,
+                        local(d.workspace) + 1,
                         d.scale,
                         self.host.size.0,
                         self.host.size.1,
@@ -1555,9 +2208,11 @@ impl Ext for State {
                     ));
                 }
                 Ok(format!(
-                    "desktop    playtronics\npalette    {}\nworkspace  {} of {WORKSPACES}\nscale      {}\nscreen     {}x{}\nwork area  {x},{y} {w}x{h}\nfocus      {}\nwindows    {}\ndocked     {}\n",
+                    "desktop    {}\nmode       {}\npalette    {}\nworkspace  {} of {WORKSPACES}\nscale      {}\nscreen     {}x{}\nwork area  {x},{y} {w}x{h}\nfocus      {}\nwindows    {}\ndocked     {}\n",
+                    d.scheme,
+                    d.layout.modes[d.workspace].name(),
                     d.pal_name,
-                    d.workspace + 1,
+                    local(d.workspace) + 1,
                     d.scale,
                     self.host.size.0,
                     self.host.size.1,
@@ -1571,13 +2226,12 @@ impl Ext for State {
 
     /// A new window's slot and place.
     fn desk_adopt(&mut self, shell: &mut Shell) -> (i32, i32) {
-        let Some(d) = &desk!(self) else { return (0, 0) };
+        let Some(d) = &mut desk!(self) else { return (0, 0) };
+        // A reopened window can have the same surface ID but a new subsurface.
+        d.stack.clear();
         let taken: HashSet<char> = self.windows.iter().map(|w| w.shell.slot).collect();
         shell.slot = ('A'..='Z').find(|c| !taken.contains(c)).unwrap_or('Z');
-        shell.workspace = d.workspace;
-        let (wx, wy, ..) = self.desk_work();
-        let step = 28 * (self.windows.len() as i32 % 8);
-        (wx + 48 + step, wy + TITLE + 24 + step)
+        placement::adopt(self, shell)
     }
 
     /// A program says who draws its window's frame, or leaves it to us.
@@ -1585,7 +2239,6 @@ impl Ext for State {
         if let Some(w) = self.windows.iter_mut().find(|w| &w.toplevel == toplevel) {
             w.shell.decor = Some(ours);
         }
-        // While X's desktop is up, a program draws its own.
         let up = desk!(self).is_some();
         self.desk_frame(toplevel, ours && up);
     }
@@ -1632,9 +2285,12 @@ impl Ext for State {
 
     fn desk_palette(&mut self, name: &str) -> bool {
         let (Some(d), Some(pal)) = (&mut desk!(self), palette::named(name)) else { return false };
-        (d.pal, d.pal_name, d.dirty) = (pal, name.trim().to_lowercase(), true);
-        self.host.background = None;
-        self.paint_background();
+        d.pal_name = name.trim().to_lowercase();
+        if d.scheme != settings::ID {
+            return true;
+        }
+        d.pal = pal;
+        d.dirty = true;
         true
     }
 
@@ -1643,36 +2299,70 @@ impl Ext for State {
     fn desk_ground(&mut self) {
         let Some(d) = &mut desk!(self) else { return };
         let (w, h) = self.host.size;
-        let key = (w, h, (d.scale * 120.0) as u32, d.pal.desk, d.pal.line);
+        let key = (w, h, (d.scale * 120.0) as u32, 0, 0);
+        let colors = d.background_colors(&self.screens);
+        if colors != d.views.ground { d.ground = None; }
         if d.ground == Some(key) && self.host.background.is_some() {
             return;
         }
         let s = d.scale;
         let (bw, bh) = ((w as f32 * s).round() as i32, (h as f32 * s).round() as i32);
-        let Some(buf) = ShmBuf::new(&self.host.shm, &self.host.qh, bw, bh, bw * 4, wl_shm::Format::Xrgb8888 as u32) else { return };
+        let Some(stride) = bw.checked_mul(4) else { return };
+        let Some(buf) = ShmBuf::new(&self.host.shm, &self.host.qh, bw, bh, stride, wl_shm::Format::Xrgb8888 as u32) else { return };
         let px = unsafe { std::slice::from_raw_parts_mut(buf.ptr.cast::<u32>(), (bw * bh) as usize) };
-        px.fill(d.pal.desk);
-        let hair = (s.round() as i32).max(1);
-        let mut dot = |x: i32, y: i32, wide: i32, tall: i32| {
-            for yy in y.max(0)..(y + tall).min(bh) {
-                for xx in x.max(0)..(x + wide).min(bw) {
-                    px[(yy * bw + xx) as usize] = d.pal.line;
+        px.fill(0);
+        for &((sx,sy,sw,sh),desk,line,id,pattern) in &colors {
+            let scale = |n:i32| (n as f32*s).round() as i32;
+            let (x0,y0) = (scale(sx).clamp(0,bw),scale(sy).clamp(0,bh));
+            let (x1,y1) = (scale(sx+sw).clamp(x0,bw),scale(sy+sh).clamp(y0,bh));
+            for y in y0..y1 { px[(y*bw+x0) as usize..(y*bw+x1) as usize].fill(desk); }
+            if id != settings::ID {
+                if x1>x0 && y1>y0 {
+                    if let Some(pic)=themes::background(id,x1-x0,y1-y0,desk) {
+                        for (y,row) in (y0..y1).zip(pic.px.chunks_exact((x1-x0) as usize)) {
+                            px[(y*bw+x0) as usize..(y*bw+x1) as usize].copy_from_slice(row);
+                        }
+                    }
                 }
+                continue;
             }
-        };
-        // A dot every 24 units, and a cross every fifth: at 120.
-        for gy in (0..h).step_by(24) {
-            for gx in (0..w).step_by(24) {
-                let (x, y) = ((gx as f32 * s).round() as i32, (gy as f32 * s).round() as i32);
-                if gx % 120 == 0 && gy % 120 == 0 {
-                    let arm = (3.0 * s).round() as i32;
-                    dot(x - arm, y, 2 * arm + hair, hair);
-                    dot(x, y - arm, hair, 2 * arm + hair);
-                } else {
-                    dot(x, y, hair, hair);
+            let hair = (s.round() as i32).max(1);
+            let mut dot = |x: i32, y: i32, wide: i32, tall: i32| {
+                for yy in y.max(y0)..(y + tall).min(y1) {
+                    for xx in x.max(x0)..(x + wide).min(x1) {
+                        px[(yy * bw + xx) as usize] = line;
+                    }
+                }
+            };
+            if pattern != 0 {
+                let tile = pattern::Tile::new(pattern);
+                let (tw, th) = tile.size;
+                for ty in (0..sh).step_by(th as usize) {
+                    for tx in (0..sw).step_by(tw as usize) {
+                        for &(dx, dy) in &tile.ink {
+                            let (x,y) = (sx + tx + dx, sy + ty + dy);
+                            let (u,v) = (scale(x), scale(y));
+                            dot(u, v, (scale(x+1)-u).max(1), (scale(y+1)-v).max(1));
+                        }
+                    }
+                }
+                continue;
+            }
+            // A dot every 24 units, and a cross every fifth: at 120.
+            for gy in (0..sh).step_by(24) {
+                for gx in (0..sw).step_by(24) {
+                    let (x, y) = (scale(sx+gx), scale(sy+gy));
+                    if gx % 120 == 0 && gy % 120 == 0 {
+                        let arm = (3.0 * s).round() as i32;
+                        dot(x - arm, y, 2 * arm + hair, hair);
+                        dot(x, y - arm, hair, 2 * arm + hair);
+                    } else {
+                        dot(x, y, hair, hair);
+                    }
                 }
             }
         }
+        d.views.ground = colors;
         let root = &self.host.root;
         root.attach(Some(&buf.buffer), 0, 0);
         self.host.xdg_surface.set_window_geometry(0, 0, w, h);
@@ -1688,13 +2378,17 @@ impl Ext for State {
 
     /// The clock, and a theme being followed: looked at twice a second.
     fn desk_tick(&mut self) {
+        shot::tick(self);
+        notifications::tick(self);
         let Some(d) = &mut desk!(self) else { return };
         if d.ticked.elapsed() < Duration::from_millis(500) {
             return;
         }
         d.ticked = Instant::now();
+        recovery::tick(self);
+        let Some(d) = &mut desk!(self) else { return };
         // The docked programs are started once there is a display to give them.
-        if d.dock_start && !self.display_name.is_empty() {
+        if d.dock_start && d.panel_apps(&self.screens) && !self.display_name.is_empty() {
             d.dock_start = false;
             let runs: Vec<String> = d.docks.iter().filter(|k| k.shown && !k.run.is_empty() && !self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app))).map(|k| k.run.clone()).collect();
             for run in runs {
@@ -1717,6 +2411,7 @@ impl Ext for State {
         }
         let Some(d) = &mut desk!(self) else { return };
         d.waits = still;
+        if d.stats.poll() && d.views.shown.iter().any(|&ws|d.themes.rows[ws].scheme == settings::ID) { d.dirty = true; }
         let clock = clock::At::now().shown(&d.cfg);
         if clock != d.clock {
             (d.clock, d.dirty) = (clock, true);
@@ -1724,7 +2419,9 @@ impl Ext for State {
         let stamp = settings::stamp();
         if stamp != d.cfg_stamp {
             (d.cfg_stamp, d.cfg, d.dirty) = (stamp, settings::load(), true);
-            let name = d.cfg.palette.clone();
+            d.dock_output = dock_setting();
+            d.motion.reload();
+            let name = d.workspace_accent().to_owned();
             if name != d.pal_name {
                 self.desk_palette(&name);
             }
@@ -1741,15 +2438,14 @@ impl Ext for State {
 
     /// The modifier that moves and sizes windows.
     fn desk_command(&self) -> CommandKey {
-        desk_ref!(self).as_ref().map_or(CommandKey::Alt, |d| d.cfg.command_key)
+        desk_ref!(self).as_ref().map_or(CommandKey::Super, |d| d.cfg.command_key)
     }
 
-    /// Take the screen over from X's desktop, with the windows there are.
+    /// Start the native Wayland desktop.
     fn desk_enter(&mut self) {
         if desk!(self).is_some() {
             return;
         }
-        xwl::stop(self);
         if self._decoration.is_none() {
             self._decoration = Some(XdgDecorationState::new::<State>(&self.dh));
         }
@@ -1759,6 +2455,7 @@ impl Ext for State {
         let mut d = Desk::new(&self.host);
         d.dock_start = true;
         desk!(self) = Some(Box::new(d));
+        views::reconcile(self);
         self.keyboard.change_repeat_info(KEY_RATE, KEY_DELAY);
         if self.host.root_scale.is_none() {
             self.host.root_scale = self.host.fractional.as_ref().map(|f| f.get_fractional_scale(&self.host.root, &self.host.qh, ()));
@@ -1798,48 +2495,7 @@ impl Ext for State {
             self.desk_focus_top();
         }
         self.desk_mark();
-        eprintln!("starwm: Playtronics");
-    }
-
-    /// Give the screen back to X's desktop, and start it.
-    fn desk_leave(&mut self) {
-        if desk!(self).is_none() {
-            return;
-        }
-        self.desk_scale(1.0);
-        let mut theirs = Vec::new();
-        for w in &mut self.windows {
-            if std::mem::take(&mut w.shell.hidden) {
-                if let Some(m) = self.mirrors.get_mut(&w.toplevel.wl_surface().id()) {
-                    m.put(w.x, w.y);
-                }
-            }
-            w.shell.minimized = false;
-            if w.shell.framed {
-                theirs.push(w.toplevel.clone());
-            }
-        }
-        for t in theirs {
-            self.desk_resettle(&t);
-            self.desk_frame(&t, false);
-        }
-        desk!(self) = None;
-        if let Some(s) = self.host.root_scale.take() {
-            s.destroy();
-        }
-        self.output_size();
-        self.host.background = None;
-        self.paint_background();
-        self.host.root.commit();
-        let (Some(handle), name) = (self.loop_handle.clone(), self.display_name.clone()) else { return };
-        match xwl::start(self, &handle, &name) {
-            Ok(()) => {
-                if let (Some(x), false) = (&mut self.xwl, self.windows.is_empty()) {
-                    x.under = Some(Instant::now());
-                }
-            }
-            Err(e) => eprintln!("starwm: X desktop: {e}"),
-        }
+        eprintln!("starwm: Wayland desktop {}", self.choice);
     }
 
     /// Bring what is shown up to date with what is so.
@@ -1848,21 +2504,67 @@ impl Ext for State {
         if !d.dirty || !self.host.configured {
             return;
         }
+        if let Some(surface) = self.windows.iter().find(|w| w.shell.move_pending && !w.shell.hidden)
+            .map(|w| w.toplevel.wl_surface().clone()) {
+            views::follow(self, &surface);
+        }
+        views::reconcile(self);
+        let Some(d) = desk!(self).as_mut() else { return };
+        let scheme = starwm::scheme::find(&self.choice).unwrap_or_else(|| starwm::scheme::find(starwm::scheme::DEFAULT).unwrap());
+        d.choose_scheme(scheme.id);
+        let period = (scheme.id != settings::ID).then_some(scheme);
+        if d.scheme != scheme.id || d.pal_name != d.workspace_accent() {
+            d.pal_name = d.workspace_accent().to_owned();
+            d.scheme = scheme.id;
+            d.pal = period.map(themes::palette).unwrap_or_else(|| palette::named(&d.pal_name).unwrap_or(palette::PALETTES[0]));
+            for panel in &mut d.panels {
+                panel.bar_key.clear();
+                panel.dock_key.clear();
+            }
+            for frame in d.frames.values_mut() {
+                frame.key.clear();
+                frame.foot_key.clear();
+            }
+            d.menu.hide();
+            d.menu_key.clear();
+        }
+        if d.views.ground != d.background_colors(&self.screens) {
+            self.paint_background();
+        }
+        let Some(d) = desk!(self).as_mut() else { return };
         d.dirty = false;
         self.docks_settle();
+        if self.keyboard.current_focus().is_some_and(|surface| self.desk_docked(&surface))
+            && desk_ref!(self).as_ref().is_some_and(|d| !d.panel_apps(&self.screens)) {
+            self.desk_focus_top();
+        }
+        layout::arrange(self);
         self.events_say();
         let Some(d) = desk!(self).as_mut() else { return };
         let host = &self.host;
-        let (sw, sh) = host.size;
-        let (pal, s) = (d.pal, d.scale);
+        let dock = dock_output(&self.screens, &d.dock_output);
+        let (sx, sy, sw, sh) = self.screens[dock].rect;
+        let s = self.screens[dock].scale as f32;
+        let looks: Vec<_> = d.views.shown.iter().map(|&ws|d.look(ws)).collect();
+        d.panels.resize_with(self.screens.len(), || Panel::new(host));
+        for (i, panel) in d.panels.iter_mut().enumerate() {
+            if let Some(sc) = looks[i].0 {
+                if panel.shell.as_ref().map(|v| v.id) != Some(sc.id) {
+                    panel.shell = Some(themes::Shell::new(sc.id));
+                }
+            }
+        }
+        let pal = looks[dock].1;
         let focus = self.keyboard.current_focus().filter(|f| f.is_alive());
-        let drag = self.drag.as_ref().map(|g| (g.surface.id(), g.edges.is_some()));
 
         // Which windows are away, and which one is told it is in focus.
+        let mut changed = Vec::new();
         for w in &mut self.windows {
             let surface = w.toplevel.wl_surface();
-            let hidden = w.shell.minimized || (!w.shell.pinned && w.shell.workspace != d.workspace);
+            let hidden = w.shell.minimized || (docked(&w.shell).is_some() && !d.panel_apps(&self.screens)) || (!w.shell.pinned && !d.views.visible(w.shell.workspace))
+                || d.layout.parked.contains(&w.toplevel.wl_surface().id());
             if hidden != w.shell.hidden {
+                changed.push(surface.clone());
                 w.shell.hidden = hidden;
                 if let Some(m) = self.mirrors.get_mut(&surface.id()) {
                     let (x, y) = if hidden { (AWAY, AWAY) } else { (w.x, w.y) };
@@ -1886,26 +2588,35 @@ impl Ext for State {
 
         // Each window's frame.
         let mut live = HashSet::new();
-        let mut focused: Option<(char, String, String)> = None;
-        let mut entries = Vec::new();
-        let mut occupied = [false; WORKSPACES];
-        for w in &self.windows {
+        let mut focused = vec![None; self.screens.len()];
+        let mut entries: Vec<Vec<Entry>> = self.screens.iter().map(|_| Vec::new()).collect();
+        let mut occupied = [false; SLOTS];
+        let mut clamped = Vec::new();
+        for (index, w) in self.windows.iter().enumerate() {
             let surface = w.toplevel.wl_surface();
             let id = surface.id();
             live.insert(id.clone());
             let title = title_of(surface);
             let active = focus.as_ref() == Some(surface);
-            occupied[w.shell.workspace.min(WORKSPACES - 1)] = true;
             let fixed = docked(&w.shell).is_some();
-            if !fixed && (w.shell.pinned || w.shell.workspace == d.workspace) {
-                entries.push(Entry { slot: w.shell.slot, title: if title.is_empty() { "Untitled".into() } else { title.clone() }, focused: active, minimized: w.shell.minimized });
+            if !fixed {occupied[w.shell.workspace] = true;}
+            let output = if fixed {dock} else if w.shell.pinned {self.monitor_for(surface)}
+                else {d.views.output(w.shell.workspace).unwrap_or(dock)};
+            let (period,pal) = looks[output];
+            if !fixed && (w.shell.pinned || d.views.visible(w.shell.workspace)) {
+                let app=if period.is_some() { app_of(surface) } else { String::new() };
+                if let Some(shell)=d.panels[output].shell.as_mut().filter(|_|period.is_some()){shell.cache_icon(&app);}
+                entries[output].push(Entry { app, slot: w.shell.slot, title: if title.is_empty() { "Untitled".into() } else { title.clone() }, focused: active, minimized: w.shell.minimized });
             }
             let (maximized, fullscreen) =
                 w.toplevel.with_pending_state(|st| (st.states.contains(xdg_toplevel_state::Maximized), st.states.contains(xdg_toplevel_state::Fullscreen)));
+            let maximized = d.pending_resize.get(&id).map_or(maximized, |p| p.3);
             let g = geometry(surface).or_else(|| {
                 let (w, h) = self.mirrors.get(&id)?.size;
                 Some(smithay::utils::Rectangle::new((0, 0).into(), (w, h).into()))
             });
+            // A departing window keeps its last frame until it slides out.
+            if w.shell.hidden && d.motion.leaving(&id) { continue; }
             // Nothing drawn yet, nothing to frame.
             let drawn = self.mirrors.get(&id).is_some_and(|m| m.size.0 > 0);
             let Some(g) = g.filter(|_| drawn).filter(|g| g.size.w > 0 && g.size.h > 0 && !w.shell.hidden && !fullscreen) else {
@@ -1914,32 +2625,71 @@ impl Ext for State {
                 }
                 continue;
             };
-            let (x, y, ww, wh) = (w.x + g.loc.x, w.y + g.loc.y, g.size.w, g.size.h);
-            let size = format!("{ww} × {wh}");
+            let (x,y)=(w.x+g.loc.x,w.y+g.loc.y);
+            let (ww,wh)=d.layout.size(surface).unwrap_or((g.size.w,g.size.h));
+            let s = self.screens[select(&self.screens, (x, y, ww, wh))].scale as f32;
             if active {
-                focused = Some((w.shell.slot, title.clone(), size.clone()));
+                focused[output] = Some(title.clone());
             }
             let f = d.frames.entry(id.clone()).or_insert_with(|| Frame::new(host, surface.clone()));
-            let b = if maximized { 0 } else { 1 };
-            let t = if w.shell.framed && !fixed { TITLE } else { 0 };
+            let decorated = w.shell.framed && !fixed;
+            let theme_id = period.map_or(settings::ID, |sc| sc.id);
+            let retro_frame = decorated && period.is_some();
+            let (b,right,foot) = if maximized { (0,0,0) } else if retro_frame {
+                d.panels[output].shell.as_ref().unwrap().margins(active)
+            } else { (1,1,if decorated {FOOT}else{1}) };
+            let t = if !decorated { 0 } else {
+                match theme_id {
+                    "win311"|"win98"|"winnt4" => 23-b,
+                    "winxp"|"win7" => 30-b,
+                    "leopard" => 22-b,
+                    _ => d.panels[output].shell.as_ref().filter(|sh|sh.id==theme_id).and_then(|sh|sh.caption_height(ww+b+right,maximized,active)).map_or(TITLE,|h|h-b),
+                }
+            };
+            // Drag samples bypass desk_spot. Resolve the actual frame trim
+            // before publishing either the client or the title to the host.
+            let y = if fixed {
+                y
+            } else {
+                let screen = self.screens[output].rect;
+                let top = themes::room(theme_id, screen).1;
+                let bounded = placement::below_panel(screen.1, top, y, t + b);
+                if bounded != y {
+                    clamped.push((index, bounded - g.loc.y));
+                }
+                bounded
+            };
             f.fixed = fixed;
             // One that is docked is part of the desktop, not a window in focus.
-            let edge = if active && !fixed { pal.acc } else { pal.line };
-            let foot = if t > 0 && b > 0 { FOOT } else { b };
-            f.outer = (x - b, y - t - b, ww + 2 * b, wh + t + b + foot);
+            let edge = if active && !fixed && period.is_some() { pal.acc } else { pal.line };
+            f.outer = (x - b, y - t - b, ww + b + right, wh + t + b + foot);
+            let glass = period.filter(|_| !fixed && !maximized).map(|sc| sc.id);
+            themes::update_shadow(&mut f.shadow, host, glass, f.outer, active);
+            // A moving panel has no independent frame surfaces. In particular,
+            // never remap a one-pixel divider at its resting position while
+            // the client is still cropped by the slide transform.
+            if docked(&w.shell).is_some_and(|app| d.slides.contains_key(app)) {
+                f.hide();
+                continue;
+            }
+            let mark_rect = if fixed { (x, y, ww, wh) } else { f.outer };
+            f.focus_marks(host, mark_rect, s, (active && period.is_none()).then_some(pal.acc));
             if t > 0 {
-                // A window being moved says where it is, not how large.
-                let readout = match &drag {
-                    Some((moving, false)) if *moving == id => format!("X {x}  Y {}", y - t),
-                    _ => size,
-                };
+                // Pure translation can reuse the entire title buffer.
                 let on = |from: &Option<(HostId, Act)>| from.as_ref().filter(|(h, _)| *h == f.title.id()).map(|(_, a)| *a);
                 let (hover, pressed) = (on(&d.hover), on(&d.press));
-                let key = format!("{ww}|{b}|{active}|{}|{}|{maximized}|{title}|{readout}|{hover:?}|{pressed:?}|{}|{s}", w.shell.slot, w.shell.pinned, pal.name.len() as u32 ^ pal.acc ^ pal.panel);
+                let key = format!("{theme_id}|{ww}|{b}|{active}|{}|{}|{maximized}|{title}|{hover:?}|{pressed:?}|{}|{s}", w.shell.slot, w.shell.pinned, pal.name.len() as u32 ^ pal.acc ^ pal.panel);
                 if key != f.key {
-                    let info = Title { text: &title, readout: &readout, slot: w.shell.slot, focused: active, pinned: w.shell.pinned, maximized, hover, pressed, edge: b };
-                    let (cv, zones) = draw_title(&pal, s, ww + 2 * b, &info);
-                    f.title.show(host, &cv, ww + 2 * b, t + b);
+                    let info = Title { text: &title, focused: active, pinned: w.shell.pinned, maximized, hover, pressed, edge: b };
+                    let (cv, zones) = match period {
+                        Some(sc) => d.panels[output].shell.as_ref()
+                            .and_then(|shell| shell.windows_title(s, ww + b + right, t + b, &info, &app_of(surface))
+                                .or_else(||shell.period_title(s,ww+b+right,t+b,&info,&app_of(surface)))
+                                .or_else(|| shell.glass_title(s, ww + b + right, &info)))
+                            .unwrap_or_else(|| themes::title(sc, &pal, s, ww + b + right, &info)),
+                        None => draw_title(&pal, s, ww + b + right, &info),
+                    };
+                    f.title.show(host, &cv, ww + b + right, t + b);
                     (f.zones, f.key) = (zones, key);
                 }
                 f.title.put(x - b, y - t - b);
@@ -1954,36 +2704,63 @@ impl Ext for State {
                 }
             }
             if b > 0 {
-                f.left.solid(host, edge, 1, wh);
-                f.left.put(x - 1, y);
-                f.right.solid(host, edge, 1, wh);
-                f.right.put(x + ww, y);
-                if foot > b {
-                    let key = format!("{ww}|{active}|{s}|{}", pal.acc ^ pal.panel ^ pal.line);
+                if retro_frame {
+                    let key = format!("{theme_id}|{ww}|{wh}|{active}");
                     if key != f.foot_key {
-                        f.bottom.show(host, &draw_foot(&pal, s, ww + 2, active), ww + 2, FOOT);
-                        f.foot_key = key;
+                        if let Some([left,side,bottom]) = d.panels[output].shell.as_ref().and_then(|sh|sh.borders(ww+b+right,wh,t+b,active)){
+                            f.left.show(host,&left,b,wh);
+                            f.right.show(host,&side,right,wh);
+                            f.bottom.show(host,&bottom,ww+b+right,foot);
+                        } else {
+                            f.left.solid(host,edge,b,wh);
+                            f.right.solid(host,edge,right,wh);
+                            f.bottom.solid(host,edge,ww+b+right,foot);
+                        }
+                        f.foot_key=key;
                     }
+                    f.left.put(x-b,y);
+                    f.right.put(x+ww,y);
+                    f.bottom.put(x-b,y+wh);
                 } else {
-                    f.bottom.solid(host, edge, ww + 2, 1);
-                    f.foot_key.clear();
+                    f.left.solid(host, edge, 1, wh);
+                    f.left.put(x - 1, y);
+                    f.right.solid(host, edge, 1, wh);
+                    f.right.put(x + ww, y);
+                    if foot > b {
+                        let key = format!("{ww}|{active}|{s}|{}", pal.acc ^ pal.panel ^ pal.line);
+                        if key != f.foot_key {
+                            let bottom = match period {
+                                Some(sc) => themes::foot(sc,&pal,s,ww+2,active),
+                                None => draw_foot(&pal,s,ww+2,active),
+                            };
+                            f.bottom.show(host, &bottom, ww + 2, FOOT);
+                            f.foot_key = key;
+                        }
+                    } else {
+                        f.bottom.solid(host, edge, ww + 2, 1);
+                        f.foot_key.clear();
+                    }
+                    f.bottom.put(x - 1, y + wh);
                 }
-                f.bottom.put(x - 1, y + wh);
                 if fixed {
                     // Only the lines that are not at the screen's own edge.
                     f.bottom.hide();
-                    if y <= BAR {
+                    if y <= sy + BAR {
                         f.title.hide();
                     }
-                    if x <= 0 {
+                    if x <= sx {
                         f.left.hide();
                     }
-                    if x + ww >= sw {
+                    if x + ww >= sx + sw {
                         f.right.hide();
                     }
                 }
-                f.grip.solid(host, 0, f.outer.2 + 2 * GRIP, f.outer.3 + 2 * GRIP);
-                f.grip.put(f.outer.0 - GRIP, f.outer.1 - GRIP);
+                if fixed {
+                    f.grip.hide();
+                } else {
+                    f.grip.solid(host, 0, f.outer.2 + 2 * GRIP, f.outer.3 + 2 * GRIP);
+                    f.grip.put(f.outer.0 - GRIP, f.outer.1 - GRIP);
+                }
             } else {
                 for l in [&mut f.left, &mut f.right, &mut f.bottom, &mut f.grip] {
                     l.hide();
@@ -1991,98 +2768,146 @@ impl Ext for State {
                 f.foot_key.clear();
             }
         }
+        for (index, y) in clamped {
+            let w = &mut self.windows[index];
+            w.y = y;
+            w.shell.move_pending = true;
+            changed.push(w.toplevel.wl_surface().clone());
+        }
+        d.pending_resize.retain(|id, _| live.contains(id));
         d.frames.retain(|id, _| live.contains(id));
+        d.input_regions.retain(|id, _| self.mirrors.contains_key(id));
 
         // The bar.
         let on = |from: &Option<(HostId, Act)>, layer: &Layer| from.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
-        let hover = on(&d.hover, &d.bar);
-        let in_bar: Vec<(String, bool)> = d.docks.iter().map(|k| (k.app.clone(), k.shown)).collect();
-        let key = format!("{in_bar:?}|{sw}|{s}|{}|{occupied:?}|{focused:?}|{}|{:?}|{hover:?}|{:?}|{}", d.workspace, self.windows.len(), d.clock, (d.menu_open, d.menu_clock), pal.acc ^ pal.panel ^ pal.fg);
-        if key != d.bar_key {
+        for (i,(panel, screen)) in d.panels.iter_mut().zip(&self.screens).enumerate() {
+            let workspace = d.views.on(i);
+            let (period,pal) = looks[i];
+            let focused = &focused[i];
+            let entries = &mut entries[i];
+            entries.sort_by_key(|e| e.slot);
+            let (sx, sy, sw, sh) = screen.rect;
+            let s = screen.scale as f32;
+            let mode_label = d.layout.label(workspace, &screen.name);
+            let occupied = std::array::from_fn(|n| occupied[bank(workspace) + n]);
+            let workspace = local(workspace);
+            let hover = on(&d.hover, &panel.bar);
+            let key = format!(
+                "{sw}|{s}|{:?}|{}|{occupied:?}|{focused:?}|{}|{:?}|{hover:?}|{:?}|{}",
+                mode_label,
+                workspace,
+                d.stats.revision,
+                d.clock,
+                (d.menu_open, d.menu_kind, d.menu_output),
+                pal.acc ^ pal.panel ^ pal.fg
+            );
             let info = Bar {
-                docks: &in_bar,
-                workspace: d.workspace,
+                mode: mode_label,
+                workspace,
                 occupied,
-                focus: focused.as_ref().map(|(slot, title, size)| (*slot, title.as_str(), size.as_str())),
-                windows: self.windows.len(),
+                focus: focused.as_deref(),
+                stats: &d.stats,
+                monitor_open: d.menu_open && d.menu_kind == Act::Monitor && self.screens.get(d.menu_output) == Some(screen),
                 clock: &d.clock,
                 hover,
-                menu: d.menu_open && !d.menu_clock,
-                clock_menu: d.menu_open && d.menu_clock,
+                menu: i == d.menu_output && d.menu_open && d.menu_kind == Act::Menu,
+                clock_menu: i == d.menu_output && d.menu_open && d.menu_kind == Act::Clock,
             };
-            let (cv, zones) = draw_bar(&pal, s, sw, &info);
-            d.bar.show(host, &cv, sw, BAR);
-            (d.bar_zones, d.bar_key) = (zones, key);
-        }
-        d.bar.put(0, 0);
+            if let Some(sc) = period {
+                let mut shell = panel.shell.take().filter(|v|v.id==sc.id).unwrap_or_else(||themes::Shell::new(sc.id));
+                let hot = hover.or_else(||on(&d.hover,&panel.dock));
+                let press = on(&d.press,&panel.bar).or_else(||on(&d.press,&panel.dock))
+                    .or_else(|| (d.menu_open && d.menu_output == i && d.menu_kind == Act::Programs).then_some(Act::Programs));
+                shell.sync(host,panel,screen,&pal,&info,entries,hot,press);
+                panel.shell=Some(shell);
+                continue;
+            }
+            if panel.shell.take().is_some() {
+                panel.bar_key.clear();
+                panel.dock_key.clear();
+            }
+            if key != panel.bar_key {
+                let (cv,zones) = draw_bar(&pal,s,sw,&info);
+                panel.bar.show(host, &cv, sw, BAR);
+                (panel.bar_zones, panel.bar_key) = (zones, key);
+            }
+            panel.bar.put(sx, sy);
 
-        // The dock.
-        entries.sort_by_key(|e| e.slot);
-        let (hover, pressed) = (on(&d.hover, &d.dock), on(&d.press, &d.dock));
-        let launch: Vec<String> = d.cfg.dock.iter().map(|(name, _)| name.to_uppercase()).collect();
-        let mut key = format!("{s}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
-        for e in &entries {
-            key.push_str(&format!("|{}{}{}{}", e.slot, e.focused, e.minimized, e.title));
+            // The dock.
+            let (hover, pressed) = (on(&d.hover, &panel.dock), on(&d.press, &panel.dock));
+            let launch: Vec<String> = d.cfg.dock.iter().map(|(name, _)| name.to_uppercase()).collect();
+            let mut key = format!("{workspace}|{sw}|{s}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
+            for e in entries.iter() {
+                key.push_str(&format!("|{}{}{}{}", e.slot, e.focused, e.minimized, e.title));
+            }
+            if key != panel.dock_key {
+                let (cv,w,zones) = draw_dock(&pal,s,&launch,entries,hover,pressed);
+                panel.dock.show(host, &cv, w, DOCK);
+                (panel.dock_zones, panel.dock_key, panel.dock_w) = (zones, key, w);
+            }
+            // Centred on the screen; it lies over what is docked once it is wide enough.
+            panel.dock.put(sx + (sw - panel.dock_w).max(0) / 2, sy + sh - DOCK - DOCK_GAP);
         }
-        if key != d.dock_key {
-            let (cv, w, zones) = draw_dock(&pal, s, &launch, &entries, hover, pressed);
-            d.dock.show(host, &cv, w, DOCK);
-            (d.dock_zones, d.dock_key, d.dock_w) = (zones, key, w);
-        }
-        // Centred on the screen; it lies over what is docked once it is wide enough.
-        d.dock.put((sw - d.dock_w) / 2, sh - DOCK - DOCK_GAP);
-
-        // A handle on the inner edge of each docked program that is up.
-        let running = |app: &str| self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
-        let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| (k.shown || slide_at(&d.slides, &k.app).is_some()) && running(&k.app)).collect();
-        let beside = tall((sw, sh), &d.docks);
+        // Open panels carry their tabs. Closed panels leave a button at the screen edge.
+        let panels_enabled = d.panel_apps(&self.screens);
+        let running = |app: &str| panels_enabled && self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
+        let up: Vec<&ctl::Dock> =
+            d.docks.iter().filter(|k| (k.shown || d.slides.contains_key(&k.app)) && running(&k.app)).collect();
+        let (_, top, _, height) = tall((sw, sh), &d.docks);
+        let beside = (sx, sy + top, sw, height);
         let mut shown = ctl::layout(&up, beside).1;
-        slid(&mut shown, &d.docks, &d.slides);
+        d.slide_offsets = slid(&mut shown, &d.docks, &d.slides);
         // The rails: as wide as what is docked above them, or as their icons.
         for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
             let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
             let (layer, was, zones) = &mut d.rails[side];
-            if items.is_empty() {
+            if !panels_enabled || items.is_empty() {
                 layer.hide();
                 was.clear();
                 zones.clear();
                 continue;
             }
-            let above = shown.iter().filter(|c| items.iter().any(|i| i.1 == c.0)).map(|c| c.1 .2).max().unwrap_or(0);
+            // Follow the visible edge instead of keeping a full-width rail
+            // and snapping its border back on the last frame.
+            let above = shown.iter().filter(|c| items.iter().any(|i| i.1 == c.0))
+                .map(|(app, cell)| cell.2 - d.slide_offsets.get(app).copied().unwrap_or(0).abs())
+                .max().unwrap_or(0);
             let w = above.max(rail_width(items.len()));
             let hover = d.hover.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
-            let key = format!("{s}|{w}|{items:?}|{hover:?}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
+            let sliding = items.iter().any(|(_, app, _)| d.slides.contains_key(*app));
+            let key = format!("{s}|{w}|{items:?}|{hover:?}|{sliding}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
             if key != *was {
-                let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover);
+                let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover, sliding);
                 layer.show(host, &cv, w, RAIL);
                 (*zones, *was) = (at, key);
             }
-            layer.put(if side == 0 { 0 } else { sw - w }, sh - RAIL);
+            layer.put(sx + if side == 0 { 0 } else { sw - w }, sy + sh - RAIL);
         }
-        let mut kept = HashSet::new();
         d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
         let mut edged = HashSet::new();
-        for (i, k) in d.docks.iter().enumerate() {
-            let (cell, out) = match (shown.iter().find(|c| c.0 == k.app), k.shown) {
-                (Some(c), _) => (c.1, true),
-                // Put away, or asked for and not there yet: its icon in the
-                // rail is what brings it out.
-                (None, _) => continue,
+        for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
+            let Some(i) = ctl::tab_target(&d.docks, edge, &d.last_panel[side], running).filter(|_|panels_enabled) else {
+                d.handles[side] = None;
+                continue;
             };
+            let k = &d.docks[i];
+            let visible = shown.iter().find(|c| c.0 == k.app);
+            let cell = visible.map_or(beside, |c| c.1);
+            let out = visible.is_some();
             let x = match (k.edge, out) {
                 (ctl::Edge::Left, true) => cell.0 + cell.2,
                 (ctl::Edge::Left, false) => beside.0,
                 (ctl::Edge::Right, true) => cell.0 - HANDLE_W,
                 (ctl::Edge::Right, false) => beside.0 + beside.2 - HANDLE_W,
             };
-            kept.insert(k.app.clone());
-            let (layer, was) = d.handles.entry(k.app.clone()).or_insert_with(|| (Layer::new(host), String::new()));
+            let (layer, was, fade) = d.handles[side].get_or_insert_with(|| (Layer::panel_layer(host), String::new(), TabFade::default()));
             let hover = d.hover.as_ref().is_some_and(|(h, _)| *h == layer.id());
+            let highlight = fade.sample(Instant::now(), hover, d.motion.enabled && self.loop_handle.is_some());
             // The arrow is for where a press sends it, also on its way there.
-            let (out, still) = (k.shown, out && slide_at(&d.slides, &k.app).is_none());
-            let key = format!("{s}|{out}|{hover}|{:?}|{}", k.edge, pal.acc ^ pal.panel ^ pal.line);
+            let (out, still) = (k.shown, out && !d.slides.contains_key(&k.app));
+            let key = format!("{s}|{out}|{highlight}|{:?}|{pal:?}", k.edge);
             if key != *was {
-                layer.show(host, &draw_handle(&pal, s, k.edge, out, hover), HANDLE_W, HANDLE_H);
+                layer.show(host, &draw_handle(&pal, s, k.edge, out, highlight), HANDLE_W, HANDLE_H);
                 *was = key;
             }
             layer.put(x, cell.1 + (cell.3 - HANDLE_H) / 2);
@@ -2092,35 +2917,106 @@ impl Ext for State {
                 edged.insert(k.app.clone());
                 let sash = d.sashes.entry(k.app.clone()).or_insert_with(|| Layer::new(host));
                 sash.solid(host, 0, SASH, cell.3);
-                if !d.sash.is_some_and(|(n, ..)| n == i) {
+                if !d.sash.as_ref().is_some_and(|drag| drag.index == i) {
                     let inner = if k.edge == ctl::Edge::Left { cell.0 + cell.2 } else { cell.0 };
                     sash.put(inner - SASH / 2, cell.1);
                 }
                 d.hits.insert(sash.id(), Hit::Sash(i));
             }
         }
-        d.handles.retain(|app, _| kept.contains(app));
         d.sashes.retain(|app, _| edged.contains(app));
 
+        let pal = d.pal;
         // The menu, under what it opens from.
         if d.menu_open {
+            let i = d.menu_output.min(self.screens.len() - 1);
+            let (sx, sy, sw, _) = self.screens[i].rect;
+            let s = self.screens[i].scale as f32;
             let hover = on(&d.hover, &d.menu);
-            let key = format!("{s}|{hover:?}|{}|{}|{}|{:?}|{:?}", d.pal_name, pal.acc ^ pal.panel ^ pal.fg, d.menu_clock, d.clock, (d.cfg.hours12, d.cfg.seconds, &d.cfg.date));
+            let system = d.menu_kind == Act::Monitor;
+            let scope = (d.menu_kind == Act::Menu).then_some((d.workspace, d.menu_scope));
+            let mut width = if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
+                else if d.scheme == settings::ID { DESK_MENU_W } else { RETRO_MENU_W };
+            let key = format!("{s}|{hover:?}|{pal:?}|{scope:?}|{:?}|{:?}|{:?}|{}", d.menu_kind, d.clock,
+                (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if system { d.stats.revision } else { 0 });
+            let key=if d.menu_kind==Act::Tasks {format!("{key}{:?}",d.panels[i].shell.as_ref().map(|s|&s.windows))} else {key};
             if key != d.menu_key {
-                let sections = if d.menu_clock { clock_menu(&d.cfg, &clock::At::now()) } else { desk_menu(&d.pal_name) };
-                let (cv, h, zones) = draw_menu(&pal, s, &sections, hover);
-                d.menu.show(host, &cv, MENU_W, h);
+                let (cv, h, zones) = if system {
+                    monitor::details(&d.stats, &pal, s)
+                } else if let Some(shell)=d.panels[i].shell.as_ref().filter(|_|matches!(d.menu_kind,Act::DesktopMenu|Act::MacMenu(_)|Act::Category(_)|Act::Programs|Act::Tasks|Act::Places|Act::Spaces|Act::SessionMenu|Act::Group(_))) {
+                    shell.popup(d.menu_kind,local(d.workspace),&pal,s,hover,self.screens[i].rect.3-64)
+                } else {
+                    let sections = if d.menu_kind == Act::Clock {
+                        clock_menu(&d.cfg, &clock::At::now())
+                    } else {
+                        let selected = d.themes.rows[d.workspace].pattern;
+                        let mut sections = desk_menu(&d.pal_name, d.scheme, selected);
+                        if d.menu_scope == workspaces::Scope::All {
+                            let mixed_scheme = d.themes.rows.iter().any(|t| t.scheme != d.scheme);
+                            let mixed_accent = d.themes.rows.iter().any(|t| t.accent.as_deref().unwrap_or(&d.cfg.palette) != d.pal_name);
+                            let mixed_pattern = d.themes.rows.iter().any(|t| t.pattern != selected);
+                            for ((head, rows), mixed) in sections.iter_mut().zip([mixed_scheme, mixed_accent, mixed_pattern]) {
+                                if mixed {
+                                    *head = match *head { "DESKTOP" => "DESKTOP · MIXED", "PATTERN" => "PATTERN · MIXED", _ => "ACCENT · MIXED" };
+                                    for (_, on, _) in rows { *on = false; }
+                                }
+                            }
+                        }
+                        sections
+                    };
+                    if let Some(shell)=&d.panels[i].shell {
+                        let mut rows=Vec::new();
+                        if let Some((ws,current))=scope {
+                            for (name,value) in [(format!("Workspace {}",local(ws)+1),workspaces::Scope::Current),("All workspaces".into(),workspaces::Scope::All)]{
+                                rows.push((name,value==current,Act::ThemeScope(value)));
+                            }
+                        }
+                        for (_,items) in &sections{rows.extend(items.iter().cloned());}
+                        shell.menu_rows(if scope.is_some(){"Appearance"}else{"Clock"},&rows,s,hover,self.screens[i].rect.3-64)
+                    }else{draw_menu(&pal, s, &sections, hover, scope)}
+                };
+                width=(cv.w as f32/s).round() as i32;
+                // The unused area around a cascading menu must not eat desktop clicks.
+                if let Some(rects)=d.panels[i].shell.as_ref().and_then(|shell|shell.menu_input(d.menu_kind,width,h)){
+                    let region=host.compositor.create_region(&host.qh,());
+                    for (x,y,w,h) in rects{region.add(x,y,w,h);}
+                    d.menu.surface.set_input_region(Some(&region));region.destroy();
+                }else{d.menu.surface.set_input_region(None);}
+                d.menu.show(host, &cv, width, h);
                 (d.menu_zones, d.menu_key) = (zones, key);
             }
-            let x = if d.menu_clock { sw - MENU_W - 5 } else { d.bar_zones.iter().find(|z| z.1 == Act::Menu).map_or(8, |z| z.0 .0 as i32) };
-            d.menu.put(x, BAR + 4);
-        } else if !d.menu_key.is_empty() {
+            let x = if d.menu_kind == Act::Clock {
+                sw - width - 5
+            } else {
+                d.panels[i].bar_zones.iter().find(|z| z.1 == d.menu_kind).map_or(8, |z| {
+                    z.0.0 as i32 + if system { (z.0.2 as i32 - width) / 2 } else { 0 }
+                })
+            };
+            if let Some(shell)=&d.panels[i].shell {
+                let (_,width,height)=d.menu.picture.unwrap_or((0,width,0));
+                let (mx,my)=shell.anchor(self.screens[i].rect,width,height,d.menu_kind);
+                let mx=if matches!(shell.id,"macos9"|"leopard"|"hoary") {
+                    d.panels[i].bar_zones.iter().find(|z|z.1==d.menu_kind).map_or(mx,|z|sx+(z.0.0 as i32).clamp(0,(sw-width).max(0)))
+                }else{mx};
+                if d.menu_kind==Act::DesktopMenu {
+                    let sh=self.screens[i].rect.3;
+                    let (x,y)=d.menu_at;
+                    d.menu.put(x.clamp(sx,sx+(sw-width).max(0)),(if y+height>sy+sh{y-height}else{y}).clamp(sy,sy+(sh-height).max(0)));
+                }else{d.menu.put(mx,my);}
+            } else {d.menu.put(sx + x.clamp(0, (sw - width).max(0)), sy + BAR + 4);}
+        } else {
+            // A repeat click can invalidate the paint cache while the surface
+            // is still mapped. Layer::hide checks the actual mapping.
             d.menu.hide();
+            d.menu_zones.clear();
             d.menu_key.clear();
         }
 
         // The launcher, over everything, and what dims the rest.
         if let Some(l) = &d.launcher {
+            let output = d.placement.index(&self.screens, d.placement.launcher.as_deref());
+            let (sx, sy, sw, sh) = self.screens[output].rect;
+            let s = self.screens[output].scale as f32;
             let hover = match on(&d.hover, &d.launch) {
                 Some(Act::Pick(i)) => Some(i),
                 _ => None,
@@ -2134,43 +3030,73 @@ impl Ext for State {
                 d.launch_key = key;
             }
             d.scrim.solid(host, 0x5900_0000, sw, sh);
-            d.scrim.put(0, 0);
-            d.launch.put((sw - w) / 2, (sh / 5).max(BAR + 24));
+            d.scrim.put(sx, sy);
+            d.launch.put(sx + (sw - w) / 2, sy + (sh / 5).max(BAR + 24));
         } else if !d.launch_key.is_empty() {
             d.launch.hide();
             d.scrim.hide();
             d.launch_key.clear();
         }
 
-        // The order of it all: windows with their frames, the bar and the
-        // dock over them, and over those a window that has the whole screen.
+        // Raising a window or scrolling a strip must never raise it above
+        // the anchored panels. Keep each panel and its frame together.
         let mut order: Vec<(HSub, HSurface)> = Vec::new();
+        for panel in &d.panels {
+            let Some(shell)=&panel.shell else {continue};
+            if shell.floating_menu() {
+                order.push((panel.bar.sub.clone(),panel.bar.surface.clone()));
+            }
+            order.extend(shell.objects.iter().map(|(l,_)|(l.sub.clone(),l.surface.clone())));
+        }
         let mut over = Vec::new();
+        let mut panels = Vec::new();
+        let mut floating = Vec::new();
         for w in &self.windows {
             let id = w.toplevel.wl_surface().id();
             let Some((sub, surface)) = self.mirrors.get(&id).and_then(|m| Some((m.sub.clone()?, m.host.clone()))) else { continue };
-            if w.toplevel.with_pending_state(|st| st.states.contains(xdg_toplevel_state::Fullscreen)) {
-                over.push((sub, surface));
-                continue;
-            }
+            let stack = if docked(&w.shell).is_some() {
+                &mut panels
+            } else if w.toplevel.with_pending_state(|st| st.states.contains(xdg_toplevel_state::Fullscreen)) {
+                &mut over
+            } else if d.layout.modes[w.shell.workspace] != layout::Style::Floating && !d.layout.managed(w.toplevel.wl_surface()) {
+                &mut floating
+            } else {
+                &mut order
+            };
             if let Some(f) = d.frames.get(&id) {
-                order.extend(f.layers().map(|l| (l.sub.clone(), l.surface.clone())));
+                stack.extend(f.underlay().map(|l| (l.sub.clone(), l.surface.clone())));
             }
-            order.push((sub, surface));
+            stack.push((sub, surface));
+            if let Some(f) = d.frames.get(&id) {
+                stack.extend(f.marks().map(|l| (l.sub.clone(), l.surface.clone())));
+            }
         }
+        layout::headers(d, host, &self.windows, &self.screens, &mut order);
+        order.extend(floating);
+        order.extend(over);
+        d.motion.draw_close(host, d.workspace, &self.windows, &mut order);
+        layout::overlay(d, host, &mut order);
+        order.extend(panels);
         order.extend(d.rails.iter().map(|r| (r.0.sub.clone(), r.0.surface.clone())));
+        for panel in &d.panels {
+            if !panel.shell.as_ref().is_some_and(|shell| shell.floating_menu()) {
+                order.push((panel.bar.sub.clone(), panel.bar.surface.clone()));
+            }
+            order.push((panel.dock.sub.clone(), panel.dock.surface.clone()));
+        }
+        // Keep the narrow resize grip above the dock window so it can receive
+        // pointer input at the seam between adjacent side panels.
         let mut sashes: Vec<&String> = d.sashes.keys().collect();
         sashes.sort();
         order.extend(sashes.iter().map(|app| (d.sashes[*app].sub.clone(), d.sashes[*app].surface.clone())));
-        let mut handles: Vec<&String> = d.handles.keys().collect();
-        handles.sort();
-        order.extend(handles.iter().map(|app| (d.handles[*app].0.sub.clone(), d.handles[*app].0.surface.clone())));
-        order.push((d.bar.sub.clone(), d.bar.surface.clone()));
-        order.push((d.dock.sub.clone(), d.dock.surface.clone()));
+        // The entire tab is a button, including the part over the resize strip.
+        order.extend(d.handles.iter().flatten().map(|(layer, _, _)| (layer.sub.clone(), layer.surface.clone())));
+        notifications::sync(d, host, &self.screens, self.active, &mut order);
         order.push((d.menu.sub.clone(), d.menu.surface.clone()));
-        order.extend(over);
         order.push((d.scrim.sub.clone(), d.scrim.surface.clone()));
         order.push((d.launch.sub.clone(), d.launch.surface.clone()));
+        shot::sync(self, &mut order);
+        let d = desk!(self).as_mut().unwrap();
         let ids: Vec<HostId> = order.iter().map(|(_, s)| s.id()).collect();
         if ids != d.stack {
             for pair in order.windows(2) {
@@ -2180,11 +3106,17 @@ impl Ext for State {
         }
 
         d.hits.retain(|_, hit| matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
-        d.hits.insert(d.bar.id(), Hit::Bar);
-        d.hits.insert(d.dock.id(), Hit::Dock);
+        for (i, panel) in d.panels.iter().enumerate() {
+            if let Some(shell)=&panel.shell {
+                for (layer,n) in &shell.objects {d.hits.insert(layer.id(),Hit::Object(i,*n));}
+            }
+            d.hits.insert(panel.bar.id(), Hit::Bar(i));
+            d.hits.insert(panel.dock.id(), Hit::Dock(i));
+        }
         for (side, rail) in d.rails.iter().enumerate() {
             d.hits.insert(rail.0.id(), Hit::Rail(side));
         }
+        if d.notifications.layer.mapped { d.hits.insert(d.notifications.layer.id(), Hit::Notifications); }
         if d.menu_open {
             d.hits.insert(d.menu.id(), Hit::Menu);
         }
@@ -2198,7 +3130,52 @@ impl Ext for State {
                 d.hits.insert(l.id(), Hit::Grip(f.surface.clone()));
             }
         }
-        host.root.commit();
+        // Only synchronize client buffers for this transaction. Independent
+        // redraws (video, cursor etc.) must not wait for another desktop tick.
+        let mut moved = Vec::new();
+        for w in &mut self.windows {
+            if !std::mem::take(&mut w.shell.move_pending) || w.shell.hidden {
+                continue;
+            }
+            if let Some(m) = self.mirrors.get_mut(&w.toplevel.wl_surface().id()) {
+                if let Some(sub) = m.sub.clone() {
+                    sub.set_sync();
+                    m.put(w.x, w.y);
+                    moved.push((w.toplevel.wl_surface().id(), sub));
+                }
+            }
+        }
+        // Keep client viewport updates and decorations on the same parent
+        // commit throughout an interactive resize or a size transition.
+        if let Some(drag) = self.drag.as_ref().filter(|g| g.edges.is_some()) {
+            let id = drag.surface.id();
+            if let Some(sub) = self.mirrors.get(&id).and_then(|m| m.sub.as_ref()) {
+                if d.latched.insert(id) { sub.set_sync(); }
+            }
+        }
+        motion::sync(self, false);
+        self.host.root.commit();
+        let d = desk!(self).as_mut().unwrap();
+        for (id, sub) in moved {
+            // A slide or resize can take ownership of this latch in motion::sync.
+            // A client redraw must not publish an uncropped buffer mid-slide.
+            if !d.latched.contains(&id) {
+                sub.set_desync();
+            }
+        }
+        d.latched.retain(|id| {
+            if d.pending_resize.contains_key(id) || d.motion.animating(id) || d.motion.sliding(id)
+                || self.drag.as_ref().is_some_and(|g| g.edges.is_some() && g.surface.id() == *id) {
+                return true;
+            }
+            if let Some(sub) = self.mirrors.get(id).and_then(|m| m.sub.as_ref()) {
+                sub.set_desync();
+            }
+            false
+        });
+        for surface in changed {
+            self.update_membership(&surface);
+        }
     }
 
     // ---- what the user does ---------------------------------------------
@@ -2206,6 +3183,7 @@ impl Ext for State {
     /// The pointer has moved: what of ours it is over, and how it looks
     /// there.
     fn desk_pointer(&mut self) {
+        let moving = layout::motion(self);
         let Some(d) = desk!(self).as_mut() else { return };
         let (px, py) = self.host.pointer_at;
         let mut hover = None;
@@ -2216,24 +3194,42 @@ impl Ext for State {
                 shape = Some(Shape::Default);
             }
             match d.hits.get(&id) {
-                Some(Hit::Bar) => {
-                    hover = zone_at(&d.bar_zones, px, py).map(|a| (id, a));
-                    shape = Some(Shape::Default);
+                Some(Hit::Object(i,n)) => {
+                    self.active=*i;
+                    if (0.0..100.0).contains(&px) && (0.0..76.0).contains(&py) {hover=Some((id,Act::Shortcut(*n)))}
+                    shape=Some(Shape::Pointer);
                 }
-                Some(Hit::Dock) => {
-                    hover = zone_at(&d.dock_zones, px, py).map(|a| (id, a));
+                Some(Hit::Bar(i)) => {
+                    self.active = *i;
+                    hover = zone_at(&d.panels[*i].bar_zones, px, py).map(|a| (id, a));
+                    shape = Some(if matches!(hover, Some((_, Act::Monitor))) { Shape::Pointer } else { Shape::Default });
+                }
+                Some(Hit::Dock(i)) => {
+                    self.active = *i;
+                    hover = zone_at(&d.panels[*i].dock_zones, px, py).map(|a| (id, a));
                     shape = Some(Shape::Default);
                 }
                 Some(Hit::Menu) => {
+                    self.active=d.menu_output.min(self.screens.len()-1);
                     hover = zone_at(&d.menu_zones, px, py).map(|a| (id, a));
+                    if d.menu_kind==Act::Programs && d.panels[self.active].shell.as_ref().is_some_and(|shell|shell.track_menu(px,hover.as_ref().map(|v|v.1))){
+                        d.menu_key.clear();d.dirty=true;
+                    }
                     shape = Some(Shape::Default);
                 }
                 Some(Hit::Launcher) => {
                     hover = zone_at(&d.launch_zones, px, py).map(|a| (id, a));
                     shape = Some(Shape::Default);
                 }
+                Some(Hit::Notifications) => {
+                    hover = zone_at(&d.notifications.zones, px, py).map(|a| (id, a));
+                    shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
+                }
                 Some(Hit::Handle(i)) => {
-                    hover = Some((id, Act::Handle(*i)));
+                    // Wayland retains pointer focus during a press, even outside the tab.
+                    if (0.0..HANDLE_W as f64).contains(&px) && (0.0..HANDLE_H as f64).contains(&py) {
+                        hover = Some((id, Act::Handle(*i)));
+                    }
                     shape = Some(Shape::Pointer);
                 }
                 Some(Hit::Rail(side)) => {
@@ -2267,25 +3263,51 @@ impl Ext for State {
                 }
             }
         }
+        if self.host.pointer_over.as_ref().is_some_and(|(host,_)| d.layout.tabs.iter().any(|(l,_,_)|l.surface == *host)) { shape = Some(Shape::Pointer); }
+        if let Some(cursor) = layout::border_cursor(self, d) { shape = Some(cursor); }
+        if moving { shape = Some(d.layout.cursor()); }
+        if let Some(cursor) = shot::motion(d, &self.host) { shape = Some(cursor); }
         if hover != d.hover {
             (d.hover, d.dirty) = (hover, true);
         }
         // A docked program's edge being dragged: it is as wide as that asks.
         let mut resized = false;
-        if let Some((i, was, from)) = d.sash {
+        if let Some(drag) = &mut d.sash {
             shape = Some(Shape::EwResize);
-            let at = d.docks.get(i).and_then(|k| d.sashes.get(&k.app)).and_then(|l| l.at).map(|at| at.0 as f64 + px);
-            if let (Some(at), Some(edge)) = (at, d.docks.get(i).map(|k| k.edge)) {
-                let by = (at - from).round() as i32;
-                let size = (was + if edge == ctl::Edge::Left { by } else { -by }).clamp(120, (self.host.size.0 / 3).max(120));
-                // Those of one edge are one column, of one width.
-                for k in d.docks.iter_mut().filter(|k| k.edge == edge && k.size != size) {
-                    (k.size, resized, d.dirty) = (size, true, true);
+            // Wayland keeps the press surface grabbed. Its origin stays fixed.
+            let by = (px - drag.start).round() as i32;
+            drag.moved |= by != 0;
+            if drag.moved {
+                if let Some(edge) = d.docks.get(drag.index).map(|k| k.edge) {
+                    let dock = dock_output(&self.screens, &d.dock_output);
+                    let limit = ctl::column_limit(self.screens[dock].rect.2);
+                    let size = (drag.width + if edge == ctl::Edge::Left { by } else { -by }).clamp(120, limit);
+                    for k in d.docks.iter_mut().filter(|k| k.edge == edge && k.size != size) {
+                        (k.size, resized, d.dirty) = (size, true, true);
+                    }
                 }
             }
         }
         if let Some(shape) = shape {
-            self.host.set_shape(shape);
+            let host = &mut self.host;
+            if host.shape_device.is_some() {
+                host.set_shape(shape);
+            } else if host.shape != Some(shape) {
+                if let (Some(pointer), Some((_, serial))) = (&host.pointer, &host.pointer_over) {
+                    if let std::collections::hash_map::Entry::Vacant(entry) = d.cursors.entry(shape) {
+                        if let Some(cursor) = DeskCursor::new(host, shape) {
+                            entry.insert(cursor);
+                        }
+                    }
+                    if let Some(cursor) = d.cursors.get(&shape) {
+                        pointer.set_cursor(*serial, Some(&cursor.surface), cursor.hot.0, cursor.hot.1);
+                        cursor.surface.attach(Some(&cursor.buffer.buffer), 0, 0);
+                        cursor.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+                        cursor.surface.commit();
+                        host.shape = Some(shape);
+                    }
+                }
+            }
         }
         if resized {
             self.docks_settle();
@@ -2302,10 +3324,17 @@ impl Ext for State {
 
     /// A button over something of ours: whether it was ours to take.
     fn desk_button(&mut self, button: u32, pressed: bool) -> bool {
+        if pressed { views::clicked(self); }
+        if shot::button(self, button, pressed) || layout::button(self, button, pressed) { return true; }
         let Some(d) = desk!(self).as_mut() else { return false };
         if !pressed {
-            if d.sash.take().is_some() {
-                save_docks(&d.docks);
+            if d.sash.is_some() && button != BTN_LEFT {
+                return true;
+            }
+            if let Some(drag) = d.sash.take() {
+                if drag.moved {
+                    save_docks(&d.docks);
+                }
                 d.dirty = true;
                 return true;
             }
@@ -2317,11 +3346,15 @@ impl Ext for State {
             return true;
         }
         let over = self.host.pointer_over.as_ref().map(|(s, _)| s.id());
+        if d.notifications.open && over.as_ref() != Some(&d.notifications.layer.id()) {
+            d.notifications.command("toggle", &self.screens[self.active].name).ok();
+            d.dirty = true;
+        }
         if d.menu_open {
             // A press anywhere but on the menu or its name puts it away.
             let stays = match over.as_ref().and_then(|id| d.hits.get(id)) {
                 Some(Hit::Menu) => true,
-                Some(Hit::Bar) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::Menu | Act::Clock)),
+                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
                 _ => false,
             };
             if !stays {
@@ -2332,6 +3365,13 @@ impl Ext for State {
             // A press anywhere else puts the launcher away, and is no more.
             (d.launcher, d.dirty, d.swallow) = (None, true, true);
             d.held += 1;
+            return true;
+        }
+        if button == BTN_RIGHT && over.as_ref()==Some(&self.host.root.id()) && d.themes.rows[d.workspace].scheme != settings::ID {
+            d.swallow=true;
+            let layer=self.host.root.id();
+            d.menu_at=(self.host.pointer_at.0.round() as i32,self.host.pointer_at.1.round() as i32);
+            self.desk_act(Act::DesktopMenu,&layer);
             return true;
         }
         let Some(id) = over else { return false };
@@ -2347,6 +3387,14 @@ impl Ext for State {
         let d = desk!(self).as_mut().unwrap();
         let zone = d.hover.clone().filter(|(h, _)| *h == id).map(|(_, a)| a);
         match (hit, zone) {
+            (Hit::Sash(i), _) => {
+                let app = &d.docks[i].app;
+                if let Some((_, cell)) = self.dock_cells().1.iter().find(|c| &c.0 == app) {
+                    desk!(self).as_mut().unwrap().sash = Some(DockDrag {
+                        index: i, width: cell.2, start: px, moved: false,
+                    });
+                }
+            }
             (hit, Some(act)) => {
                 (d.press, d.dirty) = (Some((id, act)), true);
                 if let Hit::Title(s) = hit {
@@ -2363,7 +3411,7 @@ impl Ext for State {
                 self.focus(Some(s.clone()));
                 if twice {
                     self.desk_maximize(&s, None);
-                } else {
+                } else if !desk_ref!(self).as_ref().unwrap().layout.managed(&s) {
                     self.start_drag(&s, None, false);
                 }
                 if self.drag.is_none() {
@@ -2377,18 +3425,11 @@ impl Ext for State {
                 });
                 self.window_at_top(&s);
                 self.focus(Some(s.clone()));
-                if let Some(edges) = edges {
+                if let Some(edges) = edges.filter(|_| !desk_ref!(self).as_ref().unwrap().layout.managed(&s)) {
                     self.start_drag(&s, Some(edges), false);
                 }
                 if self.drag.is_none() {
                     desk!(self).as_mut().unwrap().swallow = true;
-                }
-            }
-            (Hit::Sash(i), None) => {
-                let from = d.docks.get(i).and_then(|k| d.sashes.get(&k.app)).and_then(|l| l.at).map(|at| at.0 as f64 + px);
-                match (from, d.docks.get(i)) {
-                    (Some(from), Some(k)) => d.sash = Some((i, k.size, from)),
-                    _ => d.swallow = true,
                 }
             }
             _ => d.swallow = true,
@@ -2415,7 +3456,12 @@ impl Ext for State {
             Some(Hit::Title(s)) => Some(s.clone()),
             _ => None,
         };
+        if let Some(d)=desk!(self).as_mut(){
+            if d.menu.id()==*layer && matches!(act,Act::Window(_)|Act::Workspace(_)|Act::Help|Act::QuitFront|Act::HideFront|Act::ShowDesktop|Act::Trash) {d.menu_open=false;d.dirty=true;}
+        }
         match (act, window) {
+            (Act::Notify(action), _) => notifications::click(self, action),
+            (Act::CycleMode, _) => { let _ = layout::command(self, &["next"]); }
             (Act::Workspace(n), _) => self.desk_workspace(n),
             (Act::Window(slot), _) => {
                 let Some(w) = self.windows.iter().find(|w| w.shell.slot == slot) else { return };
@@ -2432,18 +3478,88 @@ impl Ext for State {
                     let _ = self.desk_answer(ctl::Ask::DockToggle(app));
                 }
             }
-            (Act::Run, _) => self.launcher_toggle(),
+            (Act::Branch(_)|Act::Disabled,_)=>(),
+            (Act::PowerMenu,_)=>self.desk_act(Act::SessionMenu,layer),
+            (Act::Folder(name),_)=>{
+                if let Some(d)=desk!(self).as_mut(){d.menu_open=false;d.dirty=true;}
+                if name=="/"{self.desk_run("kitty --class starfold starfold /")}else{self.desk_run(&format!("kitty --class starfold starfold ~/{name}"));}
+            }
+            (Act::MenuApp(i),_)=>{
+                let Some(d)=desk!(self).as_mut() else{return};
+                d.menu_open=false;d.dirty=true;
+                if let Some(cmd)=d.panels[self.active].shell.as_ref().and_then(|s|s.menu_command(i)){self.desk_run(&cmd)}
+            }
+            (Act::Run | Act::Search | Act::AllApps, _) => self.launcher_toggle(),
+            (Act::Help,_)=>self.desk_run("kitty --hold starwm help"),
+            (Act::ToggleStrip,_)=>{
+                if let Some(d)=desk!(self).as_mut(){
+                    if let Some(shell)=d.panels.get_mut(self.active).and_then(|p|p.shell.as_mut()){shell.toggle_strip();d.dirty=true;}
+                }
+            }
+            (Act::OpenGroup(n),_)=>{
+                if let Some(d)=desk!(self).as_mut(){
+                    if let Some(shell)=d.panels.get_mut(self.active).and_then(|p|p.shell.as_mut()){shell.open_group(n);d.dirty=true;}
+                }
+            }
+            (Act::HideFront|Act::QuitFront,_)=>{
+                if let Some(surface)=self.keyboard.current_focus().and_then(|s|self.toplevel_of(&s)).filter(|s|self.monitor_for(s)==self.active){
+                    if act==Act::HideFront{self.desk_minimize(&surface)}else{motion::close(self,&surface)}
+                }
+            }
+            (Act::Suspend,_)=>{
+                if let Some(d)=desk!(self).as_mut(){d.menu_open=false;d.dirty=true;}
+                self.desk_run("starwm session suspend");
+            }
+            (Act::Trash,_)=>self.desk_run("kitty --class starfold starfold ~/.local/share/Trash/files"),
+            (Act::ShowDesktop,_)=>{
+                let Some(d)=desk!(self).as_mut() else{return};
+                let ws=d.workspace;
+                let restore=self.windows.iter().any(|w|w.shell.workspace==ws && w.shell.kept.contains_key("show-desktop"));
+                for w in &mut self.windows {
+                    if w.shell.workspace!=ws || w.shell.pinned || docked(&w.shell).is_some(){continue}
+                    if restore {
+                        if w.shell.kept.remove("show-desktop").is_some(){w.shell.minimized=false;}
+                    }else if !w.shell.minimized{
+                        w.shell.kept.insert("show-desktop".into(),String::new());
+                        w.shell.minimized=true;
+                    }
+                }
+                self.desk_hide();self.desk_focus_top();
+            }
             (Act::Pick(i), _) => self.launcher_go(i),
             (Act::Launch(i), _) => {
                 if let Some(command) = desk!(self).as_ref().and_then(|d| d.cfg.dock.get(i)).map(|(_, c)| c.clone()) {
                     self.desk_run(&command);
                 }
             }
-            (Act::Menu | Act::Clock, _) => {
+            (Act::Shortcut(n),_) => {
+                let Some(d)=desk!(self).as_mut() else{return};
+                d.menu_open=false;
+                d.dirty=true;
+                let Some(cmd)=d.panels.get(self.active).and_then(|p|p.shell.as_ref()).and_then(|s|s.command(n)) else{return};
+                match cmd.as_str(){
+                    "@none"=>(),
+                    "@properties"|"@settings"|"@preferences"=>self.desk_act(Act::Menu,layer),
+                    "@finder"|"@computer"|"@home"=>self.desk_run("kitty --class starfold starfold"),
+                    "@documents"=>self.desk_run("kitty --class starfold starfold ~/Documents"),
+                    "@downloads"=>self.desk_run("kitty --class starfold starfold ~/Downloads"),
+                    "@desktop"=>self.desk_act(Act::ShowDesktop,layer),
+                    "@windows"=>self.desk_act(Act::Tasks,layer),
+                    "@applications"|"@programs"=>self.desk_act(Act::Programs,layer),
+                    other if other.starts_with('@')=>self.launcher_toggle(),
+                    _=>self.desk_run(&cmd)
+                }
+            }
+            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
                 // A press on the one whose menu is open puts it away.
                 if let Some(d) = &mut desk!(self) {
-                    let clock = act == Act::Clock;
-                    (d.menu_open, d.menu_clock, d.dirty) = (!(d.menu_open && d.menu_clock == clock), clock, true);
+                    d.menu_open = !(d.menu_open && d.menu_kind == act && d.menu_output == self.active);
+                    d.menu_output = self.active;
+                    if let Some(shell)=d.panels.get(self.active).and_then(|p|p.shell.as_ref()){shell.reset_menu();}
+                    d.menu_key.clear();
+                    d.menu_kind = act;
+                    d.menu_scope = workspaces::Scope::Current;
+                    d.dirty = true;
                 }
             }
             (Act::Hours12(on), _) => self.desk_clock("clock", if on { "12" } else { "24" }),
@@ -2456,26 +3572,46 @@ impl Ext for State {
                     self.desk_clock("date", style);
                 }
             }
-            (Act::Scheme(i), _) => {
-                if let Some(d) = &mut desk!(self) {
-                    (d.menu_open, d.dirty) = (false, true);
+            (Act::ThemeScope(scope), _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    d.menu_scope = scope;
+                    d.dirty = true;
                 }
-                // The loop sees the choice and changes desktops.
-                if starwm::scheme::SCHEMES.get(i).is_some_and(|s| starwm::scheme::switch(s.id)) {
-                    self.scheme_checked = None;
+            }
+            (Act::Scheme(i), _) => {
+                let Some(scheme) = starwm::scheme::SCHEMES.get(i) else { return };
+                let Some(d) = desk!(self).as_mut() else { return };
+                let scope = d.take_scope(layer);
+                d.menu_open = false;
+                d.dirty = true;
+                if starwm::scheme::switch(scheme.id) {
+                    self.choice = scheme.id.into();
+                    d.apply_scheme(scheme.id, scope);
+                }
+            }
+            (Act::Pattern(i), _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    let scope = d.take_scope(layer);
+                    d.themes.set_pattern(d.workspace, i, scope);
+                    d.themes.save();
+                    d.menu_key.clear();
+                    d.menu.hide();
+                    d.menu_open = false;
+                    d.dirty = true;
                 }
             }
             (Act::Palette(i), _) => {
                 let Some(name) = palette::NAMES.get(i) else { return };
-                if let Err(e) = settings::set_palette(name) {
-                    eprintln!("starwm: cannot write {}: {e}", settings::config_path().display());
+                if let Some(d) = desk!(self).as_mut() {
+                    let scope = d.take_scope(layer);
+                    d.themes.set_accent(d.workspace, name, scope);
+                    d.themes.save();
+                    d.dirty = true;
                 }
                 self.desk_palette(name);
             }
             (Act::Close, Some(s)) => {
-                if let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &s) {
-                    w.toplevel.send_close();
-                }
+                motion::close(self, &s);
             }
             (Act::Maximize, Some(s)) => self.desk_maximize(&s, None),
             (Act::Minimize, Some(s)) => self.desk_minimize(&s),
@@ -2494,15 +3630,30 @@ impl Ext for State {
 
     /// Start a program on this desktop, by a shell command.
     fn desk_run(&mut self, command: &str) {
-        // The shell leaves it running and goes, so nothing is left to wait for.
+        use std::os::unix::process::CommandExt;
+        let output = desk!(self).as_mut().and_then(|d| {
+            let origin = d.placement.next_launch.take()?;
+            Some(d.placement.index(&self.screens, Some(&origin)))
+        }).unwrap_or_else(|| placement::invocation(self));
+        let connector = self.screens[output].name.clone();
+        reveal::launch(self, command, output);
+        // A separate process group lets a slow-starting client keep its
+        // initiating connector even when another program opens first.
         let started = std::process::Command::new("sh")
             .arg("-c")
             .arg(format!("( {command} ) </dev/null >/dev/null 2>&1 &"))
             .env("WAYLAND_DISPLAY", &self.display_name)
             .env_remove("DISPLAY")
-            .status();
-        if let Err(e) = started {
-            eprintln!("starwm: cannot run `{command}`: {e}");
+            .process_group(0)
+            .spawn();
+        match started {
+            Ok(mut child) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    d.placement.remember(child.id() as i32, connector);
+                }
+                let _ = child.wait();
+            }
+            Err(e) => eprintln!("starwm: cannot run `{command}`: {e}"),
         }
     }
 
@@ -2519,9 +3670,28 @@ impl Ext for State {
             Key::Release => {
                 let typed = desk!(self).as_mut().map(|d| std::mem::take(&mut d.typed)).unwrap_or_default();
                 for sym in typed {
+                    if shot::key(self, sym) { continue; }
                     match sym {
                         KEY_LAUNCHER => self.launcher_toggle(),
                         KEY_TERMINAL => self.desk_terminal(None),
+                        KEY_NOTIFICATIONS => notifications::click(self, notifications::Button::Center),
+                        KEY_QUIET => notifications::click(self, notifications::Button::Quiet),
+                        KEY_MENU_CLOSE => {
+                            if let Some(d) = desk!(self).as_mut() { (d.menu_open, d.dirty) = (false, true); }
+                        }
+                        KEY_LAYOUT => {
+                            if let Some(cmd) = desk!(self).as_mut().and_then(|d| d.layout_key.take()) {
+                                let _ = layout::command(self, &cmd.split_whitespace().collect::<Vec<_>>());
+                                if matches!(cmd, "grow" | "shrink") {
+                                    layout::repeat_width(self, cmd);
+                                }
+                            }
+                        }
+                        KEY_CLOSE => {
+                            if let Some(top) = self.keyboard.current_focus().and_then(|s| self.toplevel_of(&s)) {
+                                motion::close(self, &top);
+                            }
+                        }
                         sym => {
                             self.launcher_key(sym);
                             self.launcher_repeat(sym);
@@ -2542,7 +3712,9 @@ impl Ext for State {
     fn launcher_around(&self) -> launcher::Around {
         launcher::Around {
             windows: self.windows.iter().map(|w| (w.shell.slot, title_of(w.toplevel.wl_surface()))).collect(),
-            palettes: palette::NAMES.iter().map(|n| capital(n)).collect(),
+            palettes: if desk_ref!(self).as_ref().is_some_and(|d| d.scheme == settings::ID) {
+                palette::NAMES.iter().map(|n| capital(n)).collect()
+            } else { Vec::new() },
             schemes: starwm::scheme::SCHEMES.iter().map(|s| s.name.to_string()).collect(),
             workspaces: WORKSPACES,
         }
@@ -2550,11 +3722,13 @@ impl Ext for State {
 
     /// Put the launcher up, or away.
     fn launcher_toggle(&mut self) {
+        let output = placement::invocation(self);
         let around = self.launcher_around();
         let Some(d) = &mut desk!(self) else { return };
         d.launcher = match d.launcher.take() {
             Some(_) => None,
             None => {
+                d.placement.launcher = Some(self.screens[output].name.clone());
                 let mut l = launcher::Launcher::new();
                 l.refresh(&around);
                 Some(l)
@@ -2624,9 +3798,14 @@ impl Ext for State {
         let Some(mut l) = d.launcher.take() else { return };
         d.dirty = true;
         d.held += 1;
-        let layer = d.bar.id();
+        let layer = d.panels[0].bar.id();
         let Some(item) = l.items.get(i).cloned() else { return };
         l.picked(&item.id);
+        let origin = d.placement.launcher.take();
+        self.active = d.placement.index(&self.screens, origin.as_deref());
+        if matches!(item.go, launcher::Go::Exec { .. } | launcher::Go::Shell(_) | launcher::Go::Terminal) {
+            d.placement.next_launch = origin;
+        }
         match item.go {
             launcher::Go::Exec { command, terminal: true } => self.desk_terminal(Some(&command)),
             launcher::Go::Exec { command, .. } | launcher::Go::Shell(command) => self.desk_run(&command),
@@ -2638,8 +3817,7 @@ impl Ext for State {
         }
     }
 
-    /// Whether a key with Ctrl and Alt held is ours; a press that is has
-    /// its release taken too.
+    /// Consume both the press and release of desktop shortcuts.
     fn desk_takes(&mut self, code: u32, sym: u32, pressed: bool, held: bool) -> Option<Key> {
         let d = desk!(self).as_mut()?;
         if !pressed {
@@ -2648,18 +3826,28 @@ impl Ext for State {
         }
         // The launcher, while it is up, has every key but the ones that
         // only change what the others mean.
-        let ours = match (d.launcher.is_some(), held, sym) {
-            (_, true, SPACE) => Some(KEY_LAUNCHER),
+        let mods = self.keyboard.modifier_state();
+        let super_only = mods.logo && !mods.ctrl && !mods.alt && !mods.shift;
+        let ours = shot::shortcut(self, d, sym).or_else(|| {
+            d.layout_key = layout::shortcut(self, d, sym);
+            d.layout_key.map(|_| KEY_LAYOUT)
+        }).or_else(|| match (d.launcher.is_some(), held, sym) {
+            (false, _, 0x6e | 0x4e) if mods.logo && !mods.alt && !mods.ctrl => Some(if mods.shift { KEY_QUIET } else { KEY_NOTIFICATIONS }),
+            (false, _, 0xff1b) if d.menu_open => Some(KEY_MENU_CLOSE),
+            (false, _, 0xff1b) if d.notifications.open => Some(KEY_NOTIFICATIONS),
+            (false, _, 0x77 | 0x57) if super_only => Some(KEY_CLOSE),
+            (false, _, RETURN | 0xff8d) if super_only => Some(KEY_TERMINAL),
+            (_, _, SPACE) if held || super_only => Some(KEY_LAUNCHER),
             (false, true, RETURN) => Some(KEY_TERMINAL),
             (true, _, sym) if !modifier(sym) => Some(sym),
             _ => None,
-        };
+        });
         if let Some(sym) = ours {
             d.keys.insert(code);
             d.typed.push(sym);
             return Some(Key::Release);
         }
-        let key = held.then(|| key(sym)).flatten()?;
+        let key = (held || (super_only && (0x30..=0x39).contains(&sym))).then(|| key(sym)).flatten()?;
         d.keys.insert(code);
         Some(key)
     }
@@ -2667,21 +3855,19 @@ impl Ext for State {
     /// Bring a window forward wherever it is: off its workspace, or put
     /// away.
     fn desk_show(&mut self, surface: &WlSurface) {
+        if self.desk_docked(surface) && desk_ref!(self).as_ref().is_some_and(|d| !d.panel_apps(&self.screens)) {return}
         let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) else { return };
         w.shell.minimized = false;
         let (workspace, pinned) = (w.shell.workspace, w.shell.pinned);
-        if let Some(d) = &mut desk!(self) {
-            if !pinned {
-                d.workspace = workspace;
-            }
-        }
+        if !pinned && desk_ref!(self).as_ref().is_some_and(|d| d.workspace != workspace) { self.desk_slot(workspace); }
         self.desk_hide();
+        reveal::show(self, surface);
         self.window_at_top(surface);
         self.focus(Some(surface.clone()));
     }
 
     fn desk_minimize(&mut self, surface: &WlSurface) {
-        if self.desk_fixed(surface) {
+        if self.desk_docked(surface) {
             return;
         }
         if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
@@ -2693,10 +3879,24 @@ impl Ext for State {
 
     fn desk_workspace(&mut self, n: usize) {
         let Some(d) = &mut desk!(self) else { return };
-        if n >= WORKSPACES || d.workspace == n {
-            return;
+        if n < WORKSPACES { self.desk_slot(bank(d.workspace) + n); }
+    }
+
+    fn desk_slot(&mut self, n: usize) {
+        let Some(d) = &mut desk!(self) else { return };
+        let Some(i) = d.views.owner(n) else { return };
+        if !d.views.visible(n) {
+            d.views.shown[i] = n;
+            d.views.save();
+            let name = self.screens[i].name.clone();
+            let slots: Vec<_> = self.windows.iter().filter(|w| !w.shell.pinned && w.shell.workspace == n
+                && docked(&w.shell).is_none() && self.monitor_for(w.toplevel.wl_surface()) != i)
+                .map(|w| w.shell.slot.to_string()).collect();
+            for who in slots {
+                let _ = self.desk_answer(ctl::Ask::WinOutput {who, name: name.clone()});
+            }
         }
-        d.workspace = n;
+        views::activate(self,n);
         self.desk_hide();
         self.desk_focus_top();
     }
@@ -2706,9 +3906,12 @@ impl Ext for State {
     fn desk_hide(&mut self) {
         let Some(d) = &mut desk!(self) else { return };
         d.dirty = true;
+        let mut changes = vec![];
         for w in &mut self.windows {
-            let hidden = w.shell.minimized || (!w.shell.pinned && w.shell.workspace != d.workspace);
+            let hidden = w.shell.minimized || (docked(&w.shell).is_some() && !d.panel_apps(&self.screens)) || (!w.shell.pinned && !d.views.visible(w.shell.workspace))
+                || d.layout.parked.contains(&w.toplevel.wl_surface().id());
             if hidden != w.shell.hidden {
+                changes.push(w.toplevel.wl_surface().clone());
                 w.shell.hidden = hidden;
                 if let Some(m) = self.mirrors.get_mut(&w.toplevel.wl_surface().id()) {
                     let (x, y) = if hidden { (AWAY, AWAY) } else { (w.x, w.y) };
@@ -2716,21 +3919,34 @@ impl Ext for State {
                 }
             }
         }
+        for s in changes {
+            self.update_membership(&s);
+        }
     }
 
     /// Give the focus to the topmost window in sight, or to none.
     fn desk_focus_top(&mut self) {
-        let top = self.windows.iter().rev().find(|w| !w.shell.hidden).map(|w| w.toplevel.wl_surface().clone());
+        let Some(d) = desk_ref!(self).as_ref() else {return};
+        let top = self.windows.iter().rev().find(|w| !w.shell.hidden && docked(&w.shell).is_none()
+            && if w.shell.pinned {d.views.on(self.monitor_for(w.toplevel.wl_surface())) == d.workspace}
+                else {w.shell.workspace == d.workspace}).map(|w| w.toplevel.wl_surface().clone());
         self.focus(top);
     }
 
-    /// Fill the room between the bar and the dock, or go back: `on` says
+    /// Fill the maximize area or go back: `on` says
     /// which, or neither to change over.
     fn desk_maximize(&mut self, surface: &WlSurface, on: Option<bool>) {
-        if self.desk_fixed(surface) {
+        if self.desk_docked(surface) {
             return;
         }
-        let (wx, wy, ww, wh) = self.desk_work();
+        let output = self.monitor_for(surface);
+        let (wx, wy, ww, wh) = if output == self.dock_screen() {
+            self.dock_cells().0
+        } else {
+            let room = self.room_for(output);
+            desk_ref!(self).as_ref().filter(|d| d.themes.rows[d.views.on(output)].scheme == settings::ID)
+                .map_or(room, |d| maximize_room(room, room, d.layout.modes[d.views.on(output)]))
+        };
         let g = self.bounds(surface).unwrap_or_default();
         let Some(win) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) else { return };
         let is = win.toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Maximized));
@@ -2754,11 +3970,18 @@ impl Ext for State {
             });
             back.map(|b| (b.0, b.1))
         };
-        if win.toplevel.is_initial_configure_sent() {
-            win.toplevel.send_pending_configure();
-        }
+        let serial = win.toplevel.is_initial_configure_sent()
+            .then(|| win.toplevel.send_pending_configure()).flatten();
         if let Some((x, y)) = place {
-            self.place(surface, x, y);
+            if let (Some(serial), Some(d), Some(sub)) = (serial, desk!(self).as_mut(),
+                self.mirrors.get(&surface.id()).and_then(|m| m.sub.as_ref()).filter(|_| g.size.w > 0 && g.size.h > 0)) {
+                let previous = d.pending_resize.get(&surface.id()).map_or(is, |p| p.3);
+                d.pending_resize.insert(surface.id(), (serial, x, y, previous));
+                sub.set_sync();
+                d.latched.insert(surface.id());
+            } else {
+                self.place(surface, x, y);
+            }
         }
         if on {
             self.window_at_top(surface);
@@ -2768,10 +3991,30 @@ impl Ext for State {
 
     /// A window has drawn: its frame follows a change in its bounds.
     fn desk_commit(&mut self, surface: &WlSurface) {
-        if desk!(self).is_none() {
-            return;
-        }
+        mirror_input(self, surface);
+        let Some(d) = desk!(self).as_mut() else { return };
+        // A client commit restores its native viewport and child positions.
+        // Reapply the current transform before the host sees the next frame.
+        if d.motion.active() || d.motion.clipped() { d.dirty = true; }
         let Some(i) = self.windows.iter().position(|w| w.toplevel.wl_surface() == surface) else { return };
+        let id = surface.id();
+        if d.latched.contains(&id) {
+            // Even a callback-only commit needs a parent commit while latched.
+            d.dirty = true;
+        }
+        if let Some(&(serial, x, y, _)) = d.pending_resize.get(&id) {
+            let drawn = compositor::with_states(surface, |s| {
+                s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().current_serial)
+            });
+            if drawn.is_some_and(|s| s.is_no_older_than(&serial)) {
+                d.pending_resize.remove(&id);
+                let w = &mut self.windows[i];
+                (w.x, w.y) = (x, y);
+                if !w.shell.hidden {
+                    if let Some(m) = self.mirrors.get_mut(&id) { m.put(x, y); }
+                }
+            }
+        }
         // Before it is first told anything, a program can be told the size
         // to open at.
         let toplevel = &self.windows[i].toplevel;
@@ -2785,16 +4028,25 @@ impl Ext for State {
                 self.desk_mark();
                 return;
             }
+            placement::prepare(self, i);
             let toplevel = &self.windows[i].toplevel;
             let sizes = desk_ref!(self).as_ref().map(|d| d.cfg.sizes.clone()).unwrap_or_default();
-            let (_, _, ww, wh) = self.desk_work();
+            let (_, _, ww, wh) = self.room_for(self.monitor_for(surface));
             if let Some((w, h)) = opening_size(&sizes, &app) {
                 let size = (w.min(ww - 96).max(160), h.min(wh - TITLE - 48).max(120));
                 toplevel.with_pending_state(|s| s.size = s.size.or(Some(size.into())));
             }
         }
-        let seen = self.bounds(surface).map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h));
+        let mapped = self.mirrors.get(&surface.id()).is_some_and(|m| m.dims.0 > 0 && m.dims.1 > 0);
+        let seen = self.bounds(surface).filter(|_| mapped).map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h));
         if self.windows[i].shell.seen != seen {
+            // Reload also clears seen. Only a genuine unmap should rearm placement.
+            if !mapped {
+                let name = self.recent_output().unwrap_or_default().to_owned();
+                self.windows[i].shell.kept.insert("opening-output".into(), name);
+            } else if seen.is_some() && self.windows[i].shell.kept.contains_key("opening-output") {
+                placement::mapped(self, i);
+            }
             self.windows[i].shell.seen = seen;
             self.desk_mark();
         }
@@ -2802,11 +4054,55 @@ impl Ext for State {
 
     /// Where a window's surface is put: away, when it is not to be seen.
     fn desk_spot(&self, surface: &WlSurface, x: i32, y: i32) -> (i32, i32) {
-        match self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) {
-            Some(w) if w.shell.hidden => (AWAY, AWAY),
-            _ => (x, y),
-        }
+        let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) else {
+            return (x, y);
+        };
+        if w.shell.hidden { return (AWAY, AWAY); }
+        if docked(&w.shell).is_some() || self.screens.is_empty() { return (x, y); }
+        let Some(d) = desk_ref!(self).as_ref() else { return (x, y) };
+        let Some(g) = self.bounds(surface) else { return (x, y) };
+        let output = select(&self.screens, (x + g.loc.x, y + g.loc.y, g.size.w, g.size.h));
+        let screen = self.screens[output].rect;
+        // Direct placement can commit before desk_sync. Period frames use
+        // their own measured caption heights in the frame pass.
+        if d.themes.rows[d.views.on(output)].scheme != settings::ID { return (x, y); }
+        let (fullscreen, maximized) = w.toplevel.with_pending_state(|st| (
+            st.states.contains(xdg_toplevel_state::Fullscreen),
+            st.states.contains(xdg_toplevel_state::Maximized),
+        ));
+        if fullscreen { return (x, y); }
+        let trim = if w.shell.framed { TITLE } else { 0 } + i32::from(!maximized);
+        let bounded = placement::below_panel(screen.1, area(screen).1, y + g.loc.y, trim);
+        (x, bounded - g.loc.y)
     }
+}
+
+// Gecko draws into child surfaces with empty input regions. The host must
+// hit-test the same surfaces as the client or those children swallow clicks.
+fn mirror_input(state: &mut State, surface: &WlSurface) {
+    if state.is_x_surface(surface) || !surface.is_alive() { return; }
+    let Some(d) = desk!(state).as_mut() else { return };
+    let id = surface.id();
+    let Some(m) = state.mirrors.get(&id) else { return };
+    let rects = compositor::with_states(surface, |st| {
+        let mut attrs = st.cached_state.get::<SurfaceAttributes>();
+        attrs.current().input_region.as_ref().map(|r| r.rects.iter().map(|(kind, r)| {
+            (matches!(kind, compositor::RectangleKind::Add), (r.loc.x, r.loc.y, r.size.w, r.size.h))
+        }).collect::<Vec<_>>())
+    });
+    if let Some(rects) = rects {
+        if d.input_regions.get(&id) == Some(&rects) { return; }
+        let region = state.host.compositor.create_region(&state.host.qh, ());
+        for &(add, (x, y, w, h)) in &rects {
+            if add { region.add(x, y, w, h); } else { region.subtract(x, y, w, h); }
+        }
+        m.host.set_input_region(Some(&region));
+        region.destroy();
+        d.input_regions.insert(id, rects);
+    } else if d.input_regions.remove(&id).is_some() {
+        m.host.set_input_region(None);
+    } else { return; }
+    m.host.commit();
 }
 
 /// The size a program's windows open at, when it is not left to pick one:
@@ -2818,19 +4114,36 @@ fn opening_size(sizes: &[(String, (i32, i32))], app: &str) -> Option<(i32, i32)>
 
 /// Take the desktop down for another build of it to take up: the windows
 /// stay as they are, and what only the desktop knew is said in words.
-fn suspend(state: &mut State) -> String {
-    let Some(d) = desk!(state).take() else { return String::new() };
-    format!("{} {}", d.workspace, d.scale)
+fn suspend(state: &mut State) -> starwm::wl::deskhost::Handoff {
+    motion::sync(state, true);
+    let Some(d) = desk!(state).take() else { return Default::default() };
+    for id in &d.latched {
+        if let Some(sub) = state.mirrors.get(id).and_then(|m| m.sub.as_ref()) {
+            sub.set_desync();
+        }
+    }
+    starwm::wl::deskhost::Handoff {
+        subs: d.subs,
+        waits: d.waits,
+        layout: format!("{} {} {}", d.workspace, d.scale, d.layout.save(&mut state.windows)),
+    }
 }
 
 /// Take up where the build before this one left off.
-fn resume(state: &mut State, kept: &str) {
-    let mut words = kept.split_whitespace();
+fn resume(state: &mut State, kept: starwm::wl::deskhost::Handoff) {
+    let mut words = kept.layout.split_whitespace();
     let mut d = Desk::new(&state.host);
-    d.workspace = words.next().and_then(|w| w.parse().ok()).filter(|n| *n < WORKSPACES).unwrap_or(0);
+    d.subs = kept.subs;
+    d.waits = kept.waits;
+    d.workspace = words.next().and_then(|w| w.parse().ok()).filter(|n| *n < SLOTS).unwrap_or(0);
     d.scale = words.next().and_then(|w| w.parse().ok()).unwrap_or(state.scale);
+    let _ = d.layout.restore(&mut state.windows, words);
+    d.themes.active = d.workspace;
+    d.enforce_modes();
     state.scale = d.scale;
     desk!(state) = Some(Box::new(d));
+    views::reconcile(state);
+    for surface in state.reverse.values().cloned().collect::<Vec<_>>() { mirror_input(state, &surface); }
     state.keyboard.change_repeat_info(KEY_RATE, KEY_DELAY);
     for w in &mut state.windows {
         w.shell.seen = None;
@@ -2839,6 +4152,9 @@ fn resume(state: &mut State, kept: &str) {
     state.paint_background();
     state.desk_mark();
     state.desk_sync();
+    // The old desktop owned the previous cursor surface.
+    state.host.shape = None;
+    state.desk_pointer();
     eprintln!("starwm: Playtronics, loaded again");
 }
 
@@ -2849,11 +4165,10 @@ static VT: Vt = Vt {
     commit: <State as Ext>::desk_commit,
     decorate: <State as Ext>::desk_decorate,
     enter: <State as Ext>::desk_enter,
-    fixed: <State as Ext>::desk_fixed,
+    fixed: layout::fixed,
     focus_top: <State as Ext>::desk_focus_top,
     ground: <State as Ext>::desk_ground,
     key: <State as Ext>::desk_key,
-    leave: <State as Ext>::desk_leave,
     mark: <State as Ext>::desk_mark,
     maximize: <State as Ext>::desk_maximize,
     minimize: <State as Ext>::desk_minimize,
@@ -2885,33 +4200,187 @@ pub extern "C" fn starwm_desk() -> *const Vt {
 mod tests {
     use super::*;
 
+    #[test]
+    fn floating_maximize_tracks_each_panel_and_extends_under_dock() {
+        let area = (2560, 36, 3840, 2064);
+        let panel = |edge, size| ctl::Dock {
+            app: format!("{edge:?}"), edge, size, span: None, shown: true, run: String::new(),
+        };
+        let left = panel(ctl::Edge::Left, 1449);
+        let right = panel(ctl::Edge::Right, 830);
+        for (up, x, width) in [
+            (vec![&left, &right], 4009, 1561), (vec![&left], 4009, 2391),
+            (vec![&right], 2560, 3010), (vec![], 2560, 3840),
+        ] {
+            let free = ctl::layout(&up, (2560, 36, 3840, 2084)).0;
+            assert_eq!(maximize_room(area, free, layout::Style::Floating), (x, 36, width, 2124));
+            assert_eq!(maximize_room(area, free, layout::Style::Tiling), area);
+            assert_eq!(maximize_room(area, free, layout::Style::Scrolling), area);
+        }
+    }
+
+    #[test]
+    fn secondary_areas_keep_their_own_origin_and_height() {
+        let make = |rect| Monitor { name: String::new(), rect, scale: 1., refresh: 60000 };
+        let screens = [make((0, 0, 2560, 2880)), make((2560, 240, 3840, 2160))];
+        let second = area(screens[1].rect);
+        assert_eq!(maximize_room(second, second, layout::Style::Floating), (2560, 240 + BAR, 3840, 2160 - BAR));
+        let first = (300, BAR, 2260, 2784);
+        assert_eq!(rooms(&screens, 0, first), [first, (2560, 240 + BAR, 3840, 2064)]);
+    }
+
+    #[test]
+    fn side_panels_follow_the_selected_connector() {
+        let lg = Monitor { name: "HDMI-A-1".into(), rect: (0, 0, 2560, 2880), scale: 1., refresh: 59967 };
+        let dp = Monitor { name: "DP-4".into(), rect: (2560, 0, 3840, 2160), scale: 1., refresh: 143988 };
+        let screens = [lg, dp];
+        let dock = dock_output(&screens, "dp-4");
+        assert_eq!(dock, 1);
+        let work = (2560, BAR, 2560, 2064);
+        assert_eq!(rooms(&screens, dock, work), [(0, BAR, 2560, 2784), work]);
+        assert_eq!(dock_output(&screens[..1], "DP-4"), 0);
+        assert!(!clear_edge(&screens, dock, ctl::Edge::Left));
+        assert!(clear_edge(&screens, dock, ctl::Edge::Right));
+    }
+
     fn lit(cv: &Cv, c: u32) -> usize {
         cv.px.iter().filter(|&&p| p == c).count()
     }
 
     #[test]
+    fn fallback_cursors_are_compact_with_valid_hotspots() {
+        for shape in [Shape::Default, Shape::Pointer, Shape::Move, Shape::Crosshair,
+                      Shape::EwResize, Shape::NsResize, Shape::NeResize, Shape::NwResize] {
+            let (cv, (x, y)) = DeskCursor::image(shape);
+            assert!(cv.w <= 18 && cv.h <= 18);
+            assert!((0..cv.w).contains(&x) && (0..cv.h).contains(&y));
+            assert!(cv.px.iter().any(|&p| p != 0));
+            if matches!(shape, Shape::Default | Shape::Pointer) {
+                assert_ne!(cv.px[(y * cv.w + x) as usize], 0);
+            }
+        }
+    }
+
+    #[test]
+    fn tab_highlight_reverses_without_jumping_and_stops() {
+        let mut fade = TabFade::default();
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        assert_eq!(fade.sample(now, true, true), 0);
+        assert_eq!(fade.sample(at(60), false, true), 56);
+        assert_eq!(fade.sample(at(150), false, true), 0);
+        assert!(fade.last.is_none());
+        assert_eq!(fade.sample(at(200), true, true), 0);
+        assert_eq!(fade.sample(at(325), true, true), 112);
+        assert!(fade.last.is_none());
+        assert_eq!(fade.sample(at(330), false, false), 0);
+    }
+
+    #[test]
+    fn panel_tabs_keep_the_grip_and_arrow_at_each_scale() {
+        for p in palette::PALETTES {
+            for scale in [1.0, 1.5, 2.0] {
+                for edge in [ctl::Edge::Left, ctl::Edge::Right] {
+                    let tab = draw_handle(&p, scale, edge, true, 0);
+                    let back = draw_handle(&p, scale, edge, false, 0);
+                    let hot = draw_handle(&p, scale, edge, true, 112);
+                    assert_ne!(tab.px, back.px);
+                    let ridge = (9.0 * scale).round() as usize * tab.w as usize + tab.w as usize / 2;
+                    assert!(hot.px[ridge] > tab.px[ridge]);
+                    let center = (28.0 * scale) as usize * tab.w as usize..(48.0 * scale) as usize * tab.w as usize;
+                    assert_eq!(tab.px[center.clone()], hot.px[center]);
+                    let at = |y: f32| tab.px[(y * scale).round() as usize * tab.w as usize + tab.w as usize / 2];
+                    assert_ne!(at(8.0), at(9.0));
+                    assert_eq!(at(8.0), at(12.0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sliding_rails_omit_the_vertical_divider_on_both_edges() {
+        let p = palette::PALETTES[0];
+        for (edge, x) in [(ctl::Edge::Left, 239), (ctl::Edge::Right, 0)] {
+            for sliding in [false, true] {
+                let (cv, _) = draw_rail(&p, 1., 240, edge, &[(0, "staramp", false)], None, sliding);
+                for y in 1..RAIL as usize {
+                    assert_eq!(cv.px[y * 240 + x], if sliding { p.panel } else { p.line });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sliding_panels_never_expose_only_the_divider() {
+        for width in [830, 1449] {
+            for (edge, sign) in [(ctl::Edge::Left, -1), (ctl::Edge::Right, 1)] {
+                for pixels in 0..=width {
+                    let dx = panel_offset(width, pixels as f32 / width as f32, edge);
+                    let expected = if pixels == width - 1 { width } else { pixels };
+                    assert_eq!(dx, sign * expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn playtronics_dot_matrix_coverage() {
+        for scale in [1, 2] {
+            for (act, engaged, area) in [
+                (Act::Minimize, false, 27), (Act::Maximize, false, 36),
+                (Act::Close, false, 52), (Act::Pin, false, 44), (Act::Pin, true, 52), (Act::Maximize, true, 36),
+            ] {
+                let mut cv = Cv::new(16, 16, scale as f32);
+                playtronics_glyph(&mut cv, act, 0.0, 0.0, u32::MAX, engaged);
+                assert_eq!(cv.px.iter().filter(|&&px| px != 0).count(), area * scale * scale);
+                if act == Act::Maximize {
+                    let lit = |i: usize| cv.px[i * scale * (cv.w as usize + 1)] != 0;
+                    assert_eq!(lit(2), !engaged);
+                    assert_eq!(lit(6), engaged);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_title_strip_scales_with_the_output() {
         let p = palette::PALETTES[0];
-        let t = Title { text: "Terminal", readout: "820 × 500", slot: 'A', focused: true, pinned: false, maximized: false, hover: None, pressed: None, edge: 1 };
+        let t = Title { text: "Terminal", focused: true, pinned: false, maximized: false, hover: None, pressed: None, edge: 1 };
         let (one, zones) = draw_title(&p, 1.0, 600, &t);
         let (half, _) = draw_title(&p, 1.5, 600, &t);
         assert_eq!((one.w, one.h), (600, 37));
         assert_eq!((half.w, half.h), (900, 56));
         // Every button, in the same places whatever the scale.
         assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Close, Act::Maximize, Act::Minimize, Act::Pin]);
-        assert_eq!(zones[0].0, (555.0, 0.0, 44.0, 37.0));
-        // The focused edge is the accent, and round corners are cut away.
-        assert_eq!(one.px[(20 * one.w) as usize], p.acc);
+        assert_eq!(zones[0].0, (561.0, 0.0, 38.0, 37.0));
+        // The focused edge stays neutral, and round corners are cut away.
+        assert_eq!(one.px[(20 * one.w) as usize], p.line);
         assert_eq!(one.px[0], 0);
-        assert_eq!(half.px[(30 * half.w) as usize], p.acc);
-        assert_eq!(half.px[(30 * half.w + 1) as usize], p.acc);
-        assert_ne!(half.px[(30 * half.w + 2) as usize], p.acc);
+        assert_eq!(half.px[(30 * half.w) as usize], p.line);
+        assert_eq!(half.px[(30 * half.w + 1) as usize], p.line);
+        assert_ne!(half.px[(30 * half.w + 2) as usize], p.line);
+    }
+
+    #[test]
+    fn focus_corners_are_one_pixel_and_mirrored() {
+        for scale in [1, 2] {
+            for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
+                let cv = focus_corner(76, 27, scale as f32, u32::MAX, right, bottom);
+                for y in 0..cv.h {
+                    let edge = if bottom { cv.h - 1 - y } else { y };
+                    for x in 0..cv.w {
+                        let side = if right { cv.w - 1 - x } else { x };
+                        assert_eq!(cv.px[(y * cv.w + x) as usize] != 0, edge < scale || side < scale);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
     fn a_narrow_window_keeps_its_close_button() {
         let p = palette::PALETTES[1];
-        let t = Title { text: "x", readout: "90 × 60", slot: 'B', focused: false, pinned: false, maximized: false, hover: Some(Act::Close), pressed: None, edge: 1 };
+        let t = Title { text: "x", focused: false, pinned: false, maximized: false, hover: Some(Act::Close), pressed: None, edge: 1 };
         let (cv, zones) = draw_title(&p, 1.0, 92, &t);
         assert_eq!(zones.len(), 1);
         assert_eq!(zones[0].1, Act::Close);
@@ -2923,18 +4392,20 @@ mod tests {
     fn the_bar_and_dock_say_where_their_buttons_are() {
         let p = palette::PALETTES[3];
         let clock = ("17:42".to_string(), "FRI 18 DEC".to_string());
-        let docks = [("staramp".to_string(), true), ("btop".to_string(), false)];
         assert_eq!((dock_label("staramp"), dock_label("btop"), dock_label("star")), ("AMP".into(), "BTOP".into(), "STAR".into()));
-        let bar = Bar { workspace: 1, occupied: [true, true, false, false], focus: Some(('C', "Notes", "640 × 480")), windows: 3, clock: &clock, hover: None, menu: false, clock_menu: false, docks: &docks };
+        let bar = Bar { mode: "FLOAT", workspace: 1, occupied: std::array::from_fn(|n| n < 2), focus: Some("Notes"), stats: &monitor::Stats::default(), monitor_open: false, clock: &clock, hover: None, menu: false, clock_menu: false };
         let (cv, zones) = draw_bar(&p, 2.0, 1280, &bar);
         assert_eq!((cv.w, cv.h), (2560, 72));
         assert_eq!(zone_at(&zones, 45.0, 18.0), Some(Act::Workspace(1)));
-        assert_eq!(zone_at(&zones, 400.0, 18.0), None);
-        // Each thing docked has a button of its own.
-        assert_eq!(zones.iter().filter(|z| matches!(z.1, Act::Handle(_))).count(), 2);
+        assert_eq!(zone_at(&zones, 310.0, 18.0), Some(Act::Workspace(9)));
+        assert_eq!(zone_at(&zones, 592.0, 18.0), None);
+        assert!(!zones.iter().any(|z| matches!(z.1, Act::Handle(_))));
+        let items = [(0, "staramp", true), (1, "btop", false)];
+        let (_, rail) = draw_rail(&p, 2.0, 240, ctl::Edge::Left, &items, None, false);
+        assert_eq!(rail.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Handle(0), Act::Handle(1)]);
         // The workspace in use is the accent's.
         assert!(lit(&cv, p.acc) > 1000);
-        let entries = [Entry { slot: 'A', title: "Terminal".into(), focused: true, minimized: false }, Entry { slot: 'C', title: "Notes".into(), focused: false, minimized: true }];
+        let entries = [Entry { app: String::new(), slot: 'A', title: "Terminal".into(), focused: true, minimized: false }, Entry { app: String::new(), slot: 'C', title: "Notes".into(), focused: false, minimized: true }];
         let (_, w, zones) = draw_dock(&p, 1.0, &["FILES".to_string()], &entries, None, None);
         assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Run, Act::Launch(0), Act::Window('A'), Act::Window('C')]);
         assert!(zones.last().is_some_and(|z| z.0 .0 + z.0 .2 <= w as f32));
@@ -2945,23 +4416,38 @@ mod tests {
         let p = palette::PALETTES[0];
         let sections = [
             ("DESKTOP", vec![("NeXTSTEP".to_string(), false, Act::Scheme(0)), ("Playtronics".to_string(), true, Act::Scheme(1))]),
-            ("PALETTE", vec![("Graphite".to_string(), true, Act::Palette(0)), ("Paper".to_string(), false, Act::Palette(1)), ("Auto".to_string(), false, Act::Palette(2))]),
+            ("ACCENT", vec![("Graphite".to_string(), true, Act::Palette(0)), ("Paper".to_string(), false, Act::Palette(1)), ("Auto".to_string(), false, Act::Palette(2))]),
         ];
-        let (cv, h, zones) = draw_menu(&p, 1.5, &sections, Some(Act::Palette(1)));
-        assert_eq!((cv.w, cv.h), ((MENU_W as f32 * 1.5) as i32, (h as f32 * 1.5).round() as i32));
+        let (cv, h, zones) = draw_menu(&p, 1.5, &sections, Some(Act::Palette(1)), None);
+        assert_eq!((cv.w, cv.h), ((DESK_MENU_W as f32 * 1.5) as i32, (h as f32 * 1.5).round() as i32));
         assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Scheme(0), Act::Scheme(1), Act::Palette(0), Act::Palette(1), Act::Palette(2)]);
         assert!(zones.last().is_some_and(|z| z.0 .1 + z.0 .3 <= h as f32));
         // A mark by each one in use, and the row under the pointer lit.
         assert!(lit(&cv, p.acc) > 100);
         assert!(lit(&cv, p.raise) > 1000);
         assert_eq!(capital("cobalt"), "Cobalt");
+        let retro = desk_menu("graphite", "winxp", 0);
+        let (retro_cv, _, retro_zones) = draw_menu(&p, 1., &retro, None, Some((0, workspaces::Scope::All)));
+        assert_eq!(retro_cv.w, RETRO_MENU_W);
+        assert_eq!(retro_zones[0].1, Act::ThemeScope(workspaces::Scope::Current));
+        assert_eq!(retro_zones[1].1, Act::ThemeScope(workspaces::Scope::All));
+        assert!(retro_zones.iter().skip(2).all(|z| z.0.1 >= SCOPE_H as f32 && matches!(z.1, Act::Scheme(_))));
+        let menu = desk_menu("graphite", settings::ID, 0);
+        let (_, h, zones) = draw_menu(&p, 1., &menu, None, Some((1, workspaces::Scope::Current)));
+        assert!(h + BAR + 4 <= 480);
+        assert_eq!(zones.len(), 2 + starwm::scheme::SCHEMES.len() + palette::NAMES.len() + pattern::NAMES.len());
+        for ((x, y, w, height), act) in &zones {
+            assert!(x + w <= DESK_MENU_W as f32 && y + height <= h as f32);
+            assert_eq!(zones.iter().filter(|z| z.0 == (*x, *y, *w, *height)).count(), 1, "{act:?}");
+        }
     }
 
     #[test]
     fn keys_name_slots_and_workspaces() {
         assert!(matches!(key(0x62), Some(Key::Slot('B'))));
         assert!(matches!(key(0x33), Some(Key::Workspace(2))));
-        assert!(key(0x39).is_none());
+        assert!(matches!(key(0x39), Some(Key::Workspace(8))));
+        assert!(matches!(key(0x30), Some(Key::Workspace(9))));
         assert!(key(0xff0d).is_none());
     }
 }

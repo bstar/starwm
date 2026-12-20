@@ -49,6 +49,8 @@ pub struct Shell {
     pub hidden: bool,
     /// The frame is ours to draw; else the program draws its own.
     pub framed: bool,
+    /// Publish the last drag position alongside its decorations.
+    pub move_pending: bool,
     /// Whether the program would leave its frame to us, if it has said.
     pub decor: Option<bool>,
     /// Where it was, and how large, before it was maximized.
@@ -59,6 +61,14 @@ pub struct Shell {
     /// the desktop's to say, so that a later one can keep more without a
     /// new build of this.
     pub kept: std::collections::BTreeMap<String, String>,
+}
+
+/// Connections belong to the session and must outlive the desktop library.
+#[derive(Default)]
+pub struct Handoff {
+    pub layout: String,
+    pub subs: Vec<UnixStream>,
+    pub waits: Vec<(UnixStream, String, Instant)>,
 }
 
 /// What a desktop does when asked.
@@ -74,7 +84,6 @@ pub struct Vt {
     pub focus_top: fn(&mut State),
     pub ground: fn(&mut State),
     pub key: fn(&mut State, Key),
-    pub leave: fn(&mut State),
     pub mark: fn(&mut State),
     pub maximize: fn(&mut State, &WlSurface, Option<bool>),
     pub minimize: fn(&mut State, &WlSurface),
@@ -90,8 +99,8 @@ pub struct Vt {
     pub tick: fn(&mut State),
     /// Take the desktop down, the windows left as they are, and say what
     /// the next one loaded is to take up.
-    pub suspend: fn(&mut State) -> String,
-    pub resume: fn(&mut State, &str),
+    pub suspend: fn(&mut State) -> Handoff,
+    pub resume: fn(&mut State, Handoff),
 }
 
 static LOADED: AtomicPtr<Vt> = AtomicPtr::new(std::ptr::null_mut());
@@ -136,30 +145,55 @@ fn dl_error() -> String {
 /// its name, and would hand back the one it has: each is loaded from a copy
 /// under a name of its own.
 pub fn load() -> Res<&'static Vt> {
+    use std::os::unix::fs::MetadataExt;
+    // Published code can still be referenced by live callbacks. Never unmap
+    // it, but avoid loading another copy of an unchanged build on restart.
+    type Stamp = (u64, u64, u64, i64, i64, i64, i64);
+    static CURRENT: std::sync::Mutex<Option<Stamp>> = std::sync::Mutex::new(None);
+    let mut current = CURRENT.lock().map_err(|_| "desktop loader unavailable")?;
     let from = library()?;
+    let mut file = std::fs::File::open(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let m = file.metadata().map_err(|e| e.to_string())?;
+    let stamp = (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
+    if *current == Some(stamp) {
+        if let Some(table) = vt() { return Ok(table); }
+    }
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     let n = LOADS.fetch_add(1, Ordering::Relaxed);
     let copy = dir.join(format!("starwm-desk-{}-{n}.so", std::process::id()));
-    std::fs::copy(&from, &copy).map_err(|e| format!("{}: {e}", from.display()))?;
+    let mut dest = std::fs::File::create_new(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+    if let Err(e) = std::io::copy(&mut file, &mut dest) {
+        let _ = std::fs::remove_file(&copy);
+        return Err(format!("{}: {e}", from.display()));
+    }
+    drop(dest);
     let name = CString::new(copy.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
     let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
     let _ = std::fs::remove_file(&copy);
     if handle.is_null() {
         return Err(format!("{}: {}", from.display(), dl_error()));
     }
+    // A rejected library has no published callbacks.
+    struct Unpublished(*mut c_void);
+    impl Drop for Unpublished {
+        fn drop(&mut self) { unsafe { libc::dlclose(self.0); } }
+    }
+    let unpublished = Unpublished(handle);
     let sym = |name: &CStr| -> Res<*mut c_void> {
         let p = unsafe { libc::dlsym(handle, name.as_ptr()) };
         if p.is_null() { Err(format!("{}: {}", from.display(), dl_error())) } else { Ok(p) }
     };
     let built: extern "C" fn() -> u64 = unsafe { std::mem::transmute(sym(c"starwm_desk_built")?) };
     if built() != build() {
-        return Err(format!("{} was built against another build of starwm: restart `starwm wayland` to take both", from.display()));
+        return Err(format!("{} was built against another build of starwm: use `starwm restart --config` for settings or start a new session for core changes", from.display()));
     }
     let table: extern "C" fn() -> *const Vt = unsafe { std::mem::transmute(sym(c"starwm_desk")?) };
     let vt = table();
     if vt.is_null() {
         return Err(format!("{}: nothing in it", from.display()));
     }
+    std::mem::forget(unpublished);
+    *current = Some(stamp);
     LOADED.store(vt as *mut Vt, Ordering::Release);
     Ok(unsafe { &*vt })
 }
@@ -178,11 +212,6 @@ fn ready() -> bool {
             false
         }
     }
-}
-
-/// Whether the desktop drawn here is the one chosen, and can be had.
-pub fn chosen() -> bool {
-    (std::env::var_os("STARWM_WL_PLAYTRONICS").is_some() || crate::scheme::chosen().id == crate::scheme::playtronics::ID) && ready()
 }
 
 /// Tell a program's surface the scale to draw at.
@@ -256,8 +285,36 @@ fn socket() -> Res<UnixStream> {
 /// write out what it says for as long as it goes on. The answer starts
 /// with `+`, or with `-` when it is why not.
 pub fn ask(words: &[String]) -> Res<()> {
+    exchange(socket()?, words)
+}
+
+/// Never use socket()'s newest-session fallback for a restart.
+pub fn restart(config: bool) -> Res<()> {
+    exchange(selected_socket()?, &[if config { "restart-config" } else { "restart-desktop" }.into()])
+}
+
+pub fn session(args: &[String]) -> Res<()> {
+    match args {
+        [action] if matches!(action.as_str(), "suspend" | "status" | "save" | "restore") => {}
+        [action, confirm] if action == "end" && confirm == "--confirm" => {}
+        _ => return Err("expected suspend, status, save, restore, or end --confirm".into()),
+    }
+    let mut words = vec![format!("session-{}", args[0])];
+    words.extend_from_slice(&args[1..]);
+    exchange(selected_socket()?, &words)
+}
+
+fn selected_socket() -> Res<UnixStream> {
+    let path = std::env::var_os("STARWM_SOCKET").map(PathBuf::from)
+        .or_else(|| std::env::var("WAYLAND_DISPLAY").ok().map(|d| socket_path(&d)))
+        .ok_or("set STARWM_SOCKET or WAYLAND_DISPLAY to select the session")?;
+    let stream = UnixStream::connect(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+    Ok(stream)
+}
+
+fn exchange(mut s: UnixStream, words: &[String]) -> Res<()> {
     use std::io::{Read, Write};
-    let mut s = socket()?;
     let line = words.iter().map(|w| w.replace(['\n', '\x1f'], " ")).collect::<Vec<_>>().join("\x1f");
     s.write_all(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())?;
     let mut mark = [0u8; 1];
@@ -329,11 +386,15 @@ impl State {
     /// Put the desktop as it was last built in place of the one that is up.
     /// The new one is loaded first: if it cannot be, the old one stays.
     pub fn desk_reload(&mut self) -> Res<()> {
+        self.restart_desktop(false)
+    }
+
+    pub fn restart_desktop(&mut self, config: bool) -> Res<()> {
         let old = vt();
-        let new = load()?;
+        let new = if config { old.ok_or("no desktop loaded")? } else { load()? };
         if self.desk.is_some() {
             let kept = old.map(|v| (v.suspend)(self)).unwrap_or_default();
-            (new.resume)(self, &kept);
+            (new.resume)(self, kept);
         }
         Ok(())
     }
@@ -347,7 +408,7 @@ impl State {
     }
 
     pub fn desk_command(&self) -> CommandKey {
-        vt().map_or(CommandKey::Alt, |v| (v.command)(self))
+        vt().map_or(CommandKey::Super, |v| (v.command)(self))
     }
 
     pub fn desk_commit(&mut self, surface: &WlSurface) {
@@ -369,7 +430,7 @@ impl State {
         }
     }
 
-    /// Take the screen over from X's desktop, with the windows there are.
+    /// Initialize the native desktop and adopt any existing windows.
     pub fn desk_enter(&mut self) {
         if ready() {
             if let Some(v) = vt() {
@@ -393,13 +454,6 @@ impl State {
     pub fn desk_key(&mut self, key: Key) {
         if let Some(v) = vt() {
             (v.key)(self, key)
-        }
-    }
-
-    /// Give the screen back to X's desktop, and start it.
-    pub fn desk_leave(&mut self) {
-        if let Some(v) = vt() {
-            (v.leave)(self)
         }
     }
 

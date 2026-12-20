@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=STAR/WM (Wayland)
+Comment=STAR/WM Wayland desktop on all configured monitors
+Exec=starwm session --screen

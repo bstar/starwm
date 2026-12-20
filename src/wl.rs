@@ -1,11 +1,10 @@
-//! `starwm wayland`: STAR/WM as a Wayland compositor nested in another one.
+//! The native Wayland desktop shared by the nested and direct backends.
 //!
-//! It composites nothing itself. The host compositor (niri) gets one
-//! fullscreen window, the desktop, and every surface a program shows here
-//! becomes a subsurface of it. A program's GPU buffers (dmabufs) are handed
-//! to the host as they are, so a game's frames reach the screen with no
-//! copy in between, paced by the host's own frame callbacks. Shared-memory
-//! buffers, which are small and few, are copied.
+//! For a single fullscreen window the host composes the desktop surface
+//! tree directly. Multi-monitor and DRM sessions send that tree over a
+//! private socket to STAR/WM's per-output renderer. In both cases each
+//! application's GPU buffers pass through to the renderer as dmabufs.
+//! Shared-memory buffers are copied.
 
 pub use std::collections::HashMap;
 pub use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -79,6 +78,11 @@ pub use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_
 pub use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 pub mod deskhost;
+pub mod outputs;
+mod presentation;
+mod interaction;
+mod idle;
+mod sync;
 pub mod xwl;
 
 pub type Res<T> = Result<T, String>;
@@ -158,6 +162,7 @@ impl Drop for ShmBuf {
 pub enum HostBuf {
     /// A client's dmabuf, passed through: the host's release is the client's.
     Client(SBuffer),
+    Explicit(sync::Release),
     /// A copy of a client's shared-memory buffer.
     Copy(Arc<AtomicBool>),
 }
@@ -284,6 +289,9 @@ pub struct Drag {
 }
 
 pub struct Host {
+    presentation: Option<presentation::Protocol>,
+    output_names: HashMap<wayland_client::backend::ObjectId, String>,
+    bound_outputs: HashMap<u32, houtput::WlOutput>,
     pub conn: Connection,
     pub qh: QueueHandle<State>,
     pub compositor: WlCompositor,
@@ -341,6 +349,12 @@ impl Host {
 }
 
 pub struct State {
+    idle: idle::Idle,
+    syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    recent_input: interaction::InputHistory,
+    popups: smithay::desktop::PopupManager,
+    activation: smithay::wayland::xdg_activation::XdgActivationState,
+    presentation: Option<smithay::wayland::presentation::PresentationState>,
     pub dh: DisplayHandle,
     pub compositor: CompositorState,
     pub shm: ShmState,
@@ -361,7 +375,12 @@ pub struct State {
     pub _relative: RelativePointerManagerState,
     /// A client's pointer lock or confinement, held on the host for it.
     pub held: HashMap<ObjectId, (WlSurface, HostConstraint)>,
-    pub output: Output,
+    pub screens: Vec<crate::monitors::Monitor>,
+    pub published: HashMap<String, outputs::Published>,
+    pub spanning: bool,
+    pub session_control: Option<smithay::reexports::calloop::channel::Sender<crate::session::desktop::SessionRequest>>,
+    pub session_started: bool,
+    pub active: usize,
     pub host: Host,
     /// Client surface to its mirror on the host.
     pub mirrors: HashMap<ObjectId, Mirror>,
@@ -388,13 +407,12 @@ pub struct State {
     pub cursor: CursorImageStatus,
     /// The X desktop, when there is one.
     pub xwl: Option<xwl::Xwl>,
-    /// The desktop drawn here, when that is the one chosen.
     /// The desktop drawn here, when there is one: kept by what is loaded
     /// to draw it, and of no shape known here.
     pub desk: Option<deskhost::Held>,
     /// The last word asking for it to be loaded again.
     pub reload: String,
-    /// The scale the desktop is drawn at: 1 with X's.
+    /// Scale for the background and single-window backend.
     pub scale: f32,
     pub _decoration: Option<XdgDecorationState>,
     pub _fractional: Option<FractionalScaleManagerState>,
@@ -434,6 +452,9 @@ impl CompositorHandler for State {
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
+        if self.syncobj.is_some() {
+            compositor::add_pre_commit_hook::<Self, _>(surface, sync::acquire);
+        }
         let host = self.host.compositor.create_surface(&self.host.qh, ());
         let viewport = self.host.viewporter.as_ref().map(|v| v.get_viewport(&host, &self.host.qh, ()));
         if self.desk.is_some() {
@@ -458,18 +479,19 @@ impl CompositorHandler for State {
         };
         let sub = self.host.subcompositor.get_subsurface(&child.host, &parent.host, &self.host.qh, ());
         log(|| format!("{:?} becomes a subsurface", surface.id()));
-        // Every surface commits on its own: a game's frames never wait for
-        // its parent's.
-        sub.set_desync();
+        // Mirror the effective sync mode before each commit. New Wayland
+        // subsurfaces start synchronized with the parent.
         self.mirrors.get_mut(&surface.id()).unwrap().sub = Some(sub);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
         self.stats.commits += 1;
+        self.popups.commit(surface);
         self.x_commit(surface);
         self.forward(surface);
         self.drag_commit(surface);
         self.desk_commit(surface);
+        self.update_membership(surface);
         // An xdg surface's first commit asks for its first configure.
         if let Some(w) = self.windows.iter().find(|w| w.toplevel.wl_surface() == surface) {
             if !w.toplevel.is_initial_configure_sent() {
@@ -544,7 +566,16 @@ impl State {
         };
         if let Some(hb) = host_buffer {
             let (dx, dy) = delta.map(|d| (d.x, d.y)).unwrap_or((0, 0));
-            m.host.attach(hb.as_ref(), dx, dy);
+            // The two connections negotiate wl_surface versions independently.
+            // Since v5 nonzero attach offsets are fatal to the host connection.
+            if wayland_client::Proxy::version(&m.host) >= 5 {
+                m.host.attach(hb.as_ref(), 0, 0);
+                if (dx, dy) != (0, 0) {
+                    m.host.offset(dx, dy);
+                }
+            } else {
+                m.host.attach(hb.as_ref(), dx, dy);
+            }
             m.shown = hb.filter(|hb| matches!(hb.data::<HostBuf>(), Some(HostBuf::Client(_))));
             m.held = false;
         }
@@ -578,6 +609,11 @@ impl State {
         // A window's place is ours to say; a subsurface's, its client's.
         if compositor::get_parent(surface).is_some() {
             if let Some(sub) = &m.sub {
+                if compositor::is_sync_subsurface(surface) {
+                    sub.set_sync();
+                } else {
+                    sub.set_desync();
+                }
                 sub.set_position(location.x, location.y);
             }
         }
@@ -590,6 +626,7 @@ impl State {
         if !callbacks.is_empty() {
             m.host.frame(&qh, callbacks);
         }
+        presentation::forward(&self.host, surface, &m.host);
         m.host.commit();
         self.reap();
     }
@@ -637,8 +674,11 @@ impl State {
     pub fn host_buffer(&mut self, surface: &WlSurface, b: &SBuffer) -> Option<HBuffer> {
         if let Ok(dmabuf) = get_dmabuf(b) {
             self.stats.dmabufs += 1;
-            if let Some(hb) = self.passed.get(&b.id()) {
-                return Some(hb.clone());
+            let release = self.syncobj.as_ref().and_then(|_| sync::take_release(surface));
+            if release.is_none() {
+                if let Some(hb) = self.passed.get(&b.id()) {
+                    return Some(hb.clone());
+                }
             }
             let host = self.host.dmabuf.as_ref()?;
             let params = host.create_params(&self.host.qh, ());
@@ -658,11 +698,16 @@ impl State {
                 dmabuf.format().code as u32,
                 flags,
                 &self.host.qh,
-                HostBuf::Client(b.clone()),
+                match release {
+                    Some(point) => HostBuf::Explicit(sync::Release { buffer: dmabuf.clone(), point }),
+                    None => HostBuf::Client(b.clone()),
+                },
             );
             params.destroy();
             log(|| format!("dmabuf {}x{} {:?} passed through", size.w, size.h, dmabuf.format().code));
-            self.passed.insert(b.id(), hb.clone());
+            if matches!(hb.data::<HostBuf>(), Some(HostBuf::Client(_))) {
+                self.passed.insert(b.id(), hb.clone());
+            }
             return Some(hb);
         }
         // Shared memory: hand the host the client's own memory, as with a
@@ -730,6 +775,25 @@ impl State {
         Some(hb)
     }
 
+    // Electron can hide a window by destroying its xdg_toplevel while
+    // keeping the wl_surface for the next show. The host subsurface belongs
+    // to that role object. Retaining it until wl_surface.destroy would send
+    // a second get_subsurface for an already parented surface and disconnect
+    // the entire desktop from its host.
+    fn retire_xdg_role(&mut self, surface: &WlSurface) {
+        let Some(m) = self.mirrors.get_mut(&surface.id()) else { return };
+        let Some(sub) = m.sub.take() else { return };
+        sub.destroy();
+        m.at = None;
+        m.host.attach(None, 0, 0);
+        m.host.commit();
+        m.shown = None;
+        m.held = false;
+        m.dims = (0, 0);
+        m.size = (0, 0);
+        self.reap();
+    }
+
     pub fn surface_gone(&mut self, surface: &WlSurface) {
         self.x_surface_gone(surface);
         if let Some(m) = self.mirrors.remove(&surface.id()) {
@@ -782,11 +846,25 @@ impl State {
         if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
             (w.x, w.y) = (x, y);
         }
+        self.update_membership(surface);
+        // A client-only root commit here can reach scanout before the frame
+        // has moved. Coalesce drag samples until the desktop commits both.
+        if self.desk.is_some() && self.drag.as_ref().is_some_and(|d| d.edges.is_none() && d.surface == *surface) {
+            if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
+                w.shell.move_pending = true;
+                self.desk_mark();
+                return;
+            }
+        }
         let (x, y) = self.desk_spot(surface, x, y);
         if let Some(m) = self.mirrors.get_mut(&surface.id()) {
             m.put(x, y);
         }
-        self.host.root.commit();
+        // A top/left resize moves the origin on each client commit. Let
+        // desk_sync publish it with the matching title and borders.
+        if self.desk.is_none() || !self.drag.as_ref().is_some_and(|d| d.edges.is_some() && d.surface == *surface) {
+            self.host.root.commit();
+        }
         self.desk_mark();
     }
 
@@ -800,7 +878,18 @@ impl State {
         while let Some(p) = compositor::get_parent(&s) {
             s = p;
         }
+        if let Some(popup) = self.popups.find_popup(&s) {
+            s = smithay::desktop::find_popup_root_surface(&popup).ok()?;
+        }
         self.windows.iter().any(|w| w.toplevel.wl_surface() == &s).then_some(s)
+    }
+
+    fn popup_geometry(&self, popup: &PopupSurface, pos: PositionerState) -> smithay::utils::Rectangle<i32, smithay::utils::Logical> {
+        let Some(parent) = popup.get_parent_surface().and_then(|p| self.toplevel_of(&p)) else { return pos.get_geometry() };
+        let r = self.window_rect(&parent);
+        let (x, y, w, h) = self.screens[self.monitor_for(&parent)].rect;
+        let offset = smithay::desktop::get_popup_toplevel_coords(&smithay::desktop::PopupKind::Xdg(popup.clone()));
+        pos.get_unconstrained_geometry(smithay::utils::Rectangle::new((x - r.0 - offset.x, y - r.1 - offset.y).into(), (w, h).into()))
     }
 
     pub fn time(&self) -> u32 {
@@ -891,7 +980,7 @@ impl XdgShellHandler for State {
         let (Some(parent), Some(_)) = (parent.and_then(|p| self.mirrors.get(&p.id()).map(|m| m.host.clone())), self.mirrors.get(&surface.id())) else {
             return;
         };
-        let geometry = positioner.get_geometry();
+        let geometry = self.popup_geometry(&popup, positioner);
         let m = self.mirrors.get_mut(&surface.id()).unwrap();
         let sub = self.host.subcompositor.get_subsurface(&m.host, &parent, &self.host.qh, ());
         sub.set_desync();
@@ -899,18 +988,21 @@ impl XdgShellHandler for State {
         m.sub = Some(sub);
         popup.with_pending_state(|s| s.geometry = geometry);
         let _ = popup.send_configure();
+        let _ = self.popups.track_popup(smithay::desktop::PopupKind::Xdg(popup));
     }
 
-    fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
+    fn grab(&mut self, popup: PopupSurface, seat: WlSeat, serial: Serial) {
+        self.grab_menu(popup, seat, serial);
+    }
 
-    fn move_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, _: Serial) {
+    fn move_request(&mut self, toplevel: ToplevelSurface, seat: WlSeat, serial: Serial) {
         log(|| format!("move request, button down {}", self.pointer.is_grabbed()));
-        if self.pointer.is_grabbed() {
+        if self.valid_drag(toplevel.wl_surface(), &seat, serial) {
             self.start_drag(toplevel.wl_surface(), None, true);
         }
     }
 
-    fn resize_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, _: Serial, edges: sxdg_toplevel::ResizeEdge) {
+    fn resize_request(&mut self, toplevel: ToplevelSurface, seat: WlSeat, serial: Serial, edges: sxdg_toplevel::ResizeEdge) {
         use sxdg_toplevel::ResizeEdge as E;
         let e = match edges {
             E::Top => (0, -1),
@@ -924,7 +1016,7 @@ impl XdgShellHandler for State {
             _ => return,
         };
         log(|| format!("resize request {e:?}, button down {}", self.pointer.is_grabbed()));
-        if self.pointer.is_grabbed() {
+        if self.valid_drag(toplevel.wl_surface(), &seat, serial) {
             self.start_drag(toplevel.wl_surface(), Some(e), true);
         }
     }
@@ -965,7 +1057,7 @@ impl XdgShellHandler for State {
     }
 
     fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
-        let geometry = positioner.get_geometry();
+        let geometry = self.popup_geometry(&popup, positioner);
         if let Some(m) = self.mirrors.get_mut(&popup.wl_surface().id()) {
             if m.put(geometry.loc.x, geometry.loc.y) {
                 self.host.root.commit();
@@ -975,26 +1067,36 @@ impl XdgShellHandler for State {
         popup.send_repositioned(token);
     }
 
-    fn fullscreen_request(&mut self, toplevel: ToplevelSurface, _: Option<WlOutput>) {
+    fn fullscreen_request(&mut self, toplevel: ToplevelSurface, requested: Option<WlOutput>) {
         let surface = toplevel.wl_surface().clone();
-        let (w, h) = self.host.size;
+        let i = requested
+            .as_ref()
+            .and_then(Output::from_resource)
+            .and_then(|o| self.screens.iter().position(|s| s.name == o.name()))
+            .unwrap_or_else(|| self.monitor_for(&surface));
+        let (x, y, w, h) = self.screens[i].rect;
         toplevel.with_pending_state(|s| {
             s.states.set(xdg_toplevel_state::Fullscreen);
+            s.fullscreen_output = requested;
             s.size = Some((w, h).into());
         });
         toplevel.send_configure();
         if let Some(win) = self.windows.iter_mut().find(|win| win.toplevel.wl_surface() == &surface) {
             win.saved.get_or_insert((win.x, win.y));
         }
-        self.place(&surface, 0, 0);
+        let g = geometry(&surface).unwrap_or_default();
+        self.place(&surface, x - g.loc.x, y - g.loc.y);
         self.window_at_top(&surface);
         log(|| format!("fullscreen {w}x{h}"));
     }
 
     fn unfullscreen_request(&mut self, toplevel: ToplevelSurface) {
         let surface = toplevel.wl_surface().clone();
+        let maximized = toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Maximized));
         toplevel.with_pending_state(|s| {
             s.states.unset(xdg_toplevel_state::Fullscreen);
+            s.fullscreen_output = None;
+            s.states.unset(xdg_toplevel_state::Maximized);
             s.size = None;
         });
         toplevel.send_configure();
@@ -1002,9 +1104,18 @@ impl XdgShellHandler for State {
         if let Some((x, y)) = saved {
             self.place(&surface, x, y);
         }
+        if maximized {
+            self.desk_maximize(&surface, Some(true));
+        }
+    }
+
+    fn popup_destroyed(&mut self, popup: PopupSurface) {
+        self.retire_xdg_role(popup.wl_surface());
+        self.popups.cleanup();
     }
 
     fn toplevel_destroyed(&mut self, toplevel: ToplevelSurface) {
+        self.retire_xdg_role(toplevel.wl_surface());
         self.windows.retain(|w| w.toplevel != toplevel);
         if self.desk.is_some() {
             return self.desk_focus_top();
@@ -1045,7 +1156,8 @@ impl XdgDecorationHandler for State {
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
         if self.desk.is_some() {
-            deskhost::suggest_scale(&surface, self.scale);
+            let i = self.monitor_for(&surface);
+            deskhost::suggest_scale(&surface, self.screens[i].scale as f32);
         }
     }
 }
@@ -1197,6 +1309,7 @@ impl State {
         }
         self.drag_show();
         let Some(d) = self.drag.take() else { return true };
+        self.active = self.monitor_for(&d.surface);
         log(|| format!("drag ends at {:.0},{:.0}", d.dx, d.dy));
         self.desk_mark();
         if d.edges.is_some() {
@@ -1446,7 +1559,12 @@ pub fn shm_file(addr: usize, known: &mut HashMap<(u64, u64), i32>) -> Option<Own
 
 impl ShmBuf {
     pub fn new(shm: &wl_shm::WlShm, qh: &QueueHandle<State>, w: i32, h: i32, stride: i32, format: u32) -> Option<ShmBuf> {
-        let len = (stride * h) as usize;
+        // wl_shm_pool takes a signed 32-bit byte count. A large desktop
+        // must never wrap the allocation below the size we paint into it.
+        if w <= 0 || h <= 0 || stride <= 0 {
+            return None;
+        }
+        let len = stride.checked_mul(h)? as usize;
         let fd = unsafe { libc::memfd_create(c"starwm-wl".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             return None;
@@ -1471,7 +1589,24 @@ impl ShmBuf {
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(state: &mut Self, registry: &wl_registry::WlRegistry, event: wl_registry::Event, _: &GlobalListContents, _: &Connection, qh: &QueueHandle<Self>) {
+        // A sync_output event can only name an output we have bound.
+        match event {
+            wl_registry::Event::Global { name, interface, version } if interface == "wl_output" => {
+                state.host.bound_outputs.entry(name).or_insert_with(|| registry.bind(name, version.min(4), qh, ()));
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                if let Some(output) = state.host.bound_outputs.remove(&name) {
+                    state.host.refresh.remove(&output.id());
+                    state.host.output_names.remove(&output.id());
+                    if output.version() >= 3 {
+                        output.release();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 macro_rules! ignore_events {
@@ -1502,7 +1637,7 @@ impl Dispatch<hfrac::WpFractionalScaleV1, ()> for State {
     fn event(state: &mut Self, _: &hfrac::WpFractionalScaleV1, event: hfrac::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let hfrac::Event::PreferredScale { scale } = event {
             // A scale given at the start stands, whatever the host's.
-            if std::env::var_os("STARWM_WL_SCALE").is_none() {
+            if !state.spanning && std::env::var_os("STARWM_WL_SCALE").is_none() {
                 state.desk_scale(scale as f32 / 120.0);
             }
         }
@@ -1528,13 +1663,17 @@ impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for State {
 }
 
 impl Dispatch<HBuffer, HostBuf> for State {
-    fn event(_: &mut Self, _: &HBuffer, event: wayland_client::protocol::wl_buffer::Event, data: &HostBuf, _: &Connection, _: &QueueHandle<Self>) {
+    fn event(state: &mut Self, buffer: &HBuffer, event: wayland_client::protocol::wl_buffer::Event, data: &HostBuf, _: &Connection, _: &QueueHandle<Self>) {
         if let wayland_client::protocol::wl_buffer::Event::Release = event {
             match data {
                 HostBuf::Client(b) => {
                     if b.is_alive() {
                         b.release();
                     }
+                }
+                HostBuf::Explicit(release) => {
+                    release.retire(state);
+                    buffer.destroy();
                 }
                 HostBuf::Copy(busy) => busy.store(false, Ordering::Release),
             }
@@ -1561,6 +1700,9 @@ impl Dispatch<HCallback, Vec<SCallback>> for State {
 
 impl Dispatch<houtput::WlOutput, ()> for State {
     fn event(state: &mut Self, output: &houtput::WlOutput, event: houtput::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let houtput::Event::Name { ref name } = event {
+            state.host.output_names.insert(output.id(), name.clone());
+        }
         if let houtput::Event::Mode { flags: WEnum::Value(flags), refresh, .. } = event {
             if flags.contains(houtput::Mode::Current) && refresh > 0 {
                 state.host.refresh.insert(output.id(), refresh);
@@ -1576,7 +1718,7 @@ impl Dispatch<wl_region::WlRegion, ()> for State {
 impl Dispatch<HSurface, ()> for State {
     fn event(state: &mut Self, surface: &HSurface, event: wayland_client::protocol::wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wayland_client::protocol::wl_surface::Event::Enter { output } = event {
-            if *surface == state.host.root {
+            if *surface == state.host.root && !state.spanning {
                 if let Some(&hz) = state.host.refresh.get(&output.id()) {
                     if hz != state.host.hz {
                         state.host.hz = hz;
@@ -1611,7 +1753,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
     fn event(state: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
             xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => {
-                if state.host.size != (width, height) {
+                if !state.spanning && state.host.size != (width, height) {
                     state.host.size = (width, height);
                     state.host.background = None;
                     state.output_size();
@@ -1683,6 +1825,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 pointer.frame(state);
             }
             wl_pointer::Event::Motion { time, surface_x, surface_y } => {
+                state.idle.notify.notify_activity(&state.seat);
                 state.stats.motion += 1;
                 state.stats_pointer();
                 state.host.pointer_at = (surface_x, surface_y);
@@ -1694,14 +1837,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 state.pointer_motion(time);
             }
             wl_pointer::Event::Button { time, button, state: WEnum::Value(b), .. } => {
+                state.idle.notify.notify_activity(&state.seat);
                 let pressed = b == wl_pointer::ButtonState::Pressed;
                 if !pressed && state.drag.is_some() && !state.end_drag() {
                     return;
                 }
                 if pressed && state.drag.is_none() && state.command_held() && (button == BTN_LEFT || button == BTN_RIGHT) {
-                    // Alt and drag moves a window, and with the right button
-                    // sizes it from the corner nearest, as the X desktop's
-                    // window manager does its own.
+                    // The configured modifier moves floating windows with the left
+                    // button and resizes from the nearest corner with the right.
                     let over = state.pointer_focus().map(|(s, _)| s);
                     if let Some(top) = over.as_ref().and_then(|s| state.toplevel_of(s)).filter(|t| !state.desk_fixed(t)) {
                         state.window_at_top(&top);
@@ -1746,9 +1889,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     smithay::backend::input::ButtonState::Released
                 };
                 log(|| format!("button {button} {pressed} over {:?} at {:?}", state.pointer_focus().map(|(s, _)| s.id()), state.host.pointer_at));
-                pointer.button(state, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time, button, state: st });
+                let serial = SERIAL_COUNTER.next_serial();
+                if pressed {
+                    let target = pointer.current_focus();
+                    state.recent_input.record(serial, target, state.screens[state.active].name.clone());
+                }
+                pointer.button(state, &ButtonEvent { serial, time, button, state: st });
             }
             wl_pointer::Event::Axis { time, axis: WEnum::Value(axis), value } => {
+                state.idle.notify.notify_activity(&state.seat);
                 let a = match axis {
                     wl_pointer::Axis::HorizontalScroll => smithay::backend::input::Axis::Horizontal,
                     _ => smithay::backend::input::Axis::Vertical,
@@ -1770,6 +1919,13 @@ impl State {
             }
         }
         let (x, y) = self.host.pointer_at;
+        if let Some((host, _)) = &self.host.pointer_over {
+            if *host == self.host.root {
+                self.active = crate::monitors::select(&self.screens, (x as i32, y as i32, 1, 1));
+            } else if let Some(root) = self.client_of(host).and_then(|s| self.toplevel_of(&s)) {
+                self.active = self.monitor_for(&root);
+            }
+        }
         let focus = self.pointer_focus();
         pointer.motion(self, focus, &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time });
     }
@@ -1836,8 +1992,7 @@ impl State {
         self.command_in(&self.keyboard.modifier_state())
     }
 
-    /// The scheme chosen may have changed: to the desktop drawn here, or
-    /// from it to one of X's. Looked at twice a second.
+    /// A scheme change repaints the existing Wayland desktop in place.
     pub fn scheme_tick(&mut self) {
         if self.scheme_checked.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return;
@@ -1849,22 +2004,7 @@ impl State {
             return;
         }
         self.choice = choice;
-        if crate::scheme::find(&self.choice).is_some_and(|s| s.id == crate::scheme::playtronics::ID) {
-            self.desk_enter();
-        } else if self.desk.is_some() {
-            self.desk_leave();
-        }
-    }
-
-    pub fn output_size(&mut self) {
-        let (w, h) = self.host.size;
-        // The desktop drawn here has the output's own scale, and its mode
-        // is in the output's pixels.
-        let s = if self.desk.is_some() { self.scale as f64 } else { 1.0 };
-        let scale = if s == 1.0 { Scale::Integer(1) } else { Scale::Fractional(s) };
-        let mode = OutputMode { size: ((w as f64 * s).round() as i32, (h as f64 * s).round() as i32).into(), refresh: self.host.hz };
-        self.output.change_current_state(Some(mode), Some(Transform::Normal), Some(scale), Some((0, 0).into()));
-        self.output.set_preferred(mode);
+        self.desk_mark();
     }
 }
 
@@ -1887,13 +2027,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 }
             }
             wl_keyboard::Event::Key { time, key, state: WEnum::Value(k), .. } => {
+                state.idle.notify.notify_activity(&state.seat);
                 let st = if k == wl_keyboard::KeyState::Pressed {
                     smithay::backend::input::KeyState::Pressed
                 } else {
                     smithay::backend::input::KeyState::Released
                 };
                 let pressed = k == wl_keyboard::KeyState::Pressed;
-                let ours = keyboard.input(state, (key + 8).into(), st, SERIAL_COUNTER.next_serial(), time, |state, mods, handle| {
+                let serial = SERIAL_COUNTER.next_serial();
+                let ours = keyboard.input(state, (key + 8).into(), st, serial, time, |state, mods, handle| {
                     let held = mods.ctrl && state.command_in(mods);
                     match state.desk_takes(key, handle.modified_sym().raw(), pressed, held) {
                         Some(k) => FilterResult::Intercept(k),
@@ -1902,6 +2044,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 });
                 if let Some(k) = ours {
                     state.desk_key(k);
+                } else if pressed {
+                    let target = keyboard.current_focus();
+                    let output = target.as_ref().and_then(|s| state.toplevel_of(s))
+                        .map_or(state.active, |s| state.monitor_for(&s));
+                    state.recent_input.record(serial, target, state.screens[output].name.clone());
                 }
             }
             // The host's word on modifiers is final: some keyboards (virtual
@@ -1935,13 +2082,33 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
 
 /// The scheme chosen, as its file has it.
 pub fn scheme_choice() -> String {
-    std::fs::read_to_string(crate::config::state_home().join("starwm/scheme")).unwrap_or_default().trim().to_string()
+    if std::env::var_os("STARWM_WL_PLAYTRONICS").is_some() {
+        return crate::scheme::playtronics::ID.into();
+    }
+    crate::scheme::chosen().id.to_string()
 }
 
 /// Run the compositor in the current Wayland session; start `command`, if
 /// given, inside it.
 pub fn run(command: &[String]) -> Res<()> {
-    let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland session to run in: {e}"))?;
+    run_on(command, None)
+}
+
+pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -> Res<()> {
+    let inhibit = link.as_ref().map(|link| link.inhibit.clone()).unwrap_or_default();
+    let session_control = link.as_ref().and_then(|link| link.control.clone());
+    let portal = link.as_ref().and_then(|link| link.portal.clone());
+    let (conn, initial, changes, native, autostart) = match link {
+        Some(link) => (
+            Connection::from_socket(link.stream).map_err(|e| e.to_string())?,
+            link.initial,
+            Some(link.changes),
+            link.native,
+            link.autostart,
+        ),
+        None => (Connection::connect_to_env().map_err(|e| format!("no Wayland session to run in: {e}"))?, vec![], None, false, false),
+    };
+    let spanning = changes.is_some();
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
     let bind_err = |name: &'static str| move |e: wayland_client::globals::BindError| format!("host has no {name}: {e}");
@@ -1958,16 +2125,17 @@ pub fn run(command: &[String]) -> Res<()> {
     let relative: Option<hrelmgr::ZwpRelativePointerManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let _seat: Option<hseat::WlSeat> = globals.bind(&qh, 5..=8, ()).ok();
     // Their refresh rates, for games that pace themselves by the output's.
+    let mut bound_outputs = HashMap::new();
     for g in globals.contents().clone_list() {
         if g.interface == "wl_output" {
-            globals.registry().bind::<houtput::WlOutput, _, _>(g.name, g.version.min(4), &qh, ());
+            bound_outputs.insert(g.name, globals.registry().bind(g.name, g.version.min(4), &qh, ()));
         }
     }
 
     let shapes: Option<hshapes::WpCursorShapeManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let fractional: Option<hfracmgr::WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let _ = deskhost::library();
-    let desk = deskhost::chosen();
+    let desk = spanning || std::env::var_os("STARWM_WL_BARE").is_none();
 
     let root = compositor.create_surface(&qh, ());
     let root_viewport = viewporter.as_ref().map(|v| v.get_viewport(&root, &qh, ()));
@@ -1985,13 +2153,13 @@ pub fn run(command: &[String]) -> Res<()> {
     let mut seat = seat_state.new_wl_seat(&dh, "seat0");
     let keyboard = seat.add_keyboard(XkbConfig::default(), 600, 25).map_err(|e| format!("keyboard: {e:?}"))?;
     let pointer = seat.add_pointer();
-    let output = Output::new(
-        "STAR-1".into(),
-        PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "STAR".into(), model: "WM".into() },
-    );
-    let _global = output.create_global::<State>(&dh);
-
     let mut state = State {
+        idle: idle::Idle::new(&dh, event_loop.handle(), inhibit),
+        syncobj: None,
+        recent_input: Default::default(),
+        popups: Default::default(),
+        activation: smithay::wayland::xdg_activation::XdgActivationState::new::<State>(&dh),
+        presentation: None,
         compositor: CompositorState::new::<State>(&dh),
         shm: ShmState::new::<State>(&dh, vec![]),
         dmabuf: DmabufState::new(),
@@ -2010,10 +2178,15 @@ pub fn run(command: &[String]) -> Res<()> {
         _constraints: PointerConstraintsState::new::<State>(&dh),
         _relative: RelativePointerManagerState::new::<State>(&dh),
         held: HashMap::new(),
-        output,
+        screens: vec![],
+        published: HashMap::new(),
+        active: 0,
+        spanning,
+        session_control,
+        session_started: false,
         host: Host {
             conn: conn.clone(),
-            qh,
+            qh: qh.clone(),
             compositor,
             subcompositor,
             shm,
@@ -2035,6 +2208,9 @@ pub fn run(command: &[String]) -> Res<()> {
             shown_at: Instant::now(),
             show_waiting: false,
             pointer_at: (0.0, 0.0),
+            presentation: globals.bind(&qh, 1..=2, ()).ok(),
+            output_names: HashMap::new(),
+            bound_outputs,
             refresh: HashMap::new(),
             hz: 60_000,
             root_viewport,
@@ -2070,17 +2246,33 @@ pub fn run(command: &[String]) -> Res<()> {
         running: true,
         start: Instant::now(),
     };
+    if let Some(changes) = changes {
+        state.set_screens(initial);
+        event_loop
+            .handle()
+            .insert_source(changes, |event, _, state| match event {
+                smithay::reexports::calloop::channel::Event::Msg(screens) => state.set_screens(screens),
+                smithay::reexports::calloop::channel::Event::Closed => state.running = false,
+            })
+            .map_err(|e| e.to_string())?;
+    } else {
+        state.output_size();
+    }
     if desk {
         state.desk_enter();
+        if state.desk.is_none() {
+            return Err("the matching libstarwm_desk.so is required for Wayland desktops".into());
+        }
     }
     // Formats, the first configure and the seat's devices.
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
     state.output_size();
     if state.host.dmabuf.is_some() && !state.host.formats.is_empty() {
+        state.syncobj = sync::enable(&dh);
         let formats = state.host.formats.clone();
         log(|| format!("{} dmabuf formats from the host", formats.len()));
-        // With the GPU named, as Xwayland needs to render on it.
+        // Tell GPU clients which render node the host uses.
         let feedback = render_node().and_then(|dev| DmabufFeedbackBuilder::new(dev, formats.clone()).build().ok());
         state.dmabuf_global = Some(match feedback {
             Some(f) => state.dmabuf.create_global_with_default_feedback::<State>(&dh, &f),
@@ -2129,9 +2321,16 @@ pub fn run(command: &[String]) -> Res<()> {
         }
         Err(e) => eprintln!("starwm: {}: {e}", at.display()),
     }
-    crate::clipboard::spawn_between(&name);
-    if state.desk.is_none() && std::env::var_os("STARWM_WL_BARE").is_none() {
-        xwl::start(&mut state, &event_loop.handle(), &name)?;
+    if native {
+        crate::session::announce(&name, false);
+    } else {
+        crate::clipboard::spawn_between(&name);
+    }
+    if let Some(portal) = portal {
+        crate::session::desktop::start_portal(portal, &name);
+    }
+    if autostart {
+        crate::session::autostart(&name, None);
     }
     let mut child = match command.split_first() {
         Some((program, args)) => Some(
@@ -2159,6 +2358,7 @@ pub fn run(command: &[String]) -> Res<()> {
         state.scheme_tick();
         state.desk_tick();
         state.desk_sync();
+        state.update_idle();
         state.dh.flush_clients().map_err(|e| e.to_string())?;
         let _ = state.host.conn.flush();
         if let Some(c) = &mut child {

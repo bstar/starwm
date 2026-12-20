@@ -2,8 +2,8 @@
 //! and what it hands on to the window they are meant for.
 
 use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
-    PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent,
+    PointerButtonEvent, PointerMotionEvent,
 };
 use smithay::input::keyboard::{keysyms, FilterResult, ModifiersState};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
@@ -19,7 +19,10 @@ enum Action {
     Close,
     Maximize,
     Fullscreen,
+    Lock,
+    Sleep,
     Quit,
+    Suspend,
     Vt(i32),
 }
 
@@ -31,6 +34,10 @@ const RIGHT: u32 = 0x111;
 fn shortcut(mods: &ModifiersState, sym: u32) -> Option<Action> {
     if mods.ctrl && mods.alt && (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&sym) {
         return Some(Action::Vt((sym - keysyms::KEY_XF86Switch_VT_1 + 1) as i32));
+    }
+    if mods.ctrl && mods.alt && xkb_lower(sym) == keysyms::KEY_l { return Some(Action::Lock); }
+    if mods.ctrl && mods.alt && xkb_lower(sym) == keysyms::KEY_d {
+        return Some(Action::Sleep);
     }
     if mods.ctrl && mods.alt && sym == keysyms::KEY_BackSpace {
         return Some(Action::Quit);
@@ -60,6 +67,12 @@ fn xkb_lower(sym: u32) -> u32 {
 
 impl State {
     pub fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        if matches!(&event, InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
+            | InputEvent::PointerButton { .. } | InputEvent::PointerAxis { .. }) {
+            self.last_activity = std::time::Instant::now();
+            super::udev::power(self, true);
+        }
+        if self.lock.active && !matches!(&event, InputEvent::Keyboard { .. }) { return; }
         match event {
             InputEvent::Keyboard { event } => self.on_key::<B>(event),
             InputEvent::PointerMotion { event } => self.on_motion::<B>(event),
@@ -73,15 +86,32 @@ impl State {
     fn on_key<B: InputBackend>(&mut self, event: B::KeyboardKeyEvent) {
         let serial = SERIAL_COUNTER.next_serial();
         let time = Event::time_msec(&event);
-        let state = event.state();
+        self.key(event.key_code(), event.state(), time, serial);
+    }
+
+    pub fn key(&mut self, key: smithay::backend::input::Keycode, state: KeyState, time: u32, serial: smithay::utils::Serial) {
+        if state == KeyState::Pressed {
+            self.last_activity = std::time::Instant::now();
+            super::udev::power(self, true);
+        }
+        self.lock_focus();
+        let locked = self.lock.active;
+        let native = matches!(self.backend, Some(Backend::Udev(_)));
+        let themed = self.desktop.is_some();
+        let lockable = themed && !matches!(self.backend, Some(Backend::Embedded(_)));
         let Some(keyboard) = self.seat.get_keyboard() else { return };
-        let action = keyboard.input(self, event.key_code(), state, serial, time, |_, mods, handle| {
+        let action = keyboard.input(self, key, state, serial, time, |_, mods, handle| {
             if state != KeyState::Pressed {
                 return FilterResult::Forward;
             }
             match handle.modified_syms().iter().chain(handle.raw_syms().iter()).find_map(|s| shortcut(mods, s.raw())) {
-                Some(a) => FilterResult::Intercept(a),
-                None => FilterResult::Forward,
+                Some(Action::Lock) if lockable => FilterResult::Intercept(Action::Lock),
+                Some(Action::Sleep) if native => FilterResult::Intercept(Action::Sleep),
+                _ if locked => FilterResult::Forward,
+                Some(Action::Sleep | Action::Lock) => FilterResult::Forward,
+                Some(Action::Quit) if native && themed && mods.logo && mods.shift && !mods.ctrl => FilterResult::Intercept(Action::Suspend),
+                Some(a) if !themed || matches!(a, Action::Vt(_) | Action::Quit) => FilterResult::Intercept(a),
+                _ => FilterResult::Forward,
             }
         });
         if let Some(a) = action {
@@ -93,6 +123,8 @@ impl State {
         let focused = self.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|s| self.window_of(&s));
         match action {
             Action::Spawn(line) => self.spawn(line),
+            Action::Lock => if let Err(e) = self.launch_locker() { super::log(format!("locker: {e}")); },
+            Action::Sleep => super::udev::power(self, false),
             Action::Close => self.close_focused(),
             Action::Maximize => {
                 if let Some(w) = focused {
@@ -102,7 +134,9 @@ impl State {
             Action::Fullscreen => {
                 if let Some(w) = focused {
                     let on = w.toplevel().is_some_and(|t| {
-                        t.with_pending_state(|s| s.states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Fullscreen))
+                        t.with_pending_state(|s| {
+                            s.states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Fullscreen)
+                        })
                     });
                     if on {
                         self.unset_fullscreen(&w);
@@ -111,6 +145,7 @@ impl State {
                     }
                 }
             }
+            Action::Suspend => self.suspend_session(None),
             Action::Quit => self.quit(),
             Action::Vt(n) => {
                 if let Some(Backend::Udev(u)) = &mut self.backend {
@@ -160,17 +195,18 @@ impl State {
     }
 
     fn on_motion_absolute<B: InputBackend>(&mut self, event: B::PointerMotionAbsoluteEvent) {
-        // Only the windowed session has one monitor to be absolute within.
-        let Some(o) = self.space.outputs().next().cloned() else { return };
-        let Some(geo) = self.space.output_geometry(&o) else { return };
+        // Unassigned absolute devices span the logical desktop. Project
+        // positions in gaps onto a real output.
+        let Some(geo) = self.space.outputs().filter_map(|o| self.space.output_geometry(o)).reduce(|a, b| a.merge(b)) else { return };
         let to = event.position_transformed(geo.size) + geo.loc.to_f64();
-        self.move_pointer(to, Event::time_msec(&event));
+        self.move_pointer(self.clamp(to), Event::time_msec(&event));
         if let Some(p) = self.seat.get_pointer() {
             p.frame(self);
         }
     }
 
-    fn move_pointer(&mut self, to: Point<f64, Logical>, time: u32) {
+    pub fn move_pointer(&mut self, to: Point<f64, Logical>, time: u32) {
+        let old = self.pointer;
         self.pointer = to;
         if self.drag.is_some() {
             self.drag_motion();
@@ -189,13 +225,28 @@ impl State {
                 }
             });
         }
-        self.redraw();
+        if self.drag.is_some() { self.redraw(); } else { self.redraw_cursor(old); }
+    }
+
+    pub fn redraw_cursor(&mut self, old: Point<f64, Logical>) {
+        if !matches!(self.backend, Some(Backend::Udev(_))) {
+            self.redraw();
+            return;
+        }
+        for output in self.outputs() {
+            if self.space.output_geometry(&output).is_some_and(|g| g.to_f64().contains(old) || g.to_f64().contains(self.pointer)) {
+                super::udev::schedule(self, &output);
+            }
+        }
     }
 
     fn on_button<B: InputBackend>(&mut self, event: B::PointerButtonEvent) {
+        self.button(event.button_code(), event.state(), Event::time_msec(&event));
+    }
+
+    pub fn button(&mut self, button: u32, state: ButtonState, time: u32) {
         let serial = SERIAL_COUNTER.next_serial();
-        let button = event.button_code();
-        let pressed = event.state() == ButtonState::Pressed;
+        let pressed = state == ButtonState::Pressed;
         if button == LEFT {
             self.left_down = pressed;
         }
@@ -204,7 +255,7 @@ impl State {
         if pressed {
             let under = self.space.element_under(self.pointer).map(|(w, _)| w.clone());
             if let Some(w) = &under {
-                if mods.logo && (button == LEFT || button == RIGHT) {
+                if self.desktop.is_none() && mods.logo && (button == LEFT || button == RIGHT) {
                     let edges = (button == RIGHT).then(|| self.edges_near(w));
                     self.focus(Some(w));
                     self.start_drag(w.clone(), edges);
@@ -226,10 +277,7 @@ impl State {
                 return;
             }
         }
-        pointer.button(
-            self,
-            &ButtonEvent { button, state: event.state(), serial, time: Event::time_msec(&event) },
-        );
+        pointer.button(self, &ButtonEvent { button, state, serial, time });
         pointer.frame(self);
     }
 
@@ -275,6 +323,9 @@ mod tests {
 
     #[test]
     fn shortcuts() {
+        assert_eq!(shortcut(&mods(false, false, true, true), keysyms::KEY_l), Some(Action::Lock));
+        assert_eq!(shortcut(&mods(false, false, true, true), keysyms::KEY_d), Some(Action::Sleep));
+        assert_eq!(shortcut(&mods(true, false, false, false), keysyms::KEY_l), None);
         assert_eq!(shortcut(&mods(true, false, false, false), keysyms::KEY_Return), Some(Action::Spawn("kitty || foot || alacritty")));
         assert_eq!(shortcut(&mods(false, false, false, false), keysyms::KEY_q), None);
         assert_eq!(shortcut(&mods(true, true, false, false), keysyms::KEY_E), Some(Action::Quit));

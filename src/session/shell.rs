@@ -55,6 +55,7 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let previous = self.desktop_leaf(surface);
         on_commit_buffer_handler::<Self>(surface);
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
@@ -69,7 +70,39 @@ impl CompositorHandler for State {
         }
         self.popups.commit(surface);
         self.initial_configure(surface);
-        self.redraw();
+        if matches!(&self.cursor, CursorImageStatus::Surface(s) if s == surface) {
+            self.redraw_cursor(self.pointer);
+            return;
+        }
+        if let Some(rect) = previous.filter(|r| self.desktop_leaf(surface) == Some(*r)) {
+            // A stable video buffer cannot damage a different head. Moves,
+            // unmaps and parent commits still invalidate the complete tree.
+            for output in self.outputs() {
+                if self.space.output_geometry(&output).is_some_and(|g| g.overlaps(rect)) {
+                    super::udev::schedule(self, &output);
+                }
+            }
+        } else {
+            self.redraw();
+        }
+    }
+}
+
+impl State {
+    fn desktop_leaf(&self, surface: &WlSurface) -> Option<Rectangle<i32, Logical>> {
+        use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+        use smithay::wayland::compositor::get_children;
+        if self.desktop.is_none() || !matches!(self.backend, Some(Backend::Udev(_))) || self.space.outputs().count() < 2 {
+            return None;
+        }
+        let parent = get_parent(surface)?;
+        let root = self.space.elements().find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &parent))?;
+        if !get_children(surface).is_empty() || is_sync_subsurface(surface) {
+            return None;
+        }
+        let view = with_states(surface, |s| s.data_map.get::<RendererSurfaceStateUserData>()?.lock().ok()?.view())?;
+        let origin = self.space.element_location(root)? - root.geometry().loc;
+        Some(Rectangle::new(origin + view.offset, view.dst))
     }
 }
 
@@ -134,6 +167,7 @@ impl State {
     }
 
     pub fn focus(&mut self, window: Option<&Window>) {
+        if self.lock.active { return; }
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
         if let Some(w) = window {
             self.space.raise_element(w, true);
@@ -280,6 +314,18 @@ impl State {
         }
     }
 
+    fn drag_authorized(&self, target: &WlSurface, seat: &WlSeat, serial: Serial) -> bool {
+        if !self.left_down || Seat::<State>::from_resource(seat).as_ref() != Some(&self.seat) {
+            return false;
+        }
+        let Some(pointer) = self.seat.get_pointer() else { return false };
+        let Some((mut root, _)) = pointer.grab_start_data().and_then(|data| data.focus) else { return false };
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        pointer.has_grab(serial) && &root == target
+    }
+
     fn toplevel_window(&self, surface: &ToplevelSurface) -> Option<Window> {
         self.window_of(surface.wl_surface())
     }
@@ -303,6 +349,7 @@ impl DmabufHandler for State {
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: smithay::backend::allocator::dmabuf::Dmabuf, notifier: ImportNotifier) {
         let ok = match &mut self.backend {
             Some(Backend::Udev(u)) => u.renderer().is_some_and(|r| r.import_dmabuf(&dmabuf, None).is_ok()),
+            Some(Backend::Embedded(w)) => w.renderer.import_dmabuf(&dmabuf, None).is_ok(),
             Some(Backend::Winit(w)) => w.backend.renderer().import_dmabuf(&dmabuf, None).is_ok(),
             None => false,
         };
@@ -322,7 +369,9 @@ impl XdgShellHandler for State {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let window = Window::new_wayland_window(surface.clone());
         let at = self.output_at(self.pointer).map(|o| self.usable(&o).loc).unwrap_or_default();
-        self.unplaced.insert(surface.wl_surface().id());
+        if self.desktop.is_none() {
+            self.unplaced.insert(surface.wl_surface().id());
+        }
         self.space.map_element(window.clone(), at, true);
         self.focus(Some(&window));
     }
@@ -367,15 +416,15 @@ impl XdgShellHandler for State {
         }
     }
 
-    fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, _serial: Serial) {
+    fn move_request(&mut self, surface: ToplevelSurface, seat: WlSeat, serial: Serial) {
         if let Some(w) = self.toplevel_window(&surface) {
-            if self.left_down {
+            if self.drag_authorized(surface.wl_surface(), &seat, serial) {
                 self.start_drag(w, None);
             }
         }
     }
 
-    fn resize_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, _serial: Serial, edges: xdg_toplevel::ResizeEdge) {
+    fn resize_request(&mut self, surface: ToplevelSurface, seat: WlSeat, serial: Serial, edges: xdg_toplevel::ResizeEdge) {
         use xdg_toplevel::ResizeEdge as E;
         let e = match edges {
             E::Top => (0, -1),
@@ -389,7 +438,7 @@ impl XdgShellHandler for State {
             _ => return,
         };
         if let Some(w) = self.toplevel_window(&surface) {
-            if self.left_down {
+            if self.drag_authorized(surface.wl_surface(), &seat, serial) {
                 self.start_drag(w, Some(e));
             }
         }
@@ -413,6 +462,7 @@ impl XdgShellHandler for State {
     fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
         let output = output.and_then(|o| Output::from_resource(&o));
         match self.toplevel_window(&surface) {
+            Some(w) if self.desktop.is_some() => self.fit_desktop(&w),
             Some(w) => self.set_fullscreen(&w, output),
             None => {
                 surface.send_configure();
@@ -524,7 +574,7 @@ impl SeatHandler for State {
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor = image;
-        self.redraw();
+        self.redraw_cursor(self.pointer);
     }
 }
 

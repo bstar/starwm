@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=STAR/Shot
+GenericName=Screenshot
+Comment=Capture an area, window or display in STAR/WM
+Exec=starshot
+TryExec=starshot
+Icon=camera-photo
+Terminal=false
+Categories=Graphics;
+Keywords=Screen;Capture;Snip;

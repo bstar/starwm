@@ -10,6 +10,7 @@ pub mod desktop;
 pub mod gdi;
 pub mod glyphs;
 pub mod metacity;
+pub mod monitors;
 pub mod hostenv;
 pub mod refresh;
 pub mod scheme;
@@ -25,22 +26,30 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-starwm - STAR/WM, period desktops for X11: NeXTSTEP 3.3, OS/2 Warp 4, ...
+starwm - STAR/WM, Wayland desktops and an X11 window manager
 
 usage:
   starwm [--scheme ID]        manage the X display in $DISPLAY
   starwm nested [WxH] [--fullscreen] [--scheme ID]
                               start a rootful Xwayland window inside the
                               current Wayland session and manage that
-  starwm session [--window|--screen] [-- COMMAND...]
+  starwm session [--window|--screen] [--bare] [-- COMMAND...]
                               be the whole Wayland session: drive the monitors,
                               keyboards and mice from a console or login screen
                               (or, with --window, in a window of this session);
                               monitors are set in $XDG_CONFIG_HOME/starwm/outputs
-  starwm wayland [-- COMMAND...]
+  starwm session suspend      lock and blank displays, keep applications alive
+  starwm session status       report native session lock state
+  starwm session save         checkpoint window layout for recovery
+  starwm session restore      restore the saved layout and configured apps
+  starwm session end --confirm
+                              end the native session and disconnect clients
+  starwm wayland [--all-outputs] [-- COMMAND...]
                               run as a Wayland compositor inside the current
-                              Wayland session (experimental: no chrome yet);
-                              programs' GPU frames pass straight to the host
+                              Wayland session, on one monitor by default
+                              or across all of them with --all-outputs
+  starwm outputs [--json]     list monitors and work areas
+  starwm win output WHO NAME  move a window to a monitor
   starwm scheme [ID]          switch the running desktop to another scheme
                               (windows stay open), or list the schemes
   starwm reload               load Playtronics again as last built, the windows kept
@@ -60,8 +69,8 @@ usage:
                               (started automatically)
   starwm settings [SCHEME]    edit the running scheme's settings in a window of
                               its own look (the desktop's menu opens it)
-  starwm restart              restart the window manager on $DISPLAY in
-                              place (new build or config); windows stay open
+  starwm restart              restart the Wayland desktop or X11 WM in place
+  starwm restart --config     reuse the running Wayland code and reread settings
   starwm help
 
 schemes: nextstep, warp, win7, leopard, win311, win98, winnt4, winxp, macos9, hoary, suse,
@@ -193,7 +202,7 @@ fn request_restart() -> Result<(), Box<dyn std::error::Error>> {
 /// The scheme named by `--scheme ID` among `args`, which is taken out of
 /// them and remembered as the one to start with.
 fn scheme_arg(args: &mut Vec<String>) -> Result<Option<&'static Scheme>, String> {
-    let Some(i) = args.iter().position(|a| a == "--scheme") else { return Ok(None) };
+    let Some(i) = args.iter().take_while(|a| a.as_str() != "--").position(|a| a == "--scheme") else { return Ok(None) };
     let id = args.get(i + 1).cloned().ok_or("--scheme needs an id")?;
     args.drain(i..i + 2);
     let s = scheme::find(&id).ok_or_else(|| format!("no scheme `{id}`"))?;
@@ -252,13 +261,25 @@ pub fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("bus-proxy: {e}")),
         },
+        Some("session") if args.get(1).is_some_and(|s| matches!(s.as_str(), "suspend" | "end" | "save" | "restore" | "status")) => {
+            match wl::deskhost::session(&args[1..]) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(format!("session: {e}")),
+            }
+        }
         Some("session") => match session::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("session: {e}")),
         },
         Some("wayland") => {
             let command = args.iter().position(|a| a == "--").map(|i| args[i + 1..].to_vec()).unwrap_or_default();
-            match wl::run(&command) {
+            let opts = &args[1..args.iter().position(|a| a == "--").unwrap_or(args.len())];
+            let result = match opts {
+                [] => wl::run(&command),
+                [arg] if arg == "--all-outputs" => session::run(&args[1..]),
+                _ => return fail("usage: starwm wayland [--all-outputs] [-- COMMAND...]"),
+            };
+            match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => fail(format!("wayland: {e}")),
             }
@@ -275,11 +296,29 @@ pub fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("settings: {e}")),
         },
+        Some("restart") if std::env::var_os("STARWM_SOCKET").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland") =>
+        {
+            let config = match &args[1..] {
+                [] => false,
+                [flag] if flag == "--config" => true,
+                _ => return fail("usage: starwm restart [--config]"),
+            };
+            match wl::deskhost::restart(config) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(format!("restart: {e}")),
+            }
+        }
+        Some("restart") if args.len() != 1 => fail("usage: starwm restart"),
         Some("restart") => match request_restart() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(e),
         },
-        Some(word @ ("msg" | "dock" | "undock" | "win" | "ws" | "palette" | "status" | "events" | "quiet" | "mode" | "clock" | "run" | "launcher")) => {
+        Some(
+            word @ ("msg" | "outputs" | "dock" | "undock" | "win" | "ws" | "palette" | "status" | "events" | "quiet" | "mode" | "clock"
+            | "run" | "launcher"),
+        ) => {
             let words = if word == "msg" { &args[1..] } else { &args[..] };
             match wl::deskhost::ask(words) {
                 Ok(()) => ExitCode::SUCCESS,

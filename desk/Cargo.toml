@@ -17,3 +17,4 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 ttf-parser = "0.25"
 libc = "0.2"
+zbus = "5"

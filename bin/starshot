@@ -1,0 +1,21 @@
+#!/bin/sh
+# Send the request to the STAR/WM desktop on this Wayland display.
+case "${1-}" in
+    -h|--help|help)
+        cat <<'HELP'
+Usage: starshot [pick|window|screen|all|OUTPUT|cancel] [both|save|copy]
+
+Super+S or Print   Open the picker
+Super+Alt+S        Focused window
+Super+Shift+S      Active monitor
+Super+Ctrl+S       All monitors
+
+Drag an area or press Space to pick a window. M picks a monitor, A selects
+all. C changes the destination, T cycles the timer and Escape cancels.
+Default output is a PNG in Pictures/Screenshots and the Wayland clipboard.
+Use "starwm outputs" for connector names. Direct captures print the path.
+HELP
+        exit 0
+        ;;
+esac
+exec starwm msg screenshot "$@"

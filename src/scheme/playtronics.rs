@@ -103,22 +103,22 @@ pub const DATES: [&str; 4] = ["day", "us", "iso", "off"];
 
 impl Default for Config {
     fn default() -> Config {
-        Config { palette: "graphite".into(), command_key: CommandKey::Alt, terminal: None, dock: Vec::new(), sizes: Vec::new(), hours12: false, seconds: false, date: "day".into() }
+        Config { palette: "graphite".into(), command_key: CommandKey::Super, terminal: None, dock: Vec::new(), sizes: Vec::new(), hours12: false, seconds: false, date: "day".into() }
     }
 }
 
 pub fn default_text() -> String {
     "# starwm configuration for Playtronics\n\
      #\n\
-     # palette     = graphite|paper|phosphor|cobalt|auto   the colours; auto follows the Omarchy theme\n\
-     # command_key = alt|super|none   modifier for moving (left button) and sizing (right button) a window\n\
+     # palette     = graphite   choose from the Playtronics menu; auto follows the Omarchy theme\n\
+     # command_key = super|alt|none   modifier for moving (left button) and sizing (right button) a window\n\
      #                           from anywhere, and, with Ctrl, for a window's letter, a workspace's number,\n\
      #                           Space for the launcher and Return for a terminal\n\
      # clock       = 24|12       a twenty-four hour clock, or twelve hours with AM and PM
      # seconds     = off|on      the clock shows the seconds
      # date        = day|us|iso|off   the date beside it: FRI 18 DEC, FRI DEC 18, 2026-12-18, or none
      #                           (these three are also on the menu a click on the clock opens)
-     # terminal    = COMMAND     the terminal (Ctrl+Alt+Return, and first in the launcher); left out, kitty, or without it the first of $TERMINAL, foot, alacritty, ghostty\n\
+     # terminal    = COMMAND     the terminal (Ctrl+Super+Return, and first in the launcher); left out, kitty, or without it the first of $TERMINAL, foot, alacritty, ghostty\n\
      #\n\
      # dock [NAME =] COMMAND\n\
      #     A program kept in the dock, after RUN. NAME is what its button says;\n\
@@ -129,7 +129,7 @@ pub fn default_text() -> String {
      #     one it would pick. Without a line of its own, kitty opens at 1200x760.\n\
      \n\
      palette = graphite\n\
-     command_key = alt\n"
+     command_key = super\n"
         .to_string()
 }
 
@@ -172,9 +172,9 @@ pub fn parse(text: &str) -> Config {
             "palette" => cfg.palette = v.to_lowercase(),
             "command_key" => {
                 cfg.command_key = match v.to_lowercase().as_str() {
-                    "super" => CommandKey::Super,
+                    "alt" => CommandKey::Alt,
                     "none" => CommandKey::None,
-                    _ => CommandKey::Alt,
+                    _ => CommandKey::Super,
                 }
             }
             "terminal" if !v.is_empty() => cfg.terminal = Some(v.to_string()),
@@ -254,7 +254,7 @@ mod tests {
         let t = with_key(&default_text(), "palette", "cobalt");
         assert_eq!(parse(&t).palette, "cobalt");
         assert_eq!(t.lines().count(), default_text().lines().count());
-        assert!(t.contains("# palette     = graphite|"));
+        assert!(t.contains(default_text().lines().find(|line| line.starts_with("# palette ")).unwrap()));
         assert_eq!(with_key("command_key = super\n", "palette", "paper"), "command_key = super\npalette = paper\n");
     }
 
@@ -267,6 +267,14 @@ mod tests {
         let t = with_key(&with_key(&default_text(), "clock", "12"), "clock", "24");
         assert_eq!(t.lines().filter(|l| l.starts_with("clock")).count(), 1);
         assert!(!parse(&t).hours12);
+    }
+
+    #[test]
+    fn window_drag_modifier_defaults_to_super() {
+        assert_eq!(parse("").command_key, CommandKey::Super);
+        assert_eq!(parse(&default_text()).command_key, CommandKey::Super);
+        assert_eq!(parse("command_key = alt").command_key, CommandKey::Alt);
+        assert_eq!(parse("command_key = none").command_key, CommandKey::None);
     }
 
     #[test]

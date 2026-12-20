@@ -1,4 +1,5 @@
-//! Playtronics's colours: eight to a palette, swapped whole.
+//! Playtronics accents on fixed Graphite surfaces.
+
 
 use std::path::PathBuf;
 
@@ -23,20 +24,57 @@ pub struct Palette {
     pub on: u32,
 }
 
-const fn p(name: &'static str, c: [u32; 8]) -> Palette {
-    const A: u32 = 0xFF00_0000;
-    Palette { name, desk: A | c[0], panel: A | c[1], raise: A | c[2], line: A | c[3], fg: A | c[4], dim: A | c[5], acc: A | c[6], on: A | c[7] }
+impl Palette {
+    // Keep secondary cues distinct on neutral palettes as well as Auto.
+    // A fifth of the workspace accent ties them to the active scheme.
+    pub fn mint(&self) -> u32 { 0xff00_0000 | mix(0xa3ebcf, self.acc, 51) }
+    pub fn lilac(&self) -> u32 { 0xff00_0000 | mix(0xd0bcff, self.acc, 51) }
+    pub fn peach(&self) -> u32 { 0xff00_0000 | mix(0xffc399, self.acc, 51) }
 }
 
-pub const PALETTES: [Palette; 4] = [
-    p("graphite", [0x16181A, 0x1E2124, 0x272B2F, 0x3A4046, 0xE6E8EA, 0x9AA3AB, 0xFF7A1A, 0x16181A]),
-    p("paper", [0xD9DBD6, 0xF4F4F1, 0xFFFFFF, 0xB4B8B1, 0x1B1D1E, 0x555B5F, 0xB93C0A, 0xFFFFFF]),
-    p("phosphor", [0x0D1410, 0x131C17, 0x1A2620, 0x2D4035, 0xD7E8DC, 0x8FAA98, 0x5BE38A, 0x0D1410]),
-    p("cobalt", [0x101624, 0x171F31, 0x1F2940, 0x33415F, 0xE3E8F4, 0x98A4BF, 0x6FA8FF, 0x101624]),
+const fn accent(name: &'static str, rgb: u32) -> Palette {
+    Palette {
+        name, desk: 0xFF16181A, panel: 0xFF1E2124, raise: 0xFF272B2F, line: 0xFF3A4046,
+        fg: 0xFFE6E8EA, dim: 0xFF9AA3AB, acc: 0xFF000000 | rgb, on: 0xFF16181A,
+    }
+}
+
+pub const PALETTES: [Palette; 23] = [
+    accent("graphite", 0xFF7A1A),
+    accent("paper", 0xE6E2DA),
+    accent("phosphor", 0x5BE38A),
+    accent("cobalt", 0x6FA8FF),
+    accent("midnight", 0x84D6FF),
+    accent("obsidian", 0xFFFFFF),
+    accent("ember", 0xFF753D),
+    accent("cherry", 0xFF6388),
+    accent("orchid", 0xDB92FF),
+    accent("indigo", 0xA79AFF),
+    accent("lagoon", 0x40EEE0),
+    accent("pine", 0x84E6A5),
+    accent("citron", 0xC6F348),
+    accent("amber", 0xFFC246),
+    accent("copper", 0xF09D67),
+    accent("petrol", 0x37C4F8),
+    accent("plum", 0xFF92D6),
+    accent("carbon", 0xF1E55E),
+    accent("ivory", 0xFFE4AC),
+    accent("porcelain", 0xB7D8FF),
+    accent("mint", 0x95FFD1),
+    accent("rose", 0xFFA3B7),
+    accent("lavender", 0xC7B6FF),
 ];
 
 /// Every name `named` takes.
-pub const NAMES: [&str; 5] = ["graphite", "paper", "phosphor", "cobalt", "auto"];
+pub const NAMES: [&str; PALETTES.len() + 1] = {
+    let mut names = ["auto"; PALETTES.len() + 1];
+    let mut i = 0;
+    while i < PALETTES.len() {
+        names[i] = PALETTES[i].name;
+        i += 1;
+    }
+    names
+};
 
 /// The palette called `name`; `auto` is the Omarchy theme's, read now.
 pub fn named(name: &str) -> Option<Palette> {
@@ -72,14 +110,13 @@ fn from_theme(text: &str) -> Option<Palette> {
             (v.len() == 6).then(|| u32::from_str_radix(v, 16).ok()).flatten()
         })
     };
-    let (bg, fg, acc) = (get("background")?, get("foreground")?, get("accent")?);
-    let dark = luma(bg) < luma(fg);
-    // What the theme does not say is found between what it does.
-    let toward = |amount: u32| mix(bg, fg, amount);
-    let desk = get("dark_background").or(get("darker_background")).filter(|_| dark).unwrap_or_else(|| mix(bg, 0, if dark { 60 } else { 20 }));
-    let raise = get("lighter_background").unwrap_or_else(|| toward(22));
-    let on = if luma(acc) > 140 { 0x101214 } else { 0xFFFFFF };
-    Some(p("auto", [desk, bg, raise, toward(48), fg, toward(150), acc, on]))
+    let mut rgb = get("accent")?;
+    // Keep dark accents from light themes readable on Graphite.
+    let brightness = luma(rgb);
+    if brightness < 125 {
+        rgb = mix(rgb, 0xffffff, (126 - brightness) * 255 / (255 - brightness));
+    }
+    Some(accent("auto", rgb))
 }
 
 fn luma(c: u32) -> u32 {
@@ -87,7 +124,7 @@ fn luma(c: u32) -> u32 {
 }
 
 /// `a` with `amount` parts in 255 of `b`.
-fn mix(a: u32, b: u32, amount: u32) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, amount: u32) -> u32 {
     let ch = |s: u32| (((a >> s) & 255) * (255 - amount) + ((b >> s) & 255) * amount) / 255;
     ch(16) << 16 | ch(8) << 8 | ch(0)
 }
@@ -100,11 +137,17 @@ mod tests {
     fn every_palette_is_found_by_name_and_reads() {
         for name in NAMES {
             let p = named(name).unwrap();
+            assert_eq!(p, Palette { name: p.name, acc: p.acc, ..PALETTES[0] });
+            assert!(luma(p.acc) > luma(p.panel) + 85, "{name}");
             // Text on its ground, and on the accent, can be told from it.
             let far = |a: u32, b: u32| luma(a & 0xFFFFFF).abs_diff(luma(b & 0xFFFFFF));
             assert!(far(p.fg, p.panel) > 100, "{name}");
             assert!(far(p.on, p.acc) > 70, "{name}");
             assert!(far(p.dim, p.panel) > 50, "{name}");
+            for tint in [p.mint(), p.lilac(), p.peach()] {
+                assert_eq!(tint >> 24, 255);
+                assert!(far(tint, p.raise) > 110, "{name}");
+            }
         }
         assert!(named("mauve").is_none());
     }
@@ -112,11 +155,10 @@ mod tests {
     #[test]
     fn an_omarchy_theme_makes_a_palette() {
         let p = from_theme("mode = \"dark\"\naccent = \"#89b4fa\"\nbackground = \"#1e1e2e\"\ndark_background = \"#161622\"\nlighter_background = \"#313244\"\nforeground = \"#cdd6f4\"\n").unwrap();
-        assert_eq!((p.panel, p.desk, p.raise, p.acc, p.fg), (0xFF1E1E2E, 0xFF161622, 0xFF313244, 0xFF89B4FA, 0xFFCDD6F4));
-        assert_eq!(p.on, 0xFF101214);
-        // A light theme, with nothing but the three it must have.
-        let p = from_theme("background = \"#fafafa\"\nforeground = \"#202020\"\naccent = \"#b93c0a\"\n").unwrap();
-        assert!(luma(p.desk & 0xFFFFFF) < luma(p.panel & 0xFFFFFF) && p.on == 0xFFFFFFFF);
-        assert!(from_theme("background = \"#fafafa\"\n").is_none());
+        assert_eq!(p, accent("auto", 0x89b4fa));
+        let dark = from_theme(r##"accent = "#101020""##).unwrap();
+        assert_eq!(dark.panel, PALETTES[0].panel);
+        assert!(luma(dark.acc) >= 124);
+        assert!(from_theme("background = 0").is_none());
     }
 }

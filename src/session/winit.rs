@@ -51,7 +51,7 @@ pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<(
                 w.whole = 2;
                 let o = w.output.clone();
                 smithay::desktop::layer_map_for_output(&o).arrange();
-                state.redraw();
+                state.layout_changed();
             }
             WinitEvent::Input(e) => state.process_input(e),
             WinitEvent::Redraw => draw(state),
@@ -83,6 +83,8 @@ fn draw(state: &mut State) {
         Ok(true) => {
             if let Err(e) = w.backend.submit(None) {
                 log(format!("cannot show the frame: {e}"));
+            } else {
+                state.lock.confirm();
             }
         }
         Ok(false) => {}

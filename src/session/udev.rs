@@ -16,7 +16,11 @@ use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::drm::compositor::{DrmCompositor, FrameFlags};
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
-use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode};
+use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode};
+use smithay::desktop::utils::OutputPresentationFeedback;
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
+use smithay::utils::Monotonic;
+use smithay::wayland::presentation::Refresh;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::input::InputEvent;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
@@ -38,7 +42,7 @@ use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 use super::outputs::{self, Rotate, Rule};
 use super::{edid, log, render, Backend, Res, State};
 
-type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, OutputPresentationFeedback, DrmDeviceFd>;
 
 /// One monitor.
 pub struct Screen {
@@ -55,6 +59,12 @@ pub struct Screen {
     dirty: bool,
     /// A draw is waiting for the loop to be idle.
     pending: bool,
+    // At most one fallback wakeup when a callback-only commit does not flip.
+    idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
+    last_flip: Option<std::time::Instant>,
+    failures: u8,
+    trace: bool,
+    queued_at: Option<std::time::Instant>,
 }
 
 pub struct Udev {
@@ -68,9 +78,14 @@ pub struct Udev {
     screens: HashMap<crtc::Handle, Screen>,
     rules: Vec<Rule>,
     active: bool,
+    asleep: bool,
 }
 
 impl Udev {
+    pub(super) fn can_capture(&self) -> bool {
+        self.active && !self.asleep
+    }
+
     pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
         Some(&mut self.renderer)
     }
@@ -126,6 +141,7 @@ pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<(
         screens: HashMap::new(),
         rules: outputs::load(),
         active: true,
+        asleep: false,
     }));
 
     let handle = event_loop.handle();
@@ -144,6 +160,7 @@ pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<(
     handle
         .insert_source(notifier, |event, _, state| match event {
             SessionEvent::PauseSession => {
+                state.capture.invalidate();
                 if let Some(Backend::Udev(u)) = &mut state.backend {
                     u.active = false;
                     u.libinput.suspend();
@@ -163,6 +180,8 @@ pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<(
                         s.queued = false;
                         s.dirty = true;
                     }
+                    state.last_activity = std::time::Instant::now();
+                    u.asleep = false;
                     u.active = true;
                 }
                 // What changed while away: monitors plugged in or out.
@@ -172,8 +191,8 @@ pub fn start(state: &mut State, event_loop: &EventLoop<'static, State>) -> Res<(
         })
         .map_err(|e| e.to_string())?;
     handle
-        .insert_source(drm_events, |event, _, state| match event {
-            DrmEvent::VBlank(crtc) => shown(state, crtc),
+        .insert_source(drm_events, |event, metadata, state| match event {
+            DrmEvent::VBlank(crtc) => shown(state, crtc, metadata.take()),
             DrmEvent::Error(e) => log(format!("monitor: {e}")),
         })
         .map_err(|e| e.to_string())?;
@@ -227,7 +246,7 @@ fn scan(state: &mut State) {
     }
     state.backend = Some(Backend::Udev(u));
     place(state);
-    state.redraw();
+    state.layout_changed();
 }
 
 fn scan_with(state: &mut State, u: &mut Udev) {
@@ -362,7 +381,7 @@ fn scan_with(state: &mut State, u: &mut Udev) {
         ));
         u.screens.insert(
             crtc,
-            Screen { output, global, compositor, connector: info.handle(), name, mode: chosen, rule, queued: false, dirty: true, pending: false },
+            Screen { output, global, compositor, connector: info.handle(), name, mode: chosen, rule, queued: false, dirty: true, pending: false, idle_timer: None, last_flip: None, failures: 0, queued_at: None, trace: std::env::var_os("STARWM_WL_STATS").is_some() },
         );
     }
 }
@@ -398,12 +417,45 @@ fn place(state: &mut State) {
     }
 }
 
+/// DPMS keeps the layout and clients mapped. Only physical input wakes it.
+pub fn power(state: &mut State, awake: bool) {
+    let Some(Backend::Udev(u)) = &mut state.backend else { return };
+    let asleep = !awake;
+    if !u.active || u.asleep == asleep { return; }
+    u.asleep = asleep;
+    if !awake { state.capture.invalidate(); }
+    for screen in u.screens.values_mut() {
+        if let Some(timer) = screen.idle_timer.take() { state.handle.remove(timer); }
+        if !awake {
+            if let Err(e) = screen.compositor.clear() {
+                log(format!("{}: blank failed: {e:?}", screen.name));
+                continue;
+            }
+        } else {
+            screen.compositor.reset_buffers();
+        }
+        screen.queued = false;
+        screen.queued_at = None;
+        screen.last_flip = None;
+        screen.dirty = true;
+    }
+    if awake { state.redraw(); }
+}
+
+fn callback_delay(interval: Duration, elapsed: Option<Duration>) -> Duration {
+    elapsed.filter(|t| *t < interval).map_or(interval, |t| interval - t)
+}
+
+fn retry_delay(failures: u8) -> Option<Duration> {
+    (1..=5).contains(&failures).then(|| Duration::from_millis(16 << (failures - 1)))
+}
+
 /// Draw a monitor once the loop is idle, if it is not drawing already.
 pub fn schedule(state: &mut State, output: &Output) {
     let Some(Backend::Udev(u)) = &mut state.backend else { return };
     let Some((crtc, s)) = u.screens.iter_mut().find(|(_, s)| &s.output == output) else { return };
     s.dirty = true;
-    if s.queued || s.pending {
+    if u.asleep || s.queued || s.pending {
         return;
     }
     s.pending = true;
@@ -411,60 +463,187 @@ pub fn schedule(state: &mut State, output: &Output) {
     state.handle.insert_idle(move |state| draw(state, crtc));
 }
 
-/// A monitor has shown its last frame: draw the next if anything changed.
-fn shown(state: &mut State, crtc: crtc::Handle) {
+/// Convert millihertz without rounding fractional refresh rates to whole Hz.
+fn period(mhz: u32) -> Duration {
+    Duration::from_nanos(1_000_000_000_000 / u64::from(mhz.max(1000)))
+}
+
+/// A real page flip retires the queued commit and paces just this CRTC.
+fn shown(state: &mut State, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
     let Some(Backend::Udev(u)) = &mut state.backend else { return };
     let Some(s) = u.screens.get_mut(&crtc) else { return };
-    if let Err(e) = s.compositor.frame_submitted() {
-        log(format!("{}: {e:?}", s.name));
+    if u.asleep || !s.queued { return; }
+    s.last_flip = Some(std::time::Instant::now());
+    let elapsed = s.queued_at.take().map(|t| t.elapsed().as_micros());
+    match s.compositor.frame_submitted() {
+        Ok(Some(mut feedback)) => {
+            if let Some(DrmEventMetadata {
+                time: DrmEventTime::Monotonic(time),
+                sequence,
+            }) = metadata
+            {
+                let interval = period(s.mode.refresh);
+                let refresh = if s.compositor.vrr_enabled() {
+                    Refresh::variable(interval)
+                } else {
+                    Refresh::fixed(interval)
+                };
+                if s.trace {
+                    log(format!(
+                        "flip {} seq={sequence} monotonic_ns={} interval_ns={} queue_to_event_us={elapsed:?}",
+                        s.name,
+                        time.as_nanos(),
+                        interval.as_nanos()
+                    ));
+                }
+                feedback.presented::<_, Monotonic>(
+                    time,
+                    refresh,
+                    u64::from(sequence),
+                    Kind::Vsync | Kind::HwClock | Kind::HwCompletion,
+                );
+            } else {
+                feedback.discarded();
+            }
+        }
+        Ok(None) => {}
+        Err(e) => log(format!("{}: {e:?}", s.name)),
     }
     s.queued = false;
     let output = s.output.clone();
-    if s.dirty {
+    let dirty = s.dirty;
+    render::send_frames(state, &output);
+    if dirty {
         draw(state, crtc);
-    } else {
-        render::send_frames(state, &output);
     }
 }
 
 fn draw(state: &mut State, crtc: crtc::Handle) {
-    let Some(Backend::Udev(mut u)) = state.backend.take() else { return };
-    let mut idle_frames = None;
+    let Some(Backend::Udev(mut u)) = state.backend.take() else {
+        return;
+    };
+
     if let Some(s) = u.screens.get_mut(&crtc) {
         s.pending = false;
-        if u.active && !s.queued && s.dirty {
+        if u.active && !u.asleep && !s.queued && s.dirty {
             s.dirty = false;
             let output = s.output.clone();
+            let mut failed = false;
+            let start = s.trace.then(std::time::Instant::now);
             let elements = render::elements(state, &mut u.renderer, &output, true);
-            match s.compositor.render_frame(&mut u.renderer, &elements, render::CLEAR, FrameFlags::DEFAULT) {
+            match s
+                .compositor
+                .render_frame(&mut u.renderer, &elements, render::CLEAR, FrameFlags::DEFAULT)
+            {
                 Ok(frame) => {
+                    if let Some(start) = start {
+                        use smithay::backend::drm::compositor::PrimaryPlaneElement;
+                        let primary = match &frame.primary_element {
+                            PrimaryPlaneElement::Element(_) => "scanout",
+                            PrimaryPlaneElement::Swapchain(_) => "composed",
+                        };
+                        log(format!(
+                            "draw {} draw_wall_us={} empty={} primary={primary} overlays={} cursor={} elements={}",
+                            s.name, start.elapsed().as_micros(), frame.is_empty, frame.overlay_elements.len(),
+                            frame.cursor_element.is_some(), elements.len(),
+                        ));
+                    }
                     if frame.is_empty {
-                        // Nothing to show: the programs are told the frame
-                        // passed when the monitor would have shown it.
-                        idle_frames = Some((output.clone(), s.mode.refresh));
+                        // No KMS commit means no new presentation timestamp.
+                        // Never carry a skipped commit's requests into a later flip.
+                        render::feedback(state, &output, &frame.states).discarded();
+                        if s.idle_timer.is_none() {
+                            s.idle_timer = state
+                                .handle
+                                .insert_source(Timer::from_duration(callback_delay(period(s.mode.refresh), s.last_flip.map(|t| t.elapsed()))), move |_, _, state| {
+                                    if let Some(Backend::Udev(u)) = &mut state.backend {
+                                        if let Some(screen) = u.screens.get_mut(&crtc).filter(|s| s.output == output) {
+                                            screen.idle_timer = None;
+                                            if u.active && !u.asleep && !screen.queued {
+                                                render::send_frames(state, &output);
+                                            }
+                                        }
+                                    }
+                                    TimeoutAction::Drop
+                                })
+                                .ok();
+                        }
                     } else {
-                        match s.compositor.queue_frame(()) {
-                            Ok(()) => s.queued = true,
-                            Err(e) => log(format!("{}: {e:?}", s.name)),
+                        let feedback = render::feedback(state, &output, &frame.states);
+                        if let Some(timer) = s.idle_timer.take() {
+                            state.handle.remove(timer);
+                        }
+                        match s.compositor.queue_frame(feedback) {
+                            Ok(()) => {
+                                s.queued = true;
+                                s.queued_at = s.trace.then(std::time::Instant::now);
+                            }
+                            Err(e) => { failed = true; log(format!("{}: {e:?}", s.name)); },
                         }
                     }
                 }
-                Err(e) => log(format!("{}: cannot draw: {e:?}", s.name)),
+                Err(e) => { failed = true; log(format!("{}: cannot draw: {e:?}", s.name)); }
             }
-            if s.queued {
-                let o = output.clone();
-                state.backend = Some(Backend::Udev(u));
-                render::send_frames(state, &o);
-                return;
+            if failed {
+                s.compositor.reset_buffer_ages();
+                s.failures = s.failures.saturating_add(1);
+                if let Some(delay) = retry_delay(s.failures) {
+                    let head = s.output.clone();
+                    let generation = s.failures;
+                    let _ = state.handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
+                        if let Some(Backend::Udev(u)) = &state.backend {
+                            if u.active && u.screens.get(&crtc).is_some_and(|s| s.output == head && s.failures == generation) {
+                                schedule(state, &head);
+                            }
+                        }
+                        TimeoutAction::Drop
+                    });
+                }
+            } else {
+                s.failures = 0;
             }
         }
     }
     state.backend = Some(Backend::Udev(u));
-    if let Some((output, mhz)) = idle_frames {
-        let period = Duration::from_micros(1_000_000_000 / u64::from(mhz.max(1000)));
-        let _ = state.handle.insert_source(Timer::from_duration(period), move |_, _, state| {
-            render::send_frames(state, &output);
-            TimeoutAction::Drop
-        });
+}
+
+pub(super) fn blank_for_lock(state: &mut State) -> bool {
+    let Some(Backend::Udev(u)) = &mut state.backend else { return false };
+    if !u.active { return false; }
+    let mut ok = true;
+    for s in u.screens.values_mut() {
+        if let Err(e) = s.compositor.clear() {
+            log(format!("{}: lock blank failed: {e:?}", s.name));
+            ok = false;
+        } else {
+            s.queued = false;
+            s.compositor.reset_buffers();
+            s.dirty = true;
+        }
+    }
+    ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callbacks_follow_the_last_flip_and_retries_stop() {
+        let interval = period(143_988);
+        assert_eq!(callback_delay(interval, None), interval);
+        assert_eq!(callback_delay(interval, Some(interval / 2)), interval - interval / 2);
+        assert_eq!(callback_delay(interval, Some(interval * 5)), interval);
+        assert_eq!(retry_delay(1), Some(Duration::from_millis(16)));
+        assert_eq!(retry_delay(5), Some(Duration::from_millis(256)));
+        assert_eq!(retry_delay(6), None);
+        assert_eq!(retry_delay(255), None);
+    }
+
+    #[test]
+    fn fractional_output_periods_are_in_nanoseconds() {
+        assert_eq!(period(143_988).as_nanos(), 6_945_023);
+        assert_eq!(period(59_967).as_nanos(), 16_675_838);
+        assert!(period(143_988) < period(59_967) / 2);
     }
 }

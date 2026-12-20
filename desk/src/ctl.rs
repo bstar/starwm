@@ -79,6 +79,16 @@ pub fn write(docks: &[Dock]) -> String {
     docks.iter().map(|d| format!("{}\t{}\t{}\t{}\t{}\t{}\n", d.app, d.edge.name(), d.size, d.span.unwrap_or(0), if d.shown { "shown" } else { "hidden" }, d.run)).collect()
 }
 
+/// Reopen the last selected app when its side is collapsed. Ignore stale
+/// selections if an app was undocked or moved to the other side.
+pub fn tab_target(docks: &[Dock], edge: Edge, last: &str, running: impl Fn(&str) -> bool) -> Option<usize> {
+    let find = |test: &dyn Fn(&Dock) -> bool| docks.iter().position(|d| d.edge == edge && test(d));
+    find(&|d| d.shown)
+        .or_else(|| find(&|d| d.app == last && (running(&d.app) || !d.run.is_empty())))
+        .or_else(|| find(&|d| running(&d.app)))
+        .or_else(|| find(&|d| !d.run.is_empty()))
+}
+
 /// The name each docked program goes by on its edge: `L`, or `R1` and `R2`
 /// An edge shows one program at a time, at its full height: put away all
 /// but one of each edge, `keep` if it is out and else the first that is.
@@ -124,9 +134,12 @@ pub fn labels(docks: &[Dock]) -> Vec<String> {
 
 pub type Rect = (i32, i32, i32, i32);
 
-/// Where the docked programs that are up go within `area`, and what is
-/// left of it for the windows. A third of the width is the most an edge
-/// takes.
+/// Leave space for windows even with both columns fully extended.
+pub fn column_limit(width: i32) -> i32 {
+    ((width - 320.min(width / 3)) / 2).max(120)
+}
+
+/// Where the docked programs go and what is left for windows.
 pub fn layout(up: &[&Dock], area: Rect) -> (Rect, Vec<(String, Rect)>) {
     let (ax, ay, aw, ah) = area;
     let mut cells = Vec::new();
@@ -134,7 +147,7 @@ pub fn layout(up: &[&Dock], area: Rect) -> (Rect, Vec<(String, Rect)>) {
     for (side, edge) in [Edge::Left, Edge::Right].into_iter().enumerate() {
         let column: Vec<&&Dock> = up.iter().filter(|d| d.edge == edge).collect();
         let Some(width) = column.iter().map(|d| d.size).max() else { continue };
-        let width = width.clamp(120, (aw / 3).max(120));
+        let width = width.clamp(120, column_limit(aw));
         taken[side] = width;
         let x = if edge == Edge::Left { ax } else { ax + aw - width };
         // Those with a height of their own have it; the rest share what is
@@ -156,12 +169,24 @@ pub fn layout(up: &[&Dock], area: Rect) -> (Rect, Vec<(String, Rect)>) {
 /// What can be asked.
 #[derive(PartialEq, Debug)]
 pub enum Ask {
+    Notifications(String),
+    Mode(Vec<String>),
+    Screenshot(String, String),
     Help,
     DockList { json: bool },
     Dock { app: String, edge: Option<Edge>, size: Option<i32>, span: Option<i32>, below: Option<String>, run: Option<String> },
     DockToggle(String),
     Undock(String),
-    WinList { json: bool },
+    Outputs {
+        json: bool,
+    },
+    WinOutput {
+        who: String,
+        name: String,
+    },
+    WinList {
+        json: bool,
+    },
     WinFocus(String),
     WinClose(String),
     WinMove { who: String, at: Option<(i32, i32)>, size: Option<(i32, i32)> },
@@ -181,7 +206,9 @@ pub enum Ask {
     Run(String),
     Launcher,
     Workspace(usize),
+    WorkspaceOn(usize, String),
     Palette(String),
+    Pattern(Option<String>),
     /// The clock's ways, or one of them set: the config's key and value.
     Clock(Option<(&'static str, String)>),
     Status { json: bool },
@@ -195,6 +222,18 @@ dock APP left|right [--size N] [--span N] [--below APP] [--run COMMAND]
 dock toggle APP              put it away, or back where it was
 dock list [--json]           what is docked, where, how big
 undock APP                   back to a window among the others
+mode [floating|scrolling|tiling|next]
+mode focus|move|monitor left|right|up|down
+mode focus parent|child
+mode tabbed|stacking|toggle-float
+notifications [status|toggle|quiet|clear]
+mode resize [left|right|up|down]
+mode split horizontal|vertical  choose next split
+mode horizontal|vertical|rotate  change focused group
+mode balance                    equalize tile sizes
+mode grow|shrink
+outputs [--json]             monitors and their logical work areas
+win output WHO NAME          move a window to a monitor
 win list [--json]            letter, workspace, app, place and title
 win focus WHO                by letter, or by some of its title or app
 win move WHO X,Y [--size WxH]
@@ -209,8 +248,10 @@ win wait WHO [--timeout S]   answer with its letter once there is such a
                              window (10 seconds unless told), fail if none
 run COMMAND...               start a program here, by a shell command
 launcher                     open the launcher, or put it away
-ws N                         switch workspace
-palette NAME                 graphite, paper, phosphor, cobalt or auto
+screenshot [pick|window|screen|all|OUTPUT|cancel] [both|save|copy]
+ws N [OUTPUT]                switch workspace 1–10 on the active or named monitor
+pattern [NAME]               list patterns or set the active Playtronics workspace
+palette NAME                 Playtronics palette from the desktop menu, or auto
 clock                        how the clock reads
 clock 12|24                  twelve hours with AM and PM, or twenty-four
 clock seconds on|off
@@ -297,6 +338,15 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
     let who = |n: usize, what: &str| rest.get(n).map(|w| w.to_string()).ok_or(format!("{what}: which one?"));
     match rest.as_slice() {
         [] | ["help"] => Ok(Ask::Help),
+        ["notifications"] => Ok(Ask::Notifications("status".into())),
+        ["notifications", cmd] => Ok(Ask::Notifications(cmd.to_string())),
+        ["mode", args @ ..] => Ok(Ask::Mode(args.iter().map(|s| s.to_string()).collect())),
+        ["screenshot", args @ ..] if args.len() <= 2 => Ok(Ask::Screenshot(
+            args.first().copied().unwrap_or("pick").into(), args.get(1).copied().unwrap_or("both").into(),
+        )),
+        ["outputs"] => Ok(Ask::Outputs { json }),
+        ["win", "output", who, name] => Ok(Ask::WinOutput { who: who.to_string(), name: name.to_string() }),
+        ["win", "output", ..] => Err("win output WHO NAME".into()),
         ["dock"] | ["dock", "list"] => Ok(Ask::DockList { json }),
         ["dock", "toggle", app] => Ok(Ask::DockToggle(app.to_string())),
         ["dock", app] | ["dock", app, _] => {
@@ -344,7 +394,10 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
             }
             Ok(Ask::WinMove { who: who(2, "win move")?, at, size })
         }
+        ["ws", n, output] => n.parse::<usize>().ok().filter(|n| *n > 0).map(|n| Ask::WorkspaceOn(n - 1, output.to_string())).ok_or(format!("no workspace {n}")),
         ["ws", n] => n.parse::<usize>().ok().filter(|n| *n > 0).map(|n| Ask::Workspace(n - 1)).ok_or(format!("no workspace `{n}`")),
+        ["pattern"] => Ok(Ask::Pattern(None)),
+        ["pattern", name] => Ok(Ask::Pattern(Some(name.to_string()))),
         ["palette", name] => Ok(Ask::Palette(name.to_lowercase())),
         ["clock"] => Ok(Ask::Clock(None)),
         ["clock", hours @ ("12" | "24")] => Ok(Ask::Clock(Some(("clock", hours.to_string())))),
@@ -385,6 +438,8 @@ mod tests {
 
     #[test]
     fn asked() {
+        assert_eq!(parse(&["outputs", "--json"]), Ok(Ask::Outputs { json: true }));
+        assert_eq!(parse(&["win", "output", "A", "DP-4"]), Ok(Ask::WinOutput { who: "A".into(), name: "DP-4".into() }));
         assert_eq!(
             parse(&["dock", "staramp", "right", "--size", "380"]),
             Ok(Ask::Dock { app: "staramp".into(), edge: Some(Edge::Right), size: Some(380), span: None, below: None, run: None })
@@ -416,6 +471,19 @@ mod tests {
     }
 
     #[test]
+    fn tab_targets_follow_the_active_app_on_each_side() {
+        let mut docks = [dock("amp", Edge::Right, 240, None), dock("cord", Edge::Right, 240, None), dock("flux", Edge::Left, 240, None)];
+        only(&mut docks, Some(1));
+        assert_eq!(tab_target(&docks, Edge::Right, "amp", |_| true), Some(1));
+        docks[1].shown = false;
+        assert_eq!(tab_target(&docks, Edge::Right, "cord", |_| true), Some(1));
+        assert_eq!(tab_target(&docks, Edge::Right, "cord", |_| false), Some(1));
+        docks[1].edge = Edge::Left;
+        assert_eq!(tab_target(&docks, Edge::Right, "cord", |_| true), Some(0));
+        assert_eq!(tab_target(&docks, Edge::Left, "cord", |_| true), Some(2));
+    }
+
+    #[test]
     fn one_to_an_edge() {
         let dock = |app: &str, edge, shown| Dock { app: app.into(), edge, size: 300, span: None, shown, run: String::new() };
         let mut docks = vec![dock("a", Edge::Left, true), dock("b", Edge::Right, true), dock("c", Edge::Left, true), dock("d", Edge::Right, false)];
@@ -441,9 +509,9 @@ mod tests {
         assert_eq!(cells, [("starcord".to_string(), (0, 36, 300, 900)), ("staramp".to_string(), (1220, 36, 380, 236)), ("starmessages".to_string(), (1220, 272, 380, 664))]);
         // Nothing docked, nothing taken.
         assert_eq!(layout(&[], (0, 36, 1600, 900)).0, (0, 36, 1600, 900));
-        // An edge never has more than a third.
+        // Both columns can grow beyond a third on a wide display.
         let wide = dock("staramp", Edge::Right, 2000, None);
-        assert_eq!(layout(&[&wide], (0, 0, 1200, 800)).0, (0, 0, 800, 800));
+        assert_eq!(layout(&[&wide], (0, 0, 1200, 800)).0, (0, 0, 760, 800));
     }
 
     #[test]
