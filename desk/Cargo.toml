@@ -18,3 +18,4 @@ wayland-protocols = { version = "0.32", features = ["client", "unstable", "stagi
 ttf-parser = "0.25"
 libc = "0.2"
 zbus = "5"
+serde_json = "1"

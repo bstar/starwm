@@ -100,6 +100,8 @@ enum Act {
     Shortcut(usize),
     Group(usize),
     Monitor,
+    Audio(u32),
+    Sound(audio::Control),
     Weather,
     WeatherCity,
     WeatherUnit,
@@ -590,6 +592,7 @@ pub struct Desk {
     menu_scope: workspaces::Scope,
     stats: monitor::Stats,
     weather: weather::Weather,
+    audio: audio::Audio,
     cfg: Config,
     cfg_stamp: Option<SystemTime>,
     frames: HashMap<ObjectId, Frame>,
@@ -682,6 +685,7 @@ impl Desk {
             menu_scope: workspaces::Scope::Current,
             stats: monitor::Stats::start(),
             weather: weather::Weather::new(cfg.hours12),
+            audio: audio::Audio::default(),
             cfg,
             cfg_stamp: settings::stamp(),
             frames: HashMap::new(),
@@ -1169,7 +1173,19 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar, forecast: &weather::Weather, w
     right -= 4.0;
     cv.vline(right, 10.0, 16.0, p.line);
     right -= 14.0;
-    right = monitor::bar(&mut cv, p, b, right, right - x - 78., &mut zones);
+    right = monitor::bar(&mut cv, p, b, right, right - x - 124., &mut zones);
+    if right - x >= 48. {
+        let act = Act::Audio(p.acc & 0xffffff);
+        cv.vline(right, 10., 16., p.line);
+        right -= 42.;
+        if b.hover == Some(act) {
+            cv.rrect(right, 5., 34., 26., 5., p.raise);
+        }
+        for (j, h) in [6., 14., 10., 5.].into_iter().enumerate() {
+            cv.fill(right + 10. + j as f32 * 4., 18. - h / 2., 2., h, [p.mint(), p.acc, p.lilac(), p.peach()][j]);
+        }
+        zones.push(((right, 0., 34., BAR as f32), act));
+    }
 
     right = weather::bar(&mut cv, p, s, wf, x, right, forecast, weather_open || b.hover == Some(Act::Weather), &mut zones);
     if let Some(title) = b.focus {
@@ -1377,6 +1393,7 @@ mod layout;
 mod notifications;
 mod monitor;
 mod weather;
+mod audio;
 mod motion;
 
 mod placement;
@@ -2389,6 +2406,7 @@ impl Ext for State {
         shot::tick(self);
         notifications::tick(self);
         let Some(d) = &mut desk!(self) else { return };
+        if d.audio.poll(d.menu_open && matches!(d.menu_kind, Act::Audio(_))) {d.dirty=true;}
         if d.ticked.elapsed() < Duration::from_millis(500) {
             return;
         }
@@ -2944,15 +2962,18 @@ impl Ext for State {
             let hover = on(&d.hover, &d.menu);
             let system = d.menu_kind == Act::Monitor;
             let forecast = d.menu_kind == Act::Weather;
-            let pal = if forecast { looks[i].1 } else { pal };
+            let sound = matches!(d.menu_kind, Act::Audio(_));
+            let pal = if forecast || sound { looks[i].1 } else { pal };
             let scope = (d.menu_kind == Act::Menu).then_some((d.workspace, d.menu_scope));
-            let mut width = if forecast { weather::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
+            let mut width = if sound { audio::WIDTH } else if forecast { weather::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
                 else if d.scheme == settings::ID { DESK_MENU_W } else { RETRO_MENU_W };
             let key = format!("{s}|{hover:?}|{pal:?}|{scope:?}|{:?}|{:?}|{:?}|{}", d.menu_kind, d.clock,
-                (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if forecast { d.weather.revision } else if system { d.stats.revision } else { 0 });
+                (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if sound { d.audio.revision } else if forecast { d.weather.revision } else if system { d.stats.revision } else { 0 });
             let key=if d.menu_kind==Act::Tasks {format!("{key}{:?}",d.panels[i].shell.as_ref().map(|s|&s.windows))} else {key};
             if key != d.menu_key {
-                let (cv, h, zones) = if forecast {
+                let (cv, h, zones) = if sound {
+                    audio::details(&d.audio,&pal,s,hover)
+                } else if forecast {
                     weather::details(&d.weather, &pal, s, hover)
                 } else if system {
                     monitor::details(&d.stats, &pal, s)
@@ -3002,7 +3023,7 @@ impl Ext for State {
                 sw - width - 5
             } else {
                 d.panels[i].bar_zones.iter().find(|z| z.1 == d.menu_kind).map_or(8, |z| {
-                    z.0.0 as i32 + if system { (z.0.2 as i32 - width) / 2 } else { 0 }
+                    z.0.0 as i32 + if system || sound { (z.0.2 as i32 - width) / 2 } else { 0 }
                 })
             };
             if let Some(shell)=&d.panels[i].shell {
@@ -3215,7 +3236,7 @@ impl Ext for State {
                 Some(Hit::Bar(i)) => {
                     self.active = *i;
                     hover = zone_at(&d.panels[*i].bar_zones, px, py).map(|a| (id, a));
-                    shape = Some(if matches!(hover, Some((_, Act::Monitor | Act::Weather))) { Shape::Pointer } else { Shape::Default });
+                    shape = Some(if matches!(hover, Some((_, Act::Monitor | Act::Weather | Act::Audio(_)))) { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Dock(i)) => {
                     self.active = *i;
@@ -3228,7 +3249,7 @@ impl Ext for State {
                     if d.menu_kind==Act::Programs && d.panels[self.active].shell.as_ref().is_some_and(|shell|shell.track_menu(px,hover.as_ref().map(|v|v.1))){
                         d.menu_key.clear();d.dirty=true;
                     }
-                    shape = Some(if d.menu_kind == Act::Weather && hover.is_some() { Shape::Pointer } else { Shape::Default });
+                    shape = Some(if matches!(d.menu_kind,Act::Weather|Act::Audio(_)) && hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Launcher) => {
                     hover = zone_at(&d.launch_zones, px, py).map(|a| (id, a));
@@ -3280,6 +3301,7 @@ impl Ext for State {
         if let Some(cursor) = layout::border_cursor(self, d) { shape = Some(cursor); }
         if moving { shape = Some(d.layout.cursor()); }
         if let Some(cursor) = shot::motion(d, &self.host) { shape = Some(cursor); }
+        if d.menu_open && matches!(d.menu_kind,Act::Audio(_)) && d.audio.motion(px,py) {d.dirty=true;}
         if hover != d.hover {
             (d.hover, d.dirty) = (hover, true);
         }
@@ -3341,6 +3363,7 @@ impl Ext for State {
         if shot::button(self, button, pressed) || layout::button(self, button, pressed) { return true; }
         let Some(d) = desk!(self).as_mut() else { return false };
         if !pressed {
+            if button==BTN_LEFT && d.audio.release() {d.dirty=true;return true;}
             if d.sash.is_some() && button != BTN_LEFT {
                 return true;
             }
@@ -3367,7 +3390,7 @@ impl Ext for State {
             // A press anywhere but on the menu or its name puts it away.
             let stays = match over.as_ref().and_then(|id| d.hits.get(id)) {
                 Some(Hit::Menu) => true,
-                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Weather | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
+                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Weather | Act::Audio(_) | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
                 _ => false,
             };
             if !stays {
@@ -3400,6 +3423,9 @@ impl Ext for State {
         let d = desk!(self).as_mut().unwrap();
         let zone = d.hover.clone().filter(|(h, _)| *h == id).map(|(_, a)| a);
         match (hit, zone) {
+            (Hit::Menu,Some(Act::Sound(c @ (audio::Control::Volume|audio::Control::MicVolume|audio::Control::Point(_)))))=>{
+                d.audio.start(c,px,py);d.dirty=true;
+            }
             (Hit::Sash(i), _) => {
                 let app = &d.docks[i].app;
                 if let Some((_, cell)) = self.dock_cells().1.iter().find(|c| &c.0 == app) {
@@ -3477,6 +3503,17 @@ impl Ext for State {
                 if let Some(d) = desk!(self).as_mut() {
                     d.weather.action(act);
                     d.dirty = true;
+                }
+            }
+            (Act::Sound(control), _) => {
+                if let Some(d)=desk!(self).as_mut(){
+                    let Act::Audio(rgb)=d.menu_kind else{return};
+                    d.dirty=true;
+                    match control {
+                        audio::Control::More=>{d.menu_open=false;self.desk_run(&format!("starsound --accent {rgb:06x}"));}
+                        audio::Control::Close=>d.menu_open=false,
+                        _=>d.audio.action(control),
+                    }
                 }
             }
             (Act::Notify(action), _) => notifications::click(self, action),
@@ -3569,7 +3606,7 @@ impl Ext for State {
                     _=>self.desk_run(&cmd)
                 }
             }
-            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Weather | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
+            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Weather | Act::Audio(_) | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
                 // A press on the one whose menu is open puts it away.
                 if let Some(d) = &mut desk!(self) {
                     d.menu_open = !(d.menu_open && d.menu_kind == act && d.menu_output == self.active);
@@ -3578,6 +3615,7 @@ impl Ext for State {
                     d.menu_key.clear();
                     d.menu_kind = act;
                     d.weather.editing = None;
+                    if matches!(act,Act::Audio(_)) && d.menu_open {d.audio.open();}
                     if act == Act::Weather && d.menu_open && d.weather.needs_city() {
                         d.weather.action(Act::WeatherCity);
                     }
