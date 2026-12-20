@@ -5,6 +5,8 @@ Run the Wayland desktop on the machine's monitors with `starwm session`,
 or inside a Wayland compositor with `starwm wayland --all-outputs`.
 Use `starwm wayland` for a single fullscreen host window.
 
+See the [STAR/PORT design and SSH experiments](docs/starport.md) for remote desktop research.
+
 ## Schemes
 
 Run `starwm scheme` to see the full list. Playtronics and all eleven period
