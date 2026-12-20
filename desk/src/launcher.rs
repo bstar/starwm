@@ -164,6 +164,15 @@ pub fn programs() -> Vec<App> {
     for d in data_dirs() {
         scan(&d.join("applications"), "", 0, &mut seen);
     }
+    if starwm::config::port() {
+        for app in super::viewer_apps() {
+            let id = app.binary.to_string();
+            seen.insert(id.clone(), Some(App {
+                id, name: format!("STAR/{}", app.label), generic: app.description.into(),
+                keywords: app.binary.into(), exec: app.command.into(), terminal: false, tag: "APP",
+            }));
+        }
+    }
     let mut apps: Vec<App> = seen.into_values().flatten().collect();
     apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
     apps

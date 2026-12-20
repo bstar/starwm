@@ -653,6 +653,13 @@ impl Desk {
             let line = viewer_terminal(cfg.terminal.as_deref(), None);
             cfg.dock.insert(0, ("TERM".into(), line));
         }
+        if starwm::config::port() {
+            for app in viewer_apps() {
+                if !cfg.dock.iter().any(|(name, _)| name.eq_ignore_ascii_case(app.label)) {
+                    cfg.dock.push((app.label.into(), app.command.into()));
+                }
+            }
+        }
         let shown = clock::At::now().shown(&cfg);
         let themes = workspaces::Themes::load();
         let mut layout = layout::Layout::default();
@@ -947,6 +954,28 @@ fn terminal_line(chosen: Option<&str>, run: Option<&str>) -> String {
         Some(t) => format!("{t}{run}"),
         None => format!("for t in kitty \"$TERMINAL\" foot alacritty ghostty; do command -v \"$t\" >/dev/null && exec \"$t\"{run}; done"),
     }
+}
+
+struct ViewerApp {
+    binary: &'static str,
+    label: &'static str,
+    command: &'static str,
+    description: &'static str,
+}
+
+const VIEWER_APPS: [ViewerApp; 2] = [
+    ViewerApp { binary: "starfold", label: "FOLD", command: "starport fold --standalone", description: "File manager" },
+    ViewerApp { binary: "staramp", label: "AMP", command: "starport amp", description: "Music player" },
+];
+
+fn viewer_apps() -> impl Iterator<Item = &'static ViewerApp> {
+    let viewer = on_path("starport");
+    VIEWER_APPS.iter().filter(move |app| viewer && on_path(app.binary))
+}
+
+// A bare TUI launched by RUN has no PTY. Keep shell syntax and arguments intact.
+fn viewer_command(command: &str) -> &str {
+    VIEWER_APPS.iter().find(|app| app.binary == command.trim()).map_or(command, |app| app.command)
 }
 
 fn viewer_terminal(chosen: Option<&str>, run: Option<&str>) -> String {
@@ -3724,6 +3753,7 @@ impl Ext for State {
     /// Start a program on this desktop, by a shell command.
     fn desk_run(&mut self, command: &str) {
         use std::os::unix::process::CommandExt;
+        let command = if starwm::config::port() && on_path("starport") { viewer_command(command) } else { command };
         let output = desk!(self).as_mut().and_then(|d| {
             let origin = d.placement.next_launch.take()?;
             Some(d.placement.index(&self.screens, Some(&origin)))
@@ -4330,6 +4360,15 @@ pub extern "C" fn starwm_desk() -> *const Vt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewer_launches_bare_fleet_apps_without_rewriting_shell_commands() {
+        assert_eq!(viewer_command(" starfold "), "starport fold --standalone");
+        assert_eq!(viewer_command("staramp"), "starport amp");
+        for line in ["staramp import", "starfold --help", "staramp && echo ok", "starport -- starfold"] {
+            assert_eq!(viewer_command(line), line);
+        }
+    }
 
     #[test]
     fn viewer_terminal_respects_the_selected_program_and_quotes_shell_commands() {
