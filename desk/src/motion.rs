@@ -82,6 +82,7 @@ struct Pose {
     parked: i32,
     managed: bool,
     cropped: bool,
+    viewer_clip: bool,
     sliding: bool,
 }
 fn inset((x, y, w, h): Rect) -> Rect {
@@ -128,6 +129,9 @@ impl Motion {
     pub fn active(&self) -> bool {
         !self.flights.is_empty() || self.closing.is_some()
     }
+    pub fn viewer_clipped(&self, id: &ObjectId) -> bool {
+        self.last.get(id).is_some_and(|p| p.viewer_clip)
+    }
     pub fn sliding(&self, id: &ObjectId) -> bool {
         self.last.get(id).is_some_and(|p| p.sliding)
     }
@@ -157,14 +161,42 @@ fn project(r: Rect, base: Rect, to: Rect) -> Rect {
 }
 
 type Source = (f64, f64, f64, f64);
+fn exceeds((x, y, w, h): Rect, (sx, sy, sw, sh): Rect) -> bool {
+    x < sx || y < sy || x + w > sx + sw || y + h > sy + sh
+}
+
+// Video and toolkit subsurfaces can extend past a perfectly fitting root.
+fn tree_exceeds(mirrors: &HashMap<ObjectId, Mirror>, root: &WlSurface, origin: (i32, i32), screen: Rect) -> bool {
+    let mut outside = false;
+    compositor::with_surface_tree_upward(
+        root,
+        origin,
+        |s, st, &(x, y)| {
+            let loc = st.cached_state.get::<SubsurfaceCachedState>().current().location;
+            let at = if s == root { origin } else { (x.saturating_add(loc.x), y.saturating_add(loc.y)) };
+            if let Some(m) = mirrors.get(&s.id()) {
+                outside |= m.size.0 > 0 && m.size.1 > 0 && exceeds((at.0, at.1, m.size.0, m.size.1), screen);
+            }
+            if outside { compositor::TraversalAction::SkipChildren } else { compositor::TraversalAction::DoChildren(at) }
+        },
+        |_, _, _| {},
+        |_, _, _| true,
+    );
+    outside
+}
+
+pub(super) fn intersect(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.0.max(b.0), a.1.max(b.1));
+    (x, y, ((a.0 + a.2).min(b.0 + b.2) - x).max(0), ((a.1 + a.3).min(b.1 + b.3) - y).max(0))
+}
+
 fn clip(r: Rect, screen: Rect, src: Source) -> Option<(Rect, Option<Source>)> {
     let (x, y, w, h) = r;
-    let (l, t) = (x.max(screen.0), y.max(screen.1));
-    let (right, bottom) = ((x + w).min(screen.0 + screen.2), (y + h).min(screen.1 + screen.3));
-    if right <= l || bottom <= t {
+    let part @ (l, t, width, height) = intersect(r, screen);
+    if width == 0 || height == 0 {
         return None;
     }
-    let part = (l, t, right - l, bottom - t);
+    let (right, bottom) = (l + width, t + height);
     if part == r {
         return Some((r, None));
     }
@@ -239,6 +271,7 @@ impl Transform {
             (vp.src.map(|r| (r.loc.x, r.loc.y, r.size.w, r.size.h)), vp.dst.map(|r| (r.w, r.h)))
         };
         let mut at = natural;
+        m.crop_offset = (0, 0);
         if !reset {
             let scale = m.scale.max(1) as f64;
             let full = src.unwrap_or((0., 0., m.dims.0 as f64 / scale, m.dims.1 as f64 / scale));
@@ -249,6 +282,9 @@ impl Transform {
                 }
                 dst = Some((part.2, part.3));
                 at = (part.0, part.1);
+                if starwm::config::port() && base == to {
+                    m.crop_offset = (part.0 - r.0, part.1 - r.1);
+                }
             } else {
                 at = (AWAY, AWAY);
             }
@@ -313,7 +349,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
     for w in &state.windows {
         let s = w.toplevel.wl_surface();
         let id = s.id();
-        let Some(m) = state.mirrors.get_mut(&id) else { continue };
+        let Some(m) = state.mirrors.get(&id) else { continue };
         if m.size.0 <= 0 || m.size.1 <= 0 {
             continue;
         }
@@ -334,7 +370,19 @@ pub(super) fn sync(state: &mut State, stop: bool) {
         let managed = d.layout.managed(s);
         // A client can draw a larger buffer than its allocated tile, even
         // after acknowledging a resize. Clip that excess at the host.
-        let cropped = !stop && !hidden && managed && state.host.viewporter.is_some() && (natural.2 > bounds.2 || natural.3 > bounds.3);
+        let can_clip = !stop && !hidden && state.host.viewporter.is_some();
+        let tile_crop = can_clip && managed && (natural.2 > bounds.2 || natural.3 > bounds.3);
+        // Wayland subsurfaces can extend outside their parent. Keep the old
+        // buffer and its frame inside a shrinking viewer until the app catches up.
+        let viewer_clip = can_clip && starwm::config::port()
+            && (tree_exceeds(&state.mirrors, s, (w.x, w.y), screen)
+                || d.frames.get(&id).is_some_and(|f| exceeds(f.outer, screen)));
+        let cropped = tile_crop || viewer_clip;
+        if viewer_clip {
+            if let Some(sub) = &m.sub {
+                if d.latched.insert(id.clone()) { sub.set_sync(); }
+            }
+        }
         // Preserve the surface origin, including client-side decoration
         // offsets. Pointer events are relative to this origin.
         let clip_origin = (w.x.min(bounds.0), w.y.min(bounds.1));
@@ -344,6 +392,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             bounds.0 + bounds.2 - clip_origin.0,
             bounds.1 + bounds.3 - clip_origin.1,
         );
+        let tile_clip = if !tile_crop { screen } else if starwm::config::port() { intersect(tile_clip, screen) } else { tile_clip };
         let old = a.last.get(&id).copied();
         let previous_flight = a.flights.get(&id);
         let eligible = enabled
@@ -405,6 +454,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
                 parked,
                 managed,
                 cropped,
+                viewer_clip,
                 sliding: slide.is_some(),
             },
         );
@@ -418,10 +468,10 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             if let Some(sub) = &m.sub {
                 if d.latched.insert(id.clone()) { sub.set_sync(); }
             }
-            Transform { base: bounds, to, screen, reset }
+            Transform { base: bounds, to, screen, reset: reset && !viewer_clip }
                 .tree(&mut state.mirrors, s, (w.x, w.y));
             if let Some(f) = d.frames.get_mut(&id) {
-                frame(f, bounds, to, screen, reset);
+                frame(f, bounds, to, screen, reset && !viewer_clip);
             }
             continue;
         }
@@ -432,15 +482,8 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             let target = if reset { bounds } else { to };
             let clip_to = if reset && cropped {
                 tile_clip
-            } else if cropped {
-                let x = target.0.max(screen.0);
-                let y = target.1.max(screen.1);
-                (
-                    x,
-                    y,
-                    ((target.0 + target.2).min(screen.0 + screen.2) - x).max(0),
-                    ((target.1 + target.3).min(screen.1 + screen.3) - y).max(0),
-                )
+            } else if tile_crop {
+                intersect(target, screen)
             } else {
                 screen
             };
@@ -452,7 +495,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             }
             .tree(&mut state.mirrors, s, (w.x, w.y));
             if let Some(f) = d.frames.get_mut(&id) {
-                frame(f, bounds, to, screen, reset);
+                frame(f, bounds, target, screen, reset && !viewer_clip);
                 if hidden && reset {
                     f.hide();
                 }
@@ -469,6 +512,11 @@ pub(super) fn sync(state: &mut State, stop: bool) {
                     reset: !cropped,
                 }
                 .tree(&mut state.mirrors, s, (w.x, w.y));
+            }
+            if viewer_clip || old.is_some_and(|p| p.viewer_clip) {
+                if let Some(f) = d.frames.get(&id) {
+                    frame(f, bounds, bounds, screen, !viewer_clip);
+                }
             }
             if hidden {
                 if let Some(f) = d.frames.get_mut(&id) {
@@ -537,8 +585,11 @@ pub(super) fn close(state: &mut State, s: &WlSurface) {
     let Some(f) = d.frames.get(&id).filter(|f| f.title.mapped) else {
         return;
     };
-    let bounds = f.outer;
+    let bounds = if starwm::config::port() {
+        intersect(f.outer, state.screens[0].rect)
+    } else { f.outer };
     let (_, _, width, height) = bounds;
+    if width == 0 || height == 0 { return; }
     if i64::from(width) * i64::from(height) > 4_200_000 {
         return;
     }

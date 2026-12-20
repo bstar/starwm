@@ -2395,7 +2395,8 @@ impl Ext for State {
             v.set_destination(w, h);
         }
         root.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        root.commit();
+        // Publish a new viewer size with the refitted children in desk_sync.
+        if !starwm::config::port() { root.commit(); }
         self.host.background = Some(buf);
         d.ground = Some(key);
         d.dirty = true;
@@ -2675,14 +2676,25 @@ impl Ext for State {
             };
             // Drag samples bypass desk_spot. Resolve the actual frame trim
             // before publishing either the client or the title to the host.
-            let y = if fixed {
-                y
+            let (x, y) = if fixed {
+                (x, y)
             } else {
                 let screen = self.screens[output].rect;
                 let top = themes::room(theme_id, screen).1;
-                let bounded = placement::below_panel(screen.1, top, y, t + b);
-                if bounded != y {
-                    clamped.push((index, bounded - g.loc.y));
+                let bounded = if starwm::config::port() && !maximized && !d.layout.managed(surface)
+                    && !d.pending_resize.contains_key(&id) {
+                    let room = (screen.0, top, screen.2, screen.1 + screen.3 - top);
+                    let (bx, by, width, height) = placement::fit_viewer((x, y, ww, wh), room, (b, t + b, right, foot));
+                    if (width, height) != (ww, wh) {
+                        w.toplevel.with_pending_state(|st| st.size = Some((width, height).into()));
+                        w.toplevel.send_pending_configure();
+                    }
+                    (bx, by)
+                } else {
+                    (x, placement::below_panel(screen.1, top, y, t + b))
+                };
+                if bounded != (x, y) {
+                    clamped.push((index, bounded.0 - g.loc.x, bounded.1 - g.loc.y));
                 }
                 bounded
             };
@@ -2785,8 +2797,17 @@ impl Ext for State {
                 if fixed {
                     f.grip.hide();
                 } else {
-                    f.grip.solid(host, 0, f.outer.2 + 2 * GRIP, f.outer.3 + 2 * GRIP);
-                    f.grip.put(f.outer.0 - GRIP, f.outer.1 - GRIP);
+                    let grip = (f.outer.0 - GRIP, f.outer.1 - GRIP, f.outer.2 + 2 * GRIP, f.outer.3 + 2 * GRIP);
+                    // An invisible resize grip must not intercept host input.
+                    let (gx, gy, gw, gh) = if starwm::config::port() {
+                        motion::intersect(grip, self.screens[output].rect)
+                    } else { grip };
+                    if gw > 0 && gh > 0 {
+                        f.grip.solid(host, 0, gw, gh);
+                        f.grip.put(gx, gy);
+                    } else {
+                        f.grip.hide();
+                    }
                 }
             } else {
                 for l in [&mut f.left, &mut f.right, &mut f.bottom, &mut f.grip] {
@@ -2795,9 +2816,9 @@ impl Ext for State {
                 f.foot_key.clear();
             }
         }
-        for (index, y) in clamped {
+        for (index, x, y) in clamped {
             let w = &mut self.windows[index];
-            w.y = y;
+            (w.x, w.y) = (x, y);
             w.shell.move_pending = true;
             changed.push(w.toplevel.wl_surface().clone());
         }
@@ -3198,7 +3219,7 @@ impl Ext for State {
             }
         }
         d.latched.retain(|id| {
-            if d.pending_resize.contains_key(id) || d.motion.animating(id) || d.motion.sliding(id)
+            if d.pending_resize.contains_key(id) || d.motion.animating(id) || d.motion.sliding(id) || d.motion.viewer_clipped(id)
                 || self.drag.as_ref().is_some_and(|g| g.edges.is_some() && g.surface.id() == *id) {
                 return true;
             }

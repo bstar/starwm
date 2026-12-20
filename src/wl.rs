@@ -114,6 +114,8 @@ pub struct Mirror {
     pub shm: Vec<ShmBuf>,
     /// Where its subsurface was last put.
     pub at: Option<(i32, i32)>,
+    /// Logical pixels removed from the left and top by the viewer.
+    pub crop_offset: (i32, i32),
     /// The client buffer's host buffer it shows now, if it shows one.
     pub shown: Option<HBuffer>,
     /// Its client took its buffer away mid-resize and the host was not
@@ -468,7 +470,7 @@ impl CompositorHandler for State {
         self.reverse.insert(host.id(), surface.clone());
         self.mirrors.insert(
             surface.id(),
-            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None, shown: None, held: false, dims: (0, 0), size: (0, 0) },
+            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None, crop_offset: (0, 0), shown: None, held: false, dims: (0, 0), size: (0, 0) },
         );
         compositor::add_destruction_hook(surface, |state: &mut State, surface: &WlSurface| state.surface_gone(surface));
     }
@@ -565,6 +567,7 @@ impl State {
         if let Some(dims) = dims {
             m.dims = dims;
         }
+        let previous_size = m.size;
         m.size = match viewport.1 {
             Some(size) if m.dims.0 > 0 => size,
             _ => (m.dims.0 / scale.max(1), m.dims.1 / scale.max(1)),
@@ -612,7 +615,10 @@ impl State {
             m.view = (if m.held { m.view.0 } else { viewport.0 }, viewport.1);
         }
         // A window's place is ours to say; a subsurface's, its client's.
-        if compositor::get_parent(surface).is_some() {
+        let child = compositor::get_parent(surface).is_some();
+        let recheck = crate::config::port() && (m.size != previous_size || (child && m.at != Some((location.x, location.y))));
+        if child {
+            m.at = Some((location.x, location.y));
             if let Some(sub) = &m.sub {
                 if compositor::is_sync_subsurface(surface) {
                     sub.set_sync();
@@ -633,6 +639,7 @@ impl State {
         }
         presentation::forward(&self.host, surface, &m.host);
         m.host.commit();
+        if recheck { self.desk_mark(); }
         self.reap();
     }
 
@@ -790,6 +797,7 @@ impl State {
         let Some(sub) = m.sub.take() else { return };
         sub.destroy();
         m.at = None;
+        m.crop_offset = (0, 0);
         m.host.attach(None, 0, 0);
         m.host.commit();
         m.shown = None;
@@ -854,7 +862,9 @@ impl State {
         self.update_membership(surface);
         // A client-only root commit here can reach scanout before the frame
         // has moved. Coalesce drag samples until the desktop commits both.
-        if self.desk.is_some() && self.drag.as_ref().is_some_and(|d| d.edges.is_none() && d.surface == *surface) {
+        // In a viewer every placement must first pass through its bounds check.
+        if self.desk.is_some() && (crate::config::port()
+            || self.drag.as_ref().is_some_and(|d| d.edges.is_none() && d.surface == *surface)) {
             if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
                 w.shell.move_pending = true;
                 self.desk_mark();
@@ -894,7 +904,16 @@ impl State {
         let r = self.window_rect(&parent);
         let (x, y, w, h) = self.screens[self.monitor_for(&parent)].rect;
         let offset = smithay::desktop::get_popup_toplevel_coords(&smithay::desktop::PopupKind::Xdg(popup.clone()));
-        pos.get_unconstrained_geometry(smithay::utils::Rectangle::new((x - r.0 - offset.x, y - r.1 - offset.y).into(), (w, h).into()))
+        let room = smithay::utils::Rectangle::new((x - r.0 - offset.x, y - r.1 - offset.y).into(), (w, h).into());
+        let mut g = pos.get_unconstrained_geometry(room);
+        if crate::config::port() {
+            // A menu may omit xdg-positioner slide and flip hints.
+            g.size.w = g.size.w.min(w);
+            g.size.h = g.size.h.min(h);
+            g.loc.x = g.loc.x.clamp(room.loc.x, room.loc.x + w - g.size.w);
+            g.loc.y = g.loc.y.clamp(room.loc.y, room.loc.y + h - g.size.h);
+        }
+        g
     }
 
     pub fn time(&self) -> u32 {
@@ -1960,7 +1979,9 @@ impl State {
             let (s, x, y) = self.x_pointer_surface()?;
             return Some((s, (x as f64, y as f64).into()));
         }
-        self.client_of(host).map(|s| (s, (0.0, 0.0).into()))
+        let s = self.client_of(host)?;
+        let (dx, dy) = self.mirrors.get(&s.id())?.crop_offset;
+        Some((s, (-(dx as f64), -(dy as f64)).into()))
     }
 
     pub fn paint_background(&mut self) {

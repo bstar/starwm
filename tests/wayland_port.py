@@ -84,9 +84,29 @@ def run(root):
         call(STAR, "win", "maximize", slot, "off")
         until(lambda: window().get("w") == 1920)
         assert window()["h"] == 1080
+        # Launch through the inner desktop and attempt to move the client
+        # through each edge. The visible frame must fit, even after a shrink.
+        inner = until(lambda: next(root.glob("starport-wayland-*.sock"), None))
+
+        def inside(*args):
+            return subprocess.check_output([STAR, *args], env=dict(env, STARWM_SOCKET=str(inner)), timeout=5)
+
+        def terminal():
+            return next((w for w in json.loads(inside("win", "list", "--json"))
+                         if w["app"] == "port-test" and w["w"] > 0), {})
+
+        inside("run", "foot", "--app-id=port-test", "--window-size-pixels=700x480", "sleep", "60")
+        child = until(terminal)["slot"]
+        inside("win", "move", child, "1650,850")
+        until(lambda: (w := terminal()) and w["x"] + w["w"] == 1919 and w["y"] + w["h"] == 1074)
+        inside("win", "move", child, "-300,-200")
+        until(lambda: (w := terminal()) and (w["x"], w["y"]) == (1, 73))
+        call(STAR, "win", "move", slot, "500,400", "--size", "600x420")
+        until(lambda: (w := terminal()) and w["x"] + w["w"] <= 599 and w["y"] + w["h"] <= 414)
+        assert len(status()["windows"]) == 1
         call(STAR, "win", "close", slot)
         assert framed.wait(timeout=5) == 0
-        print("STAR/WM viewer title bar, maximize, restore and close passed.")
+        print("STAR/WM viewer frame, maximize, restore, inner window containment and close passed.")
     finally:
         for child in reversed(children):
             if child.poll() is None:
