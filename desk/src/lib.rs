@@ -648,7 +648,11 @@ pub struct Desk {
 
 impl Desk {
     pub fn new(host: &Host) -> Desk {
-        let cfg = settings::load();
+        let mut cfg = settings::load();
+        if starwm::config::port() && !cfg.dock.iter().any(|(name, _)| name.eq_ignore_ascii_case("term")) {
+            let line = viewer_terminal(cfg.terminal.as_deref(), None);
+            cfg.dock.insert(0, ("TERM".into(), line));
+        }
         let shown = clock::At::now().shown(&cfg);
         let themes = workspaces::Themes::load();
         let mut layout = layout::Layout::default();
@@ -942,6 +946,16 @@ fn terminal_line(chosen: Option<&str>, run: Option<&str>) -> String {
     match chosen {
         Some(t) => format!("{t}{run}"),
         None => format!("for t in kitty \"$TERMINAL\" foot alacritty ghostty; do command -v \"$t\" >/dev/null && exec \"$t\"{run}; done"),
+    }
+}
+
+fn viewer_terminal(chosen: Option<&str>, run: Option<&str>) -> String {
+    if chosen.is_some_and(|t| t != "starport") || chosen.is_none() && !on_path("starport") {
+        return terminal_line(chosen, run);
+    }
+    match run {
+        Some(cmd) => format!("starport -- sh -c '{}'", cmd.replace('\'', "'\\''")),
+        None => "starport".to_string(),
     }
 }
 
@@ -3788,15 +3802,12 @@ impl Ext for State {
     /// Start the terminal, with something to run in it or with its shell.
     fn desk_terminal(&mut self, run: Option<&str>) {
         let chosen = desk!(self).as_ref().and_then(|d| d.cfg.terminal.clone());
-        if starwm::config::port() && chosen.is_none() {
-            let line = match run {
-                Some(cmd) => format!("starport -- sh -c '{}'", cmd.replace('\'', "'\\''")),
-                None => "starport".to_string(),
-            };
-            self.desk_run(&line);
+        let line = if starwm::config::port() {
+            viewer_terminal(chosen.as_deref(), run)
         } else {
-            self.desk_run(&terminal_line(chosen.as_deref(), run));
-        }
+            terminal_line(chosen.as_deref(), run)
+        };
+        self.desk_run(&line);
     }
 
     /// What of the desktop the launcher can be asked for.
@@ -3926,6 +3937,14 @@ impl Ext for State {
             return Some(Key::Release);
         }
         let super_only = mods.logo && !mods.ctrl && !mods.alt && !mods.shift;
+        // Inside STAR/WM the focused viewer handles its own launch keys.
+        // Other hosts may reserve Super, so also offer Alt inside the viewer.
+        if super_only && matches!(sym, RETURN | 0xff8d | SPACE) && d.launcher.is_none()
+            && self.keyboard.current_focus().and_then(|s| self.toplevel_of(&s))
+                .is_some_and(|s| app_of(&s) == "starport.desktop") {
+            return None;
+        }
+        let viewer_alt = starwm::config::port() && mods.alt && !mods.ctrl && !mods.logo && !mods.shift;
         let ours = shot::shortcut(self, d, sym).or_else(|| {
             d.layout_key = layout::shortcut(self, d, sym);
             d.layout_key.map(|_| KEY_LAYOUT)
@@ -3934,8 +3953,8 @@ impl Ext for State {
             (false, _, 0xff1b) if d.menu_open => Some(KEY_MENU_CLOSE),
             (false, _, 0xff1b) if d.notifications.open => Some(KEY_NOTIFICATIONS),
             (false, _, 0x77 | 0x57) if super_only => Some(KEY_CLOSE),
-            (false, _, RETURN | 0xff8d) if super_only => Some(KEY_TERMINAL),
-            (_, _, SPACE) if held || super_only => Some(KEY_LAUNCHER),
+            (false, _, RETURN | 0xff8d) if super_only || viewer_alt => Some(KEY_TERMINAL),
+            (_, _, SPACE) if held || super_only || viewer_alt => Some(KEY_LAUNCHER),
             (false, true, RETURN) => Some(KEY_TERMINAL),
             (true, _, sym) if !modifier(sym) => Some(sym),
             _ => None,
@@ -4311,6 +4330,13 @@ pub extern "C" fn starwm_desk() -> *const Vt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewer_terminal_respects_the_selected_program_and_quotes_shell_commands() {
+        assert_eq!(viewer_terminal(Some("starport"), None), "starport");
+        assert_eq!(viewer_terminal(Some("starport"), Some("echo 'hello'")), r"starport -- sh -c 'echo '\''hello'\'''");
+        assert_eq!(viewer_terminal(Some("foot"), Some("top")), "foot -e sh -c 'top'");
+    }
 
     #[test]
     fn floating_maximize_tracks_each_panel_and_extends_under_dock() {

@@ -355,8 +355,13 @@ Wayland theme engine.
 Run `starwm wayland --port` for a separate desktop or
 `starwm wayland --port -- starport` to open a terminal inside it. The viewer
 requests a floating 1920×1080 client area on first map. Subsequent host resizes
-change the virtual output. The outer compositor can constrain its size or
-intercept shortcuts. Close the outer window to end the nested display.
+change the virtual output. Floating windows can extend past either side or
+the bottom. The viewer clips them at its edges and reserves the top panel.
+
+Click **TERM** or press **Alt+Enter** for a shell. Click **RUN** or press
+**Alt+Space** for the launcher. An updated STAR/WM host forwards **Super+Enter**
+and **Super+Space** to the focused viewer. The Alt shortcuts also work when
+the host reserves Super. Closing the outer window ends the nested display.
 
 The profile starts with Midnight and Arcade. It reads its Playtronics config
 from `$XDG_CONFIG_HOME/starport/playtronics/config` and keeps desktop state

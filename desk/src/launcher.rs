@@ -278,7 +278,7 @@ impl Launcher {
         let q = self.query.trim().to_string();
         let mut ranked: Vec<(i32, Item)> = Vec::new();
         let shell = |line: &str, name: String| Item { tag: "SH".into(), name, detail: String::new(), hint: "SHELL".into(), id: format!("sh:{line}"), go: Go::Shell(line.to_string()), marks: Vec::new() };
-        let terminal = Item { tag: "TERM".into(), name: "Terminal".into(), detail: "A new terminal window".into(), hint: "CTRL ALT ENTER".into(), id: "do:terminal".into(), go: Go::Terminal, marks: Vec::new() };
+        let terminal = Item { tag: "TERM".into(), name: "Terminal".into(), detail: "A new terminal window".into(), hint: if starwm::config::port() { "ALT ENTER" } else { "SUPER ENTER" }.into(), id: "do:terminal".into(), go: Go::Terminal, marks: Vec::new() };
         let lines: Vec<&str> = self.uses.keys().filter_map(|id| id.strip_prefix("sh:")).collect();
         if let Some(line) = q.strip_prefix('>').map(str::trim) {
             // A line for the shell, and the ones like it given before.
