@@ -658,6 +658,21 @@ Direct captures print the saved path or clipboard result.
     starshot DP-4 save
     starshot cancel
 
+#### Planned Wayland screen sharing and remote input
+
+Add native XDG Desktop Portal support so clients such as opendyv can work
+directly with STAR/WM windows. Track these together for the first end-to-end test.
+
+- [ ] Implement `ScreenCast` with a window or output picker and PipeWire streams.
+  Verify that a GPU-accelerated Chromium page appears in both the stream and
+  STAR/Shot. Check for transparent client areas and wallpaper-only captures.
+- [ ] Implement `RemoteDesktop` with separate input consent and `ConnectToEIS`
+  for pointer and keyboard events. Check targeting on a scaled secondary
+  monitor and after moving a window between outputs.
+- [ ] Show an active sharing indicator and a local stop control. Verify that
+  denial, locking, disconnecting and stopping revoke capture and input, and
+  that a window-only grant cannot control a different application.
+
 #### From the command line
 
 The running desktop takes commands over a socket
