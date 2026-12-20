@@ -100,6 +100,10 @@ enum Act {
     Shortcut(usize),
     Group(usize),
     Monitor,
+    Weather,
+    WeatherCity,
+    WeatherUnit,
+    WeatherRefresh,
     Notify(notifications::Button),
     CycleMode,
     Workspace(usize),
@@ -585,6 +589,7 @@ pub struct Desk {
     menu_kind: Act,
     menu_scope: workspaces::Scope,
     stats: monitor::Stats,
+    weather: weather::Weather,
     cfg: Config,
     cfg_stamp: Option<SystemTime>,
     frames: HashMap<ObjectId, Frame>,
@@ -676,6 +681,7 @@ impl Desk {
             menu_kind: Act::Menu,
             menu_scope: workspaces::Scope::Current,
             stats: monitor::Stats::start(),
+            weather: weather::Weather::new(cfg.hours12),
             cfg,
             cfg_stamp: settings::stamp(),
             frames: HashMap::new(),
@@ -1091,7 +1097,7 @@ fn draw_foot(p: &Palette, s: f32, w: i32, _focused: bool) -> Cv {
     cv
 }
 
-fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
+fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar, forecast: &weather::Weather, weather_open: bool) -> (Cv, Vec<Zone>) {
     let mut cv = Cv::new(w, BAR, s);
     let wf = w as f32;
     cv.fill(0.0, 0.0, wf, BAR as f32, p.panel);
@@ -1165,6 +1171,7 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
     right -= 14.0;
     right = monitor::bar(&mut cv, p, b, right, right - x - 78., &mut zones);
 
+    right = weather::bar(&mut cv, p, s, wf, x, right, forecast, weather_open || b.hover == Some(Act::Weather), &mut zones);
     if let Some(title) = b.focus {
         let room = (right - x).min(wf * 0.4);
         if room > 24.0 {
@@ -1369,6 +1376,7 @@ mod shot;
 mod layout;
 mod notifications;
 mod monitor;
+mod weather;
 mod motion;
 
 mod placement;
@@ -2412,6 +2420,7 @@ impl Ext for State {
         let Some(d) = &mut desk!(self) else { return };
         d.waits = still;
         if d.stats.poll() && d.views.shown.iter().any(|&ws|d.themes.rows[ws].scheme == settings::ID) { d.dirty = true; }
+        if d.views.shown.iter().any(|&ws| d.themes.rows[ws].scheme == settings::ID) && d.weather.poll(d.cfg.hours12) { d.dirty = true; }
         let clock = clock::At::now().shown(&d.cfg);
         if clock != d.clock {
             (d.clock, d.dirty) = (clock, true);
@@ -2793,10 +2802,10 @@ impl Ext for State {
             let workspace = local(workspace);
             let hover = on(&d.hover, &panel.bar);
             let key = format!(
-                "{sw}|{s}|{:?}|{}|{occupied:?}|{focused:?}|{}|{:?}|{hover:?}|{:?}|{}",
+                "{sw}|{s}|{:?}|{}|{occupied:?}|{focused:?}|{:?}|{:?}|{hover:?}|{:?}|{}",
                 mode_label,
                 workspace,
-                d.stats.revision,
+                (d.stats.revision, d.weather.revision),
                 d.clock,
                 (d.menu_open, d.menu_kind, d.menu_output),
                 pal.acc ^ pal.panel ^ pal.fg
@@ -2827,7 +2836,7 @@ impl Ext for State {
                 panel.dock_key.clear();
             }
             if key != panel.bar_key {
-                let (cv,zones) = draw_bar(&pal,s,sw,&info);
+                let (cv,zones) = draw_bar(&pal,s,sw,&info,&d.weather,d.menu_open && d.menu_kind == Act::Weather && i == d.menu_output);
                 panel.bar.show(host, &cv, sw, BAR);
                 (panel.bar_zones, panel.bar_key) = (zones, key);
             }
@@ -2934,14 +2943,18 @@ impl Ext for State {
             let s = self.screens[i].scale as f32;
             let hover = on(&d.hover, &d.menu);
             let system = d.menu_kind == Act::Monitor;
+            let forecast = d.menu_kind == Act::Weather;
+            let pal = if forecast { looks[i].1 } else { pal };
             let scope = (d.menu_kind == Act::Menu).then_some((d.workspace, d.menu_scope));
-            let mut width = if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
+            let mut width = if forecast { weather::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
                 else if d.scheme == settings::ID { DESK_MENU_W } else { RETRO_MENU_W };
             let key = format!("{s}|{hover:?}|{pal:?}|{scope:?}|{:?}|{:?}|{:?}|{}", d.menu_kind, d.clock,
-                (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if system { d.stats.revision } else { 0 });
+                (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if forecast { d.weather.revision } else if system { d.stats.revision } else { 0 });
             let key=if d.menu_kind==Act::Tasks {format!("{key}{:?}",d.panels[i].shell.as_ref().map(|s|&s.windows))} else {key};
             if key != d.menu_key {
-                let (cv, h, zones) = if system {
+                let (cv, h, zones) = if forecast {
+                    weather::details(&d.weather, &pal, s, hover)
+                } else if system {
                     monitor::details(&d.stats, &pal, s)
                 } else if let Some(shell)=d.panels[i].shell.as_ref().filter(|_|matches!(d.menu_kind,Act::DesktopMenu|Act::MacMenu(_)|Act::Category(_)|Act::Programs|Act::Tasks|Act::Places|Act::Spaces|Act::SessionMenu|Act::Group(_))) {
                     shell.popup(d.menu_kind,local(d.workspace),&pal,s,hover,self.screens[i].rect.3-64)
@@ -2985,7 +2998,7 @@ impl Ext for State {
                 d.menu.show(host, &cv, width, h);
                 (d.menu_zones, d.menu_key) = (zones, key);
             }
-            let x = if d.menu_kind == Act::Clock {
+            let x = if forecast { (sw - width) / 2 } else if d.menu_kind == Act::Clock {
                 sw - width - 5
             } else {
                 d.panels[i].bar_zones.iter().find(|z| z.1 == d.menu_kind).map_or(8, |z| {
@@ -3202,7 +3215,7 @@ impl Ext for State {
                 Some(Hit::Bar(i)) => {
                     self.active = *i;
                     hover = zone_at(&d.panels[*i].bar_zones, px, py).map(|a| (id, a));
-                    shape = Some(if matches!(hover, Some((_, Act::Monitor))) { Shape::Pointer } else { Shape::Default });
+                    shape = Some(if matches!(hover, Some((_, Act::Monitor | Act::Weather))) { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Dock(i)) => {
                     self.active = *i;
@@ -3215,7 +3228,7 @@ impl Ext for State {
                     if d.menu_kind==Act::Programs && d.panels[self.active].shell.as_ref().is_some_and(|shell|shell.track_menu(px,hover.as_ref().map(|v|v.1))){
                         d.menu_key.clear();d.dirty=true;
                     }
-                    shape = Some(Shape::Default);
+                    shape = Some(if d.menu_kind == Act::Weather && hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Launcher) => {
                     hover = zone_at(&d.launch_zones, px, py).map(|a| (id, a));
@@ -3354,7 +3367,7 @@ impl Ext for State {
             // A press anywhere but on the menu or its name puts it away.
             let stays = match over.as_ref().and_then(|id| d.hits.get(id)) {
                 Some(Hit::Menu) => true,
-                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
+                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Weather | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
                 _ => false,
             };
             if !stays {
@@ -3460,6 +3473,12 @@ impl Ext for State {
             if d.menu.id()==*layer && matches!(act,Act::Window(_)|Act::Workspace(_)|Act::Help|Act::QuitFront|Act::HideFront|Act::ShowDesktop|Act::Trash) {d.menu_open=false;d.dirty=true;}
         }
         match (act, window) {
+            (Act::WeatherCity | Act::WeatherUnit | Act::WeatherRefresh, _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    d.weather.action(act);
+                    d.dirty = true;
+                }
+            }
             (Act::Notify(action), _) => notifications::click(self, action),
             (Act::CycleMode, _) => { let _ = layout::command(self, &["next"]); }
             (Act::Workspace(n), _) => self.desk_workspace(n),
@@ -3550,7 +3569,7 @@ impl Ext for State {
                     _=>self.desk_run(&cmd)
                 }
             }
-            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
+            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Weather | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
                 // A press on the one whose menu is open puts it away.
                 if let Some(d) = &mut desk!(self) {
                     d.menu_open = !(d.menu_open && d.menu_kind == act && d.menu_output == self.active);
@@ -3558,6 +3577,10 @@ impl Ext for State {
                     if let Some(shell)=d.panels.get(self.active).and_then(|p|p.shell.as_ref()){shell.reset_menu();}
                     d.menu_key.clear();
                     d.menu_kind = act;
+                    d.weather.editing = None;
+                    if act == Act::Weather && d.menu_open && d.weather.needs_city() {
+                        d.weather.action(Act::WeatherCity);
+                    }
                     d.menu_scope = workspaces::Scope::Current;
                     d.dirty = true;
                 }
@@ -3827,6 +3850,13 @@ impl Ext for State {
         // The launcher, while it is up, has every key but the ones that
         // only change what the others mean.
         let mods = self.keyboard.modifier_state();
+        if d.menu_open && d.menu_kind == Act::Weather && d.weather.editing.is_some()
+            && !modifier(sym) && !mods.logo && !mods.alt && !mods.ctrl {
+            d.weather.key(sym);
+            d.dirty = true;
+            d.keys.insert(code);
+            return Some(Key::Release);
+        }
         let super_only = mods.logo && !mods.ctrl && !mods.alt && !mods.shift;
         let ours = shot::shortcut(self, d, sym).or_else(|| {
             d.layout_key = layout::shortcut(self, d, sym);
@@ -4394,11 +4424,11 @@ mod tests {
         let clock = ("17:42".to_string(), "FRI 18 DEC".to_string());
         assert_eq!((dock_label("staramp"), dock_label("btop"), dock_label("star")), ("AMP".into(), "BTOP".into(), "STAR".into()));
         let bar = Bar { mode: "FLOAT", workspace: 1, occupied: std::array::from_fn(|n| n < 2), focus: Some("Notes"), stats: &monitor::Stats::default(), monitor_open: false, clock: &clock, hover: None, menu: false, clock_menu: false };
-        let (cv, zones) = draw_bar(&p, 2.0, 1280, &bar);
+        let (cv, zones) = draw_bar(&p, 2.0, 1280, &bar, &weather::Weather::default(), false);
         assert_eq!((cv.w, cv.h), (2560, 72));
         assert_eq!(zone_at(&zones, 45.0, 18.0), Some(Act::Workspace(1)));
         assert_eq!(zone_at(&zones, 310.0, 18.0), Some(Act::Workspace(9)));
-        assert_eq!(zone_at(&zones, 592.0, 18.0), None);
+        assert_eq!(zone_at(&zones, 640.0, 18.0), Some(Act::Weather));
         assert!(!zones.iter().any(|z| matches!(z.1, Act::Handle(_))));
         let items = [(0, "staramp", true), (1, "btop", false)];
         let (_, rail) = draw_rail(&p, 2.0, 240, ctl::Edge::Left, &items, None, false);
