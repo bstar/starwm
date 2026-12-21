@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Window controls · Playtronics</title>
+<style>
+@font-face{font-family:Plex;src:url(../fonts/IBMPlexSans-Medium.ttf)}
+@font-face{font-family:Mono;src:url(../fonts/IBMPlexMono-Medium.ttf)}
+*{box-sizing:border-box}
+:root{color-scheme:dark;--accent:#84d6ff;--ink:#e6e8ea;--muted:#9aa3ab;--rule:#3a4046}
+body{margin:0;background:#121416;color:var(--ink);font:15px Plex,sans-serif}
+main{max-width:1344px;margin:auto;padding:38px 4vw 60px}
+header,.row,.bar,.tools,.brand,nav{display:flex;align-items:center}
+header,.row{justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{padding-bottom:21px;border-bottom:1px solid var(--rule)}
+.brand,small,button,.label{font:12px Mono,monospace}
+.brand,small,.label{letter-spacing:1.2px;text-transform:uppercase}
+.brand{gap:14px}.brand b{font-size:15px}.brand span{color:var(--muted)}
+small,.label,p{color:var(--muted)}
+h1{font-size:clamp(28px,3.1vw,44px);letter-spacing:-1.6px;margin:24px 0 5px;font-weight:500}
+p{margin:0;line-height:1.55}button{cursor:pointer;border:0;background:none;color:inherit;transition:background .12s,color .12s}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+nav{gap:7px}nav button{width:24px;height:24px;background:var(--tone);box-shadow:inset 0 0 0 5px #121416;border:1px solid transparent;border-radius:50%}
+nav button[aria-pressed=true]{border-color:var(--tone)}
+.tools{gap:4px;flex-wrap:wrap}.tools button,.choose{color:#bec6ce;padding:7px 11px;border:1px solid var(--rule);border-radius:4px}
+.tools button:hover,.choose:hover{background:#30363a}
+.tools [aria-pressed=true],.choose[aria-pressed=true]{color:var(--accent);background:#252d32}
+#compare{margin:25px 0;display:grid;grid-template-columns:1fr 1fr;gap:16px;background:#191c1f;padding:18px;border:1px solid #30353a}
+.label{display:flex;justify-content:space-between;margin-bottom:11px;font-size:11px}
+.label b{color:var(--accent);font-weight:400}
+.bar{height:36px;background:#1e2124;box-shadow:0 0 0 1px var(--rule);overflow:hidden;color:#9aa3ab}
+.bar span{font:13px Plex;color:var(--ink);padding-left:12px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar button{width:38px;height:35px;display:grid;place-items:center;padding:0;flex:none}
+.bar button:hover,.bar button:focus-visible{background:#272b2f;color:var(--ink)}
+.bar .close:hover,.bar .close:focus-visible{color:#16181a;background:var(--accent)}
+.bar .pinned{color:var(--accent)}
+.dim .bar, .dim .bar span{color:#81898f}
+svg{display:block;fill:currentColor}
+#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+article{border:1px solid #32383d;background:#191c1f;padding:17px 17px 19px;border-radius:6px}
+article.selected{border-color:#596570}
+h2{font-size:18px;font-weight:500;margin:0;display:flex;gap:12px;align-items:center}
+h2 b{font:14px Mono;color:var(--tone)}
+.choose{font-size:11px;padding:5px 9px}
+.zoom{display:grid;grid-template-columns:repeat(4,1fr);margin:16px 0;background:#141618;color:#b6c0c8;padding:18px 0 13px}
+.zoom div{display:grid;justify-items:center;gap:12px}
+.zoom small{font-size:10px;letter-spacing:.4px}
+.zoom svg{width:min(64px,100%);height:auto}
+article p{font-size:13px;margin:14px 0 0}
+footer{margin-top:24px;font:12px Mono;color:var(--muted)}
+@media(max-width:1130px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:740px){#grid,#compare{grid-template-columns:1fr}main{padding:22px 16px}.brand span{display:none}}
+</style>
+<main>
+<header><div class="brand"><b>STAR / WM</b> <span>Playtronics &nbsp; / &nbsp; Window controls</span></div><nav aria-label="Accent"></nav></header>
+<div class="row"><div><h1>Finer dots, same anchor.</h1><p>Compare at 100% browser zoom. Try the controls in any title bar.</p></div>
+<div class="tools"><button id="restore">Restore state</button><button id="pin">Pinned</button><button id="dim">Inactive</button></div></div>
+<section id="compare"></section><section id="grid"></section>
+<footer id="note" aria-live="polite">A–F select a design &nbsp; / &nbsp; Header previews are 1× &nbsp; / &nbsp; Dot studies are 4×</footer>
+</main>
+<script>
+const $=s=>document.querySelector(s), tones=['#84d6ff','#a3ebcf','#d0bcff','#ffce99','#ff8996','#ffe480'];
+const names=['Pin','Minimize','Expand','Restore','Close'];
+const variants=[
+ ['Current','Original 3 px dots'],
+ ['Fine matrix','2 px dots on the same 3 px grid as the anchor.'],
+ ['Open corners','Split corners leave the center clear.'],
+ ['Micro grid','1 px dots on a 2 px pitch. The lightest set.'],
+ ['Inset frame','A dotted outline with a smaller restore frame.'],
+ ['Compass','Four clusters collapse into a small restore frame.'],
+ ['Split diamond','Diagonal expansion with a compact diamond to restore.']
+];
+let selected=1,pinned=false,restore=false,dim=false;
+function glyph(v,k,scale=1){
+ let dots='';
+ function dot(x,y,d=2){dots+='<rect x="'+x+'" y="'+y+'" width="'+d+'" height="'+d+'"/>'}
+ function pattern(rows){rows.forEach((row,y)=>[...row].forEach((c,x)=>{if(c=='1')dot(1+x*3,1+y*3)}))}
+ if(k==0) pattern(pinned?['01110','00100','10101','11111','00100']:['00100','01110','00100','10101','01110']);
+ else if(!v){
+  if(k==1)[2,7,12].forEach(x=>dot(x,7,3));
+  else{let a=k==3?[4,9]:[2,11];for(let x of a)for(let y of a)dot(x,y,3);if(k==4)dot(6,6,4)}
+ }else if(v==3){
+  for(let x=0;x<7;x++)for(let y=0;y<7;y++){
+   let i=Math.abs(x-3),j=Math.abs(y-3);
+   if([false,y==3,Math.max(i,j)==3&&Math.min(i,j)>0,Math.max(i,j)==2,i==j][k])dot(1+x*2,1+y*2,1)
+  }
+ }else{
+  const patterns={
+   1:['00000/00000/11111/00000/00000','10101/00000/10001/00000/10101','00000/01010/00000/01010/00000','10001/01010/00100/01010/10001'],
+   2:['00000/00000/00000/11111/00000','11011/10001/00000/10001/11011','01010/11011/00000/11011/01010','10001/01010/00100/01010/10001'],
+   4:['00000/00000/00000/00000/11111','11111/10001/10001/10001/11111','00000/01110/01010/01110/00000','11011/01010/00100/01010/11011'],
+   5:['00000/00000/01110/00000/00000','11011/11011/00000/11011/11011','00000/01110/01010/01110/00000','10001/01010/00100/01010/10001'],
+   6:['00000/00000/11011/00000/00000','00100/01010/10001/01010/00100','00000/00100/01010/00100/00000','10001/01010/00000/01010/10001']
+  };
+  pattern(patterns[v][k-1].split('/'))
+ }
+ return '<svg aria-hidden="true" shape-rendering="crispEdges" viewBox="0 0 16 16" width="'+16*scale+'" height="'+16*scale+'">'+dots+'</svg>'
+}
+function bar(v){
+ return '<div class="bar"><span>STAR/FOLD</span>'+[0,1,restore?3:2,4].map(k=>{
+ let name=k==0&&pinned?'Unpin':names[k];
+ return '<button data-act="'+k+'" aria-label="'+name+'" title="'+name+'" class="'+(k==4?'close':k==0&&pinned?'pinned':'')+'">'+glyph(v,k)+'</button>'
+ }).join('')+'</div>'
+}
+const id=v=>String.fromCharCode(64+v);
+function render(){
+ let active=document.activeElement;
+ let focusIndex=[...document.querySelectorAll('button')].indexOf(active);
+ document.body.classList.toggle('dim',dim);
+ for(let [key,value] of Object.entries({restore,pin:pinned,dim}))$('#'+key).setAttribute('aria-pressed',value);
+ $('#compare').innerHTML=[0,selected].map(v=>'<div><div class="label"><b>'+(v?id(v)+' / '+variants[v][0]:'Current / 3 px')+'</b>36 px header</div>'+bar(v)+'</div>').join('');
+ $('#grid').innerHTML=variants.slice(1).map(([name,desc],i)=>{
+ let v=i+1;
+ return '<article class="'+(selected==v?'selected':'')+'" style="--tone:'+tones[i]+'"><div class="row"><h2><b>'+id(v)+'</b>'+name+'</h2><button class="choose" data-pick="'+v+'" aria-pressed="'+(selected==v)+'">'+(selected==v?'Selected':'Compare')+'</button></div><div class="zoom">'+[1,2,3,4].map(k=>'<div>'+glyph(v,k,4)+'<small>'+names[k]+'</small></div>').join('')+'</div>'+bar(v)+'<p>'+desc+'</p></article>'
+ }).join('');
+ if(focusIndex>=0)document.querySelectorAll('button')[focusIndex]?.focus({preventScroll:true})
+}
+tones.forEach((color,i)=>{
+ let b=document.createElement('button');b.style.setProperty('--tone',color);
+ b.title=['Ice','Mint','Lilac','Peach','Rose','Lemon'][i];b.setAttribute('aria-label',b.title);b.setAttribute('aria-pressed',i==0);
+ b.onclick=()=>{document.documentElement.style.setProperty('--accent',color);document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-pressed',x==b))};$('nav').append(b)
+});
+document.addEventListener('click',e=>{
+ let b=e.target.closest('button');if(!b||b.closest('nav'))return;
+ let k=Number(b.dataset.act);
+ if(b.dataset.pick)selected=+b.dataset.pick;
+ else if(b.id=='restore'||k==2||k==3)restore=!restore;
+ else if(b.id=='pin'||k==0)pinned=!pinned;
+ else if(b.id=='dim')dim=!dim;
+ else {let bar=b.closest('.bar');bar.animate([{opacity:1},{opacity:.15,transform:k==1?'translateY(5px)':'scale(.985)'},{opacity:1}],{duration:320});return}
+ render()
+});
+document.addEventListener('keydown',e=>{if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&/^[a-f]$/i.test(e.key)){selected=e.key.toUpperCase().charCodeAt(0)-64;render()}});
+render()
+</script></html>
