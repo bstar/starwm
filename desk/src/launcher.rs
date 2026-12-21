@@ -165,11 +165,11 @@ pub fn programs() -> Vec<App> {
         scan(&d.join("applications"), "", 0, &mut seen);
     }
     if starwm::config::port() {
-        for app in super::viewer_apps() {
+        for (app, command) in super::viewer_apps() {
             let id = app.binary.to_string();
             seen.insert(id.clone(), Some(App {
                 id, name: format!("STAR/{}", app.label), generic: app.description.into(),
-                keywords: app.binary.into(), exec: app.command.into(), terminal: false, tag: "APP",
+                keywords: app.binary.into(), exec: command.into(), terminal: false, tag: "APP",
             }));
         }
     }

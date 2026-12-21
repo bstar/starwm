@@ -657,9 +657,9 @@ impl Desk {
             cfg.dock.insert(0, ("TERM".into(), line));
         }
         if starwm::config::port() {
-            for app in viewer_apps() {
+            for (app, command) in viewer_apps() {
                 if !cfg.dock.iter().any(|(name, _)| name.eq_ignore_ascii_case(app.label)) {
-                    cfg.dock.push((app.label.into(), app.command.into()));
+                    cfg.dock.push((app.label.into(), command.into()));
                 }
             }
         }
@@ -963,35 +963,33 @@ fn terminal_line(chosen: Option<&str>, run: Option<&str>) -> String {
 struct ViewerApp {
     binary: &'static str,
     label: &'static str,
-    command: &'static str,
+    native: Option<&'static str>,
+    relay: Option<&'static str>,
     description: &'static str,
 }
 
-const VIEWER_APPS: [ViewerApp; 2] = [
-    ViewerApp { binary: "starfold", label: "FOLD", command: "starport fold --standalone", description: "File manager" },
-    ViewerApp { binary: "staramp", label: "AMP", command: "starport amp", description: "Music player" },
+const VIEWER_APPS: [ViewerApp; 3] = [
+    ViewerApp { binary: "starfold", label: "FOLD", native: None, relay: Some("starport fold --standalone"), description: "File manager" },
+    ViewerApp { binary: "staramp", label: "AMP", native: Some("staramp-native"), relay: Some("starport amp"), description: "Music player" },
+    ViewerApp { binary: "starflux", label: "FLUX", native: Some("starflux-native"), relay: None, description: "Projects and sessions" },
 ];
 
 impl ViewerApp {
     // The dock, RUN search and direct launches must agree on the same client.
-    fn installed(mut self, has: impl Fn(&str) -> bool) -> Option<Self> {
-        if self.binary == "staramp" && has("staramp-native") {
-            self.command = "staramp-native";
-        } else if !has("starport") || !has(self.binary) {
-            return None;
-        }
-        Some(self)
+    fn command(&self, has: impl Fn(&str) -> bool) -> Option<&'static str> {
+        self.native.filter(|name| has(name))
+            .or_else(|| self.relay.filter(|_| has("starport") && has(self.binary)))
     }
 }
 
-fn viewer_apps() -> impl Iterator<Item = ViewerApp> {
-    VIEWER_APPS.into_iter().filter_map(|app| app.installed(on_path))
+fn viewer_apps() -> impl Iterator<Item = (&'static ViewerApp, &'static str)> {
+    VIEWER_APPS.iter().filter_map(|app| Some((app, app.command(on_path)?)))
 }
 
 // A bare TUI launched by RUN has no PTY. Keep shell syntax and arguments intact.
 fn viewer_command(command: &str, has: impl Fn(&str) -> bool) -> &str {
-    VIEWER_APPS.into_iter().find(|app| app.binary == command.trim())
-        .and_then(|app| app.installed(has)).map_or(command, |app| app.command)
+    VIEWER_APPS.iter().find(|app| app.binary == command.trim())
+        .and_then(|app| app.command(has)).unwrap_or(command)
 }
 
 fn viewer_terminal(chosen: Option<&str>, run: Option<&str>) -> String {
@@ -4413,6 +4411,15 @@ mod tests {
         for line in ["starport amp", "staramp import", "starfold --help", "staramp && echo ok", "starport -- starfold"] {
             assert_eq!(viewer_command(line, |_| true), line);
         }
+    }
+
+    #[test]
+    fn flux_pin_requires_the_native_client_and_leaves_terminal_arguments_alone() {
+        let flux = VIEWER_APPS.iter().find(|app| app.label == "FLUX").unwrap();
+        assert_eq!(flux.command(|name| name != "starflux-native"), None);
+        assert_eq!(flux.command(|name| name == "starflux-native"), Some("starflux-native"));
+        assert_eq!(viewer_command("starflux", |_| true), "starflux-native");
+        assert_eq!(viewer_command("starflux --help", |_| true), "starflux --help");
     }
 
     #[test]

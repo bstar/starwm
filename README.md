@@ -366,8 +366,10 @@ the host reserves Super. Closing the outer window ends the nested display.
 
 **AMP** launches `staramp-native` when installed and falls back to `starport amp`
 on systems with only the relay player. **FOLD** opens `starport fold --standalone`.
-RUN uses the same commands for `staramp` and `starfold`. Explicit commands such
-as `starport amp` and commands typed in a terminal keep their usual behavior.
+**FLUX** appears when `starflux-native` is installed and opens it in a standalone
+window. RUN uses the same commands for `staramp`, `starfold` and `starflux`.
+Explicit commands such as `starport amp` and commands typed in a terminal keep
+their usual behavior.
 
 The profile starts with Midnight and Arcade. It reads its Playtronics config
 from `$XDG_CONFIG_HOME/starport/playtronics/config` and keeps desktop state
