@@ -329,6 +329,9 @@ window on each host monitor. The host controls placement, scale and refresh.
 Each display has workspaces **1–10** with independent windows, themes and
 layouts. Both monitors can show the same number. STAR/WM remembers the
 selection by connector in `$XDG_STATE_HOME/starwm/playtronics/workspace-outputs`.
+The Playtronics bar shows the current workspace and those with windows on
+that monitor, keeping their original numbers. Minimized windows count, and
+side panel apps do not. Use a number shortcut to visit an empty workspace.
 Click a workspace on its own bar or use **Ctrl + command modifier + 1–9**
 and **0** for workspace 10. **Super + number** also works except that
 **Super + 0** balances splits in tiling mode. With the default Super modifier,

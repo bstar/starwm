@@ -1217,12 +1217,13 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar, forecast: &weather::Weather, w
     let mut x = 8.0;
     for i in 0..WORKSPACES {
         let here = i == b.workspace;
+        if !here && !b.occupied[i] { continue; }
         if here {
             cv.rrect(x, 7.0, 30.0, 22.0, 4.0, p.acc);
         } else if b.hover == Some(Act::Workspace(i)) {
             cv.rrect(x, 7.0, 30.0, 22.0, 4.0, p.raise);
         }
-        let c = if here { p.on } else if b.occupied[i] { p.mint() } else { p.dim };
+        let c = if here { p.on } else { p.mint() };
         cv.text_mid(Font::MonoMedium, 11.0, x + 15.0, 22.0, &format!("{:02}", i + 1), c);
         zones.push(((x, 0.0, 32.0, BAR as f32), Act::Workspace(i)));
         x += 32.0;
@@ -4900,11 +4901,16 @@ mod tests {
         let p = palette::PALETTES[3];
         let clock = ("17:42".to_string(), "FRI 18 DEC".to_string());
         assert_eq!((dock_label("staramp"), dock_label("btop"), dock_label("star")), ("AMP".into(), "BTOP".into(), "STAR".into()));
-        let bar = Bar { mode: "FLOAT", workspace: 1, occupied: std::array::from_fn(|n| n < 2), focus: Some("Notes"), stats: &monitor::Stats::default(), monitor_open: false, clock: &clock, hover: None, menu: false, clock_menu: false };
+        let bar = Bar { mode: "FLOAT", workspace: 4, occupied: std::array::from_fn(|n| matches!(n, 0 | 9)), focus: Some("Notes"), stats: &monitor::Stats::default(), monitor_open: false, clock: &clock, hover: None, menu: false, clock_menu: false };
         let (cv, zones) = draw_bar(&p, 2.0, 1280, &bar, &weather::Weather::default(), false);
         assert_eq!((cv.w, cv.h), (2560, 72));
-        assert_eq!(zone_at(&zones, 45.0, 18.0), Some(Act::Workspace(1)));
-        assert_eq!(zone_at(&zones, 310.0, 18.0), Some(Act::Workspace(9)));
+        // Workspace 05 is empty but current. Keep the real numbers and
+        // collapse both the drawing and the hit targets for empty neighbors.
+        assert_eq!(zone_at(&zones, 12.0, 18.0), Some(Act::Workspace(0)));
+        assert_eq!(zone_at(&zones, 45.0, 18.0), Some(Act::Workspace(4)));
+        assert_eq!(zone_at(&zones, 78.0, 18.0), Some(Act::Workspace(9)));
+        assert_eq!(zone_at(&zones, 115.0, 18.0), Some(Act::CycleMode));
+        assert_eq!(zones.iter().filter(|z| matches!(z.1, Act::Workspace(_))).count(), 3);
         assert_eq!(zone_at(&zones, 640.0, 18.0), Some(Act::Weather));
         assert!(!zones.iter().any(|z| matches!(z.1, Act::Handle(_))));
         let items = [(0, "staramp", true), (1, "btop", false)];
