@@ -1744,6 +1744,12 @@ impl Ext for State {
                 continue;
             };
             (w.shell.pinned, w.shell.minimized) = (true, !panels_enabled || !k.shown && !d.slides.contains_key(&k.app));
+            // The compositor places a fullscreen client on its requested output.
+            // Forget the dock configure so exiting restores the current panel size.
+            if w.toplevel.with_pending_state(|st| st.states.contains(xdg_toplevel_state::Fullscreen)) {
+                w.shell.kept.remove("dock.asked");
+                continue;
+            }
             let Some((_, (x, y, cw, ch))) = cells.iter().find(|c| c.0 == app) else { continue };
             // It has a line only where it meets the desktop, on its inner
             // side, and one above it where another is docked over it.
@@ -3322,10 +3328,10 @@ impl Ext for State {
         for w in &self.windows {
             let id = w.toplevel.wl_surface().id();
             let Some((sub, surface)) = self.mirrors.get(&id).and_then(|m| Some((m.sub.clone()?, m.host.clone()))) else { continue };
-            let stack = if docked(&w.shell).is_some() {
-                &mut panels
-            } else if w.toplevel.with_pending_state(|st| st.states.contains(xdg_toplevel_state::Fullscreen)) {
+            let stack = if w.toplevel.with_pending_state(|st| st.states.contains(xdg_toplevel_state::Fullscreen)) {
                 &mut over
+            } else if docked(&w.shell).is_some() {
+                &mut panels
             } else if d.layout.modes[w.shell.workspace] != layout::Style::Floating && !d.layout.managed(w.toplevel.wl_surface()) {
                 &mut floating
             } else {
@@ -3341,7 +3347,6 @@ impl Ext for State {
         }
         layout::headers(d, host, &self.windows, &self.screens, &mut order);
         order.extend(floating);
-        order.extend(over);
         d.motion.draw_close(host, d.workspace, &self.windows, &mut order);
         layout::overlay(d, host, &mut order);
         order.extend(panels);
@@ -3359,6 +3364,8 @@ impl Ext for State {
         order.extend(sashes.iter().map(|app| (d.sashes[*app].sub.clone(), d.sashes[*app].surface.clone())));
         // The entire tab is a button, including the part over the resize strip.
         order.extend(d.handles.iter().flatten().map(|(layer, _, _)| (layer.sub.clone(), layer.surface.clone())));
+        // Fullscreen covers desktop chrome while system overlays remain accessible.
+        order.extend(over);
         notifications::sync(d, host, &self.screens, self.active, &mut order);
         order.push((d.menu.sub.clone(), d.menu.surface.clone()));
         order.push((d.scrim.sub.clone(), d.scrim.surface.clone()));
