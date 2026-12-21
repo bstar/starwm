@@ -1088,12 +1088,15 @@ fn focus_corner(w: i32, h: i32, scale: f32, color: u32, right: bool, bottom: boo
 
 fn playtronics_glyph(cv: &mut Cv, act: Act, x: f32, y: f32, c: u32, engaged: bool) {
     // Lift, outlined at 1.8 units with flat ends and mitered corners.
-    // The pin's inner contour winds backwards to leave the center open.
+    // Viewfinder's 1.6-unit square-ended tack, rotated 45° about (8, 8).
     let contours: &[&[(f32, f32)]] = match act {
         Act::Pin => &[
-            &[(5.,1.1),(11.,1.1),(11.,2.9),(10.9,2.9),(10.9,6.63),(15.17,10.9),
-              (8.9,10.9),(8.9,15.),(7.1,15.),(7.1,10.9),(0.83,10.9),(5.1,6.63),(5.1,2.9),(5.,2.9)],
-            &[(6.9,2.9),(6.9,7.37),(5.17,9.1),(10.83,9.1),(9.1,7.37),(9.1,2.9)],
+            &[(9.41,-0.20),(16.20,6.59),(15.07,7.72),(14.36,7.01),(11.63,9.75),
+              (11.63,12.57),(10.12,14.08),(6.59,10.55),(3.05,14.08),(1.92,12.95),
+              (5.45,9.41),(1.92,5.88),(3.43,4.37),(6.25,4.37),(8.99,1.64),
+              (8.28,0.93)],
+            &[(10.12,2.77),(6.92,5.97),(4.27,5.97),(10.03,11.73),(10.03,9.08),
+              (13.23,5.88)],
         ],
         Act::Minimize => &[&[(2.36,6.64),(3.64,5.36),(8.,9.73),(12.36,5.36),(13.64,6.64),(8.,12.27)]],
         Act::Maximize if engaged => &[
@@ -4721,7 +4724,8 @@ mod tests {
                 cv.px[(y * scale) as usize * cv.w as usize + (x * scale) as usize] >> 24 > 100
             };
             let pin = draw(Act::Pin, false);
-            assert!(!lit(&pin, 8., 5.) && lit(&pin, 8., 13.));
+            assert!(!lit(&pin, 10., 6.) && lit(&pin, 4., 11.));
+            assert!(!lit(&pin, 8., 13.));
             let up = draw(Act::Maximize, false);
             let down = draw(Act::Minimize, false);
             assert!(lit(&up, 8., 5.) && !lit(&down, 8., 5.));
