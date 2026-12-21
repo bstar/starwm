@@ -169,41 +169,48 @@ pub fn bar(
         items.push((text.into(), p.dim, 11.));
         (1, true)
     };
-    let widths: Vec<_> = items
-        .iter()
-        .enumerate()
-        .map(|(i, (text, _, size))| measure(Bold, *size, s, text) + if i == 0 { 0. } else { 38. })
+    // Measure the ink of each symbol separately so both sides of every
+    // divider have the same breathing room, even beside the narrow drop.
+    const ICON: [f32; 4] = [18., 8., 20., 20.];
+    const LABEL_GAP: f32 = 6.;
+    const INSET: f32 = 10.;
+    let widths: Vec<_> = items.iter().enumerate()
+        .map(|(i, (text, _, size))| ICON[i] + LABEL_GAP + measure(Bold, *size, s, text))
         .collect();
-    let count = [4, 2, 1, 0]
-        .into_iter()
-        .find(|&n| n <= items.len() && widths[..n].iter().sum::<f32>() + 36. <= room)
-        .unwrap_or(0);
-    let width = if count == 0 {
-        32.
-    } else {
-        widths[..count].iter().sum::<f32>() + 36.
-    };
+    // Tighten the gutters before dropping the sun times on smaller outputs.
+    let (count, pad, width) = [4, 2, 1].into_iter()
+        .filter(|&count| count <= widths.len())
+        .find_map(|count| {
+            let content = widths[..count].iter().sum::<f32>() + 2. * INSET;
+            [12., 8., 6.].into_iter().find_map(|pad| {
+                let width = content + (count - 1) as f32 * (2. * pad + 1.);
+                (width <= room).then_some((count, pad, width))
+            })
+        })
+        .unwrap_or((0, 0., 32.));
     let start = mid - width / 2.;
     if hot {
         cv.rrect(start, 4., width, 28., 5., p.raise);
     }
-    icon(cv, p, start + 16., 18., 1., n, day);
-    let mut x = start + 28.;
+    let mut x = start + INSET;
+    let center = if count == 0 { mid } else { x + ICON[0] / 2. };
+    icon(cv, p, center, 18., 1., n, day);
     for (i, (text, c, size)) in items.iter().take(count).enumerate() {
         if i > 0 {
-            cv.vline(x + 9., 11., 14., p.line);
+            cv.vline(x + pad, 11., 14., p.line);
+            x += 2. * pad + 1.;
+            let a = x + ICON[i] / 2.;
             if i == 1 {
-                let a = x + 24.;
                 cv.rrect(a - 3.5, 17., 7., 7., 3.5, RAIN_BLUE);
                 for j in 0..6 {
                     let v = j as f32 * 0.6;
                     cv.fill(a - v, 12. + j as f32, v * 2. + 1., 1., RAIN_BLUE);
                 }
             } else {
-                sun(cv, x + 24., 19., i == 2, *c)
+                sun(cv, a, 19., i == 2, *c)
             }
-            x += 38.;
         }
+        x += ICON[i] + LABEL_GAP;
         x += cv.text(Bold, *size, x, 22.5, text, *c);
     }
     if weather.error || weather.report.as_ref().is_some_and(|r| r.stale) {
