@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>20 window controls · Playtronics</title>
+<title>20 rigid controls · Playtronics</title>
 <style>
 @font-face{font-family:Plex;src:url(../fonts/IBMPlexSans-Medium.ttf)}
 @font-face{font-family:Mono;src:url(../fonts/IBMPlexMono-Medium.ttf)}
@@ -16,9 +16,9 @@ h1,h2,h3,p{margin:0;font-weight:400}h1{font-size:clamp(28px,3.4vw,48px);letter-s
 p{color:#adb6be;line-height:1.6}button{cursor:pointer;font:12px Mono;background:transparent;color:inherit;border:none}
 button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 nav,.tools,.actions{gap:6px;flex-wrap:wrap}
-nav button{width:25px;height:25px;border-radius:50%;border:1px solid transparent;background:var(--tone);box-shadow:inset 0 0 0 5px #141618}
+nav button{width:25px;height:25px;border-radius:0;border:1px solid transparent;background:var(--tone);box-shadow:inset 0 0 0 5px #141618}
 nav button[aria-pressed=true]{border-color:var(--tone)}
-.tools button,.actions button{padding:6px 11px;border:1px solid var(--line);color:#bec6ce;border-radius:4px}
+.tools button,.actions button{padding:6px 11px;border:1px solid var(--line);color:#bec6ce;border-radius:0}
 .tools button:hover,.actions button:hover{background:#292d31}
 .tools button[aria-pressed=true],.actions button[aria-pressed=true]{color:var(--accent);background:#212e36;border-color:#456474}
 #tray{position:sticky;top:0;z-index:1;padding:18px 0 16px;background:#141618;border-bottom:1px solid var(--line)}
@@ -34,7 +34,7 @@ svg{display:block;overflow:visible}
 h2{display:flex;align-items:center;gap:14px;font-size:21px;letter-spacing:-.4px;margin:30px 0 13px}
 h2:after{content:"";height:1px;background:var(--line);flex:1}
 h2 small{font-size:11px;color:var(--tone)}
-article{background:#1a1d20;border:1px solid #33393e;padding:16px 18px 18px;border-radius:5px}
+article{background:#1a1d20;border:1px solid #33393e;padding:16px 18px 18px;border-radius:0}
 article.chosen{border-color:#536572}
 h3{font-size:18px;display:flex;align-items:center;gap:13px}
 h3 b{color:var(--tone);font-size:14px}
@@ -48,17 +48,16 @@ footer{margin-top:26px;color:var(--dim)}
 @media(max-width:620px){#pair{grid-template-columns:1fr}header b{display:block}article{padding:12px}.zoom small{letter-spacing:0}}
 </style>
 <main><header><div><b>STAR / WM</b>Playtronics &nbsp; / &nbsp; Window controls</div><nav aria-label="Accent"></nav></header>
-<h1>Twenty takes on the title bar</h1>
-<p>Choose A or B on any design to compare them here. Hover the controls, pin the anchor or switch between expand and restore.</p>
+<h1>Twenty rigid control sets</h1>
+<p>Straight strokes, square ends and angular anchors. Choose A or B to compare at actual size.</p>
 <section id="tray"><div class="row"><small>Actual size &nbsp; · &nbsp; 36 px header &nbsp; / &nbsp; 34 px buttons</small><div class="tools">
 <button data-mode="pin">Pinned</button><button data-mode="restore">Restore</button><button data-mode="dim">Inactive</button><button data-mode="only">Shortlist</button></div></div>
 <div id="pair"></div></section><div id="sets"></div><footer>All previews are local. Use 100% browser zoom to judge the title bars. Your desktop settings stay unchanged.</footer></main>
 <script>
 const $=s=>document.querySelector(s), tones=['#84d6ff','#a3ebcf','#d0bcff','#ffce99','#ff8996','#ffe480'];
-const ink='currentColor',labels=['Anchor','Minimize','Expand','Restore','Close'];
+const labels=['Anchor','Minimize','Expand','Restore','Close'];
 const path=d=>'<path d="'+d+'"/>', solid=d=>'<path stroke="none" fill="currentColor" fill-rule="evenodd" d="'+d+'"/>',
- box=(x,y,w,h,r=0)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'"/>',
- ring=(x,y,r)=>'<circle cx="'+x+'" cy="'+y+'" r="'+r+'"/>';
+ box=(x,y,w,h)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'"/>';
 const X=path('M3 3L13 13M13 3L3 13'), cross=path('M4 4L12 12M12 4L4 12'), minus=path('M2 8H14'),
  corners=path('M2 6V2H6M10 2H14V6M14 10V14H10M6 14H2V10'),
  overlap=path('M5 5V2H14V11H11')+box(2,5,9,9),
@@ -66,13 +65,13 @@ const X=path('M3 3L13 13M13 3L3 13'), cross=path('M4 4L12 12M12 4L4 12'), minus=
  square=box(2.5,2.5,11,11), inset=box(4.5,4.5,7,7),
  diamond=path('M8 1.5L14.5 8L8 14.5L1.5 8Z'), jewel=path('M8 4L12 8L8 12L4 8Z'),
  plus=path('M2 8H14M8 2V14'), split=path('M2 2H6V6M14 2H10V6M2 14H6V10M14 14H10V10'),
- stem=path('M8 5V14M4 6H12'), eye=ring(8,3,1.65),
- classic=eye+stem+path('M2 9Q3 13 8 14Q13 13 14 9M2 12V9H5M11 9H14V12'),
- keel=path('M8 1V14M4 5H12M2 8V11L8 14L14 11V8M1 9L2 8L4 10M12 10L14 8L15 9'),
- hook=eye+path('M8 5V14M5 7H11M2 8A6 6 0 0 0 14 8'),
+ stem=path('M8 5V14M4 6H12'), eye=box(6,1,4,4),
+ classic=eye+stem+path('M2 9L7 14H9L14 9M2 12V9H5M11 9H14V12'),
+ keel=path('M8 1V14M4 5H12M2 9V12H6L8 14L10 12H14V9M1 10L2 9L4 11M12 11L14 9L15 10'),
+ hook=eye+path('M8 5V14M4 7H12M2 9V11L5 14H11L14 11V9'),
  ship=path('M8 1V14M4 5H12M2 9L8 14L14 9M2 12V9H5M11 9H14V12'),
  fork=path('M6 2H10M8 2V14M4 6H12M2 9V11L8 14L14 11V9'),
- mast=eye+path('M8 5V14M3 6H13M1.5 9L4 13L8 14L12 13L14.5 9'),
+ mast=eye+path('M8 5V14M3 7H13M2 9V12H5L7 14H9L11 12H14V9'),
  heavy=solid('M7 1H9V4H12V6H9V12L12 10L11 9H15L14 13L13 12L8 15L3 12L2 13L1 9H5L4 10L7 12V6H4V4H7Z'),
  fatX=solid('M2 4L4 2L8 6L12 2L14 4L10 8L14 12L12 14L8 10L4 14L2 12L6 8Z'),
  down=path('M3 6L8 11L13 6'), up=path('M3 10L8 5L13 10');
@@ -82,23 +81,23 @@ const sets=[
  ['Platinum',1.4,'square',classic,path('M3 12H13'),square+path('M3 5.5H13'),overlap,X],
  ['NeXT',1.6,'butt',fork,box(3,10,10,3),box(2,2,12,12)+solid('M2 2H14V5H2Z'),overlap,box(2,2,12,12)+path('M5 5L11 11M11 5L5 11')],
  ['Motif',1,'square',keel,box(3,11,10,2),box(2,2,12,12)+box(4,4,8,8),overlap,box(2,2,12,12)+cross],
- ['Aqua line',1.65,'round',hook,minus,box(2,2,12,12,3),box(4,4,8,8,2),cross],
+ ['Square cut',2,'butt',hook,minus,box(2,2,12,12),box(4,4,8,8),cross],
  ['Viewfinder',1.6,'square',ship,path('M3 9H13'),corners,split,X],
  ['Open frame',1.5,'butt',mast,path('M2 10V12H14V10'),path('M2 8V2H14V8M14 10V14H2V10'),path('M4 9V4H12V9M12 10V12H4V10'),path('M2 2L6 6M10 10L14 14M14 2L10 6M6 10L2 14')],
  ['Lozenge',1.45,'square',ship,path('M3 8H13'),diamond,jewel,cross],
- ['Orbit',1.4,'round',hook,path('M3 8H13'),ring(8,8,6),ring(8,8,3.7),path('M4 4L12 12M12 4L4 12')],
+ ['Twin rails',2,'butt',fork,path('M3 11H13'),path('M6 2H2V14H6M10 2H14V14H10'),path('M3 4H6V12H3M13 4H10V12H13'),cross],
  ['North east',1.6,'square',classic,down,arrow,back,X],
- ['Diagonal',1.45,'round',mast,path('M3 12H13M8 3V9M5 6L8 9L11 6'),path('M2 14L14 2M2 9V14H7M9 2H14V7'),path('M2 14L6 10M2 10H6V14M14 2L10 6M10 2V6H14'),cross],
- ['Lift',1.8,'round',hook,down,up,path('M3 4L8 8L13 4M3 9L8 13L13 9'),cross],
+ ['Diagonal',1.45,'butt',mast,path('M3 12H13M8 3V9M5 6L8 9L11 6'),path('M2 14L14 2M2 9V14H7M9 2H14V7'),path('M2 14L6 10M2 10H6V14M14 2L10 6M10 2V6H14'),cross],
+ ['Lift',1.8,'butt',hook,down,up,path('M3 4L8 8L13 4M3 9L8 13L13 9'),cross],
  ['Four winds',1.3,'square',keel,path('M3 11H13'),path('M8 1V15M1 8H15M5 4L8 1L11 4M5 12L8 15L11 12M4 5L1 8L4 11M12 5L15 8L12 11'),path('M2 2L6 6M6 2V6H2M14 14L10 10M10 14V10H14'),X],
  ['Stencil',1,'butt',heavy,solid('M2 7H14V10H2Z'),solid('M2 2H14V14H2ZM5 5V11H11V5Z'),solid('M4 4H12V12H4ZM6 6V10H10V6Z'),fatX],
  ['Cut paper',1,'butt',heavy,solid('M2 6H14L8 12Z'),solid('M2 2H12L2 12ZM14 4V14H4Z'),solid('M2 8H8V2ZM8 14V8H14Z'),solid('M2 2H5L8 6L11 2H14L10 8L14 14H11L8 10L5 14H2L6 8Z')],
  ['Slab',2.4,'butt',fork,path('M2 11H14'),plus,box(4,4,8,8),X],
  ['Signal',1,'butt',heavy,solid('M2 9H14V12H2Z'),solid('M8 1L15 8L8 15L1 8Z'),solid('M8 3L13 8L8 13L3 8ZM8 6L6 8L8 10L10 8Z'),fatX],
- ...['Porthole','Keycap','Octagon','Ticket'].map((name,i)=>{
-  const outer=[ring(8,8,7),box(1,1,14,14,2),path('M5 1H11L15 5V11L11 15H5L1 11V5Z'),path('M1 1H15V6L13 8L15 10V15H1V10L3 8L1 6Z')][i];
+ ...['Notched frame','Keycap','Octagon','Ticket'].map((name,i)=>{
+  const outer=[path('M5 1H1V15H15V1H11M7 1H9'),box(1,1,14,14),path('M5 1H11L15 5V11L11 15H5L1 11V5Z'),path('M1 1H15V6L13 8L15 10V15H1V10L3 8L1 6Z')][i];
   const wrap=g=>outer+'<g transform="translate(3.6 3.6) scale(.55)" stroke-width="2.4">'+g+'</g>';
-  return [name,1.15,'round',...[classic,minus,[plus,square,arrow,up][i],[inset,overlap,back,down][i],X].map(wrap)]
+  return [name,1.15,'butt',...[classic,minus,[plus,square,arrow,up][i],[inset,overlap,back,down][i],X].map(wrap)]
  })
 ];
 const state={pin:false,restore:false,dim:false,only:false},pair=[0,4];
@@ -106,7 +105,7 @@ let saved=[];try{saved=JSON.parse(localStorage.getItem('playtronics-lines')||'[]
 const num=i=>String(i+1).padStart(2,'0');
 function glyph(i,k,size=16){
  const [name,weight,cap,...shapes]=sets[i];
- return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="'+weight+'" stroke-linecap="'+cap+'" stroke-linejoin="'+(cap==='round'?'round':'miter')+'">'+shapes[k]+'</svg>'
+ return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="'+weight+'" stroke-linecap="'+cap+'" stroke-linejoin="miter">'+shapes[k]+'</svg>'
 }
 function bar(i){
  return '<div class="bar"><span>STAR/FOLD</span>'+[0,1,state.restore?3:2,4].map(k=>{
@@ -145,7 +144,7 @@ document.addEventListener('click',e=>{
   }else pair[+set]=i;
  }else if(act==='0')state.pin=!state.pin;
  else if(act==='2'||act==='3')state.restore=!state.restore;
- else {b.closest('.bar').animate([{opacity:1},{opacity:.22,transform:act==='1'?'translateY(4px)':'scale(.98)'},{opacity:1}],{duration:300});return}
+ else {b.animate([{opacity:1},{opacity:.35},{opacity:1}],{duration:180});return}
  render()
 });
 render()
