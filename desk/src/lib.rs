@@ -49,7 +49,7 @@ const HANDLE_W: i32 = 16;
 const HANDLE_H: i32 = 76;
 /// How tall the rail of icons under an edge's docked programs is.
 const RAIL: i32 = 40;
-const RAIL_STRIP: i32 = 4;
+const RAIL_STRIP: i32 = 7;
 const FOCUS_WIDTH: i32 = 76;
 const FOCUS_HEIGHT: i32 = 27;
 /// How long a docked program takes to slide away or back, in milliseconds.
@@ -820,6 +820,11 @@ fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str
     }
     let mut zones = Vec::new();
     if w == RAIL_STRIP {
+        let face = 0xff00_0000 | palette::mix(p.panel, p.acc, 46);
+        let grip = 0xff00_0000 | palette::mix(p.line, p.acc, 160);
+        cv.fill(0.0, 0.0, wf, height as f32, face);
+        let x = if edge == ctl::Edge::Left { wf - 3.0 } else { 1.0 };
+        cv.fill(x, 3.0, 2.0, (height - 6) as f32, grip);
         return (cv, zones);
     }
     let lift = 3.0;
@@ -4628,7 +4633,7 @@ mod tests {
     fn rails_overlay_full_height_panels_and_grow_only_for_icons() {
         assert_eq!(tall((1920, 1080)), (0, BAR, 1920, 1080 - BAR));
         for count in 1..=8 {
-            assert_eq!(rail_size(count, 0), (4, 27));
+            assert_eq!(rail_size(count, 0), (7, 27));
             assert_eq!(rail_size(count, 112), (76.max(12 + 38 * count as i32), 40));
         }
     }
@@ -4639,12 +4644,15 @@ mod tests {
         for edge in [ctl::Edge::Left, ctl::Edge::Right] {
             for progress in 0..=112 {
                 let (w, height) = rail_size(1, progress);
-                assert!(w >= 4 && height >= 27);
+                assert!(w >= 7 && height >= 27);
                 let (cv, zones) = draw_rail(&p, 1., w, edge, &[(0, "starfold", true)], None, false, height);
                 assert_eq!(cv.h as i32, height);
                 assert_eq!(zones.is_empty(), w == RAIL_STRIP);
                 if w == RAIL_STRIP {
                     assert!(!cv.px.contains(&p.acc));
+                    let row = &cv.px[7 * 12..7 * 13];
+                    assert_ne!(row[0], p.panel);
+                    assert_eq!(row.iter().filter(|&&c| c != row[0]).count(), 2);
                 }
             }
         }
