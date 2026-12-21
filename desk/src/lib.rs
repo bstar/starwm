@@ -770,13 +770,14 @@ fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
         }
         // A channel.
         "cord" => cv.stroke(&[line((-2.0, -7.0), (-4.0, 7.0)), line((4.0, -7.0), (2.0, 7.0)), line((-7.5, -2.5), (7.5, -2.5)), line((-7.5, 2.5), (7.5, 2.5))], 1.5, c),
-        // FOLD's folder tab and front lip.
-        "fold" => cv.stroke(&[
-            line((-8., -6.), (-2., -6.)), line((-2., -6.), (0., -4.)),
-            line((0., -4.), (8., -4.)), line((8., -4.), (8., 6.)),
-            line((8., 6.), (-8., 6.)), line((-8., 6.), (-8., -6.)),
-            line((-8., -1.), (8., -1.)),
-        ], 1.5, c),
+        // FOLD: a split folder, on the same two-pixel grid as AMP's levels.
+        "fold" => {
+            cv.fill(cx - 8., cy - 7., 6., 2., c);
+            cv.fill(cx - 8., cy - 5., 16., 2., c);
+            cv.fill(cx - 8., cy - 1., 2., 6., c);
+            cv.fill(cx + 6., cy - 1., 2., 6., c);
+            cv.fill(cx - 8., cy + 5., 16., 2., c);
+        }
         // A prompt.
         "flux" | "mux" => cv.stroke(&[line((-7.0, -5.0), (-1.0, 0.0)), line((-1.0, 0.0), (-7.0, 5.0)), line((1.0, 6.0), (7.5, 6.0))], 1.75, c),
         // Its initials, framed.
