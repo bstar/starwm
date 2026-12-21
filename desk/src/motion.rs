@@ -9,7 +9,6 @@ type Vector = [f64; 4];
 #[derive(Clone, Copy, PartialEq)]
 enum Curve {
     Move,
-    Resize,
     Workspace,
     Open,
     Close,
@@ -52,7 +51,7 @@ impl Flight {
                     p[i] += distance * k;
                     done = u >= 1.;
                 }
-                Curve::Move | Curve::Resize | Curve::Workspace => {
+                Curve::Move | Curve::Workspace => {
                     let omega = if self.curve == Curve::Workspace {
                         1000f64.sqrt()
                     } else {
@@ -86,12 +85,11 @@ struct Pose {
     viewer_clip: bool,
     sliding: bool,
 }
-// The new buffer can reveal progressively, but it cannot fill a larger
-// frame. Center a smaller committed buffer inside the animated bounds.
-fn reveal(base: Rect, animated: Rect) -> Rect {
-    let w = animated.2.min(base.2);
-    let h = animated.3.min(base.3);
-    (animated.0 + (animated.2 - w) / 2, animated.1 + (animated.3 - h) / 2, w, h)
+impl Pose {
+    fn floating_resize(&self, bounds: Rect, managed: bool, hidden: bool) -> bool {
+        !self.hidden && !hidden && !managed && !self.managed
+            && (self.bounds.2 != bounds.2 || self.bounds.3 != bounds.3)
+    }
 }
 
 fn inset((x, y, w, h): Rect) -> Rect {
@@ -373,7 +371,8 @@ pub(super) fn sync(state: &mut State, stop: bool) {
         } else {
             natural
         };
-        let screen = state.screens[select(&state.screens, bounds)].rect;
+        let output = select(&state.screens, bounds);
+        let screen = state.screens[output].rect;
         let hidden = w.shell.hidden;
         let parked = d.layout.park_side(&id, w.shell.workspace);
         let managed = d.layout.managed(s);
@@ -404,7 +403,12 @@ pub(super) fn sync(state: &mut State, stop: bool) {
         let tile_clip = if !tile_crop { screen } else if starwm::config::port() { intersect(tile_clip, screen) } else { tile_clip };
         let old = a.last.get(&id).copied();
         let previous_flight = a.flights.get(&id);
-        let eligible = enabled
+        // A floating client has already laid out its new frame. Present it
+        // and the decorations together, without reprojecting either one.
+        // Mark an interrupted flight ineligible so its viewports reset too.
+        let floating_resize = old.is_some_and(|p| p.floating_resize(bounds, managed, hidden))
+            && d.themes.rows[d.views.on(output)].scheme == settings::ID;
+        let eligible = enabled && !floating_resize
             && docked(&w.shell).is_none()
             && !w.shell.pinned
             && !state.drag.as_ref().is_some_and(|g| g.surface == *s)
@@ -434,10 +438,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
                 }
                 Some(p) if !hidden && p.bounds != bounds && (managed || p.managed || p.bounds.2 != bounds.2 || p.bounds.3 != bounds.3) => {
                     let start = if screen != p.screen { inset(bounds) } else { p.bounds };
-                    let floating_resize = !managed && !p.managed
-                        && (p.bounds.2 != bounds.2 || p.bounds.3 != bounds.3)
-                        && d.themes.rows[d.views.on(select(&state.screens, bounds))].scheme == settings::ID;
-                    transition = Some((start, bounds, if floating_resize { Curve::Resize } else { Curve::Move }));
+                    transition = Some((start, bounds, Curve::Move));
                 }
                 _ => {}
             }
@@ -491,11 +492,8 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             let (pos, _, done) = flight.sample(now);
             let reset = done || !eligible;
             let to = rect(pos);
-            let resizing = !reset && flight.curve == Curve::Resize;
-            let target = if reset { bounds } else if resizing { reveal(bounds, to) } else { to };
-            let clip_to = if resizing {
-                intersect(target, screen)
-            } else if reset && cropped {
+            let target = if reset { bounds } else { to };
+            let clip_to = if reset && cropped {
                 tile_clip
             } else if tile_crop {
                 intersect(target, screen)
@@ -504,9 +502,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             };
             Transform {
                 base: bounds,
-                // Translate the entire client tree at its committed size.
-                // Only the clip and the surrounding frame follow the spring.
-                to: if resizing { (target.0, target.1, bounds.2, bounds.3) } else { target },
+                to: target,
                 screen: clip_to,
                 reset: reset && !cropped,
             }
@@ -783,23 +779,18 @@ mod tests {
     }
 
     #[test]
-    fn resize_reveals_native_pixels_in_both_directions() {
-        let big = (0, 72, 1920, 1008);
+    fn floating_size_commits_bypass_projection_in_both_directions() {
         let small = (535, 233, 850, 620);
-        for (from, base) in [(small, big), (big, small)] {
-            for step in 0..=100 {
-                let lerp = |a, b| a + (b - a) * step / 100;
-                let frame = reveal(base, (lerp(from.0, base.0), lerp(from.1, base.1),
-                    lerp(from.2, base.2), lerp(from.3, base.3)));
-                let moved = (frame.0, frame.1, base.2, base.3);
-                let source = (0., 0., base.2 as f64, base.3 as f64);
-                let (visible, crop) = clip(project(base, base, moved), frame, source).unwrap();
-                assert_eq!(visible, frame);
-                assert_eq!(crop.unwrap_or(source), (0., 0., frame.2 as f64, frame.3 as f64));
-                let child = project((base.0 + 30, base.1 + 12, 80, 45), base, moved);
-                assert_eq!(child, (frame.0 + 30, frame.1 + 12, 80, 45));
-                if step == 100 { assert_eq!(frame, base); }
-            }
+        let big = (0, 72, 3200, 1828);
+        for (bounds, next) in [(small, big), (big, small)] {
+            let pose = Pose {
+                bounds, screen: (0, 0, 3200, 1900), hidden: false, parked: 0,
+                managed: false, cropped: false, viewer_clip: false, sliding: false,
+            };
+            assert!(pose.floating_resize(next, false, false));
+            assert!(!pose.floating_resize(next, true, false));
+            assert!(!pose.floating_resize(next, false, true));
+            assert!(!pose.floating_resize((10, 10, bounds.2, bounds.3), false, false));
         }
     }
 

@@ -594,7 +594,10 @@ StarWM leaves an existing notification service in control.
 ### Window animations
 
 Playtronics uses spring motion for horizontal scrolling, workspace
-changes, tile rearrangement and resizing. Workspaces slide vertically.
+changes, tile rearrangement and tile resizing. Workspaces slide vertically.
+Floating Playtronics windows switch to the client’s committed size together
+with their decorations. Maximize and restore skip the resize spring to keep
+text and video at their native scale.
 Direct mouse movement follows the pointer. Panels stay on their monitor.
 The host needs Wayland viewporter support to display the transitions.
 
