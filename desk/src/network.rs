@@ -138,22 +138,17 @@ pub fn bar(cv: &mut Cv, p: &Palette, right: f32, hover: bool, zones: &mut Vec<Zo
     if hover {
         cv.rrect(x, 5., 34., 26., 5., p.raise);
     }
-    cv.stroke(
-        &[
-            ((x + 17., 14.), (x + 17., 18.)),
-            ((x + 10., 18.), (x + 24., 18.)),
-            ((x + 10., 18.), (x + 10., 22.)),
-            ((x + 24., 18.), (x + 24., 22.)),
-        ],
-        1.5,
-        p.dim,
-    );
+    cv.fill(x + 16., 15., 2., 3., p.dim);
+    cv.hline(x + 11., 18., 12., p.dim);
+    for dx in [11., 22.] {
+        cv.vline(x + dx, 18., 3., p.dim);
+    }
     for (dx, y, c) in [
-        (17., 12., p.acc),
-        (10., 24., p.mint()),
-        (24., 24., p.lilac()),
+        (17., 13., p.acc),
+        (11., 23., p.mint()),
+        (23., 23., p.lilac()),
     ] {
-        cv.fill(x + dx - 2.5, y - 2.5, 5., 5., c);
+        cv.fill(x + dx - 2., y - 2., 4., 4., c);
     }
     zones.push(((x, 0., 34., BAR as f32), Act::Network));
     x
