@@ -1,0 +1,523 @@
+#!/usr/bin/python3 -B
+"""Playtronics local Wi-Fi and Bluetooth manager."""
+
+import argparse
+import re
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("NM", "1.0")
+from gi.repository import Gtk, GLib, Gdk, NM, Pango, Gio
+
+BLUE = "org.bluez"
+AGENT = BLUE + ".Agent1"
+PATH = "/org/starwm/Connections/Agent"
+SEC = getattr(NM, "80211ApSecurityFlags")
+CSS = """
+window { background:#17191b; color:#e6e9ed; }
+button { background:#25292d; color:#e6e9ed; border:1px solid #373e44;
+ border-radius:5px; padding:7px 13px; box-shadow:none; }
+button:hover { background:#32383e; }
+button.active { color:#111517; background:ACCENT; border-color:ACCENT; }
+button:disabled { color:#858e98; }
+.title { font: bold 14px monospace; color:ACCENT; }
+.dim { color:#a2adb8; font-size:12px; }
+.good { color:#96e4cc; }
+.warn { color:#ffca93; }
+.row { background:#1e2124; padding:12px; border-bottom:1px solid #33393f; }
+entry { background:#101214; color:#fff; padding:8px; }
+"""
+
+
+def box(vertical=False, gap=8):
+    return Gtk.Box(
+        orientation=Gtk.Orientation.VERTICAL
+        if vertical
+        else Gtk.Orientation.HORIZONTAL,
+        spacing=gap,
+    )
+
+
+def label(text, style=None):
+    widget = Gtk.Label(label=text, xalign=0, hexpand=True)
+    widget.set_ellipsize(Pango.EllipsizeMode.END)
+    if style:
+        widget.add_css_class(style)
+    return widget
+
+
+def button(text, action):
+    widget = Gtk.Button(label=text, valign=Gtk.Align.CENTER)
+    widget.connect("clicked", lambda _: action())
+    return widget
+
+
+def security(ap):
+    flags = ap.get_rsn_flags() | ap.get_wpa_flags()
+    if flags & SEC.KEY_MGMT_SAE:
+        return "WPA3", "sae"
+    if flags & SEC.KEY_MGMT_PSK:
+        return "WPA", "wpa-psk"
+    if flags & SEC.KEY_MGMT_OWE:
+        return "Enhanced open", "owe"
+    if flags or int(ap.get_flags()) & 1:
+        return "Requires a saved profile", None
+    return "Open", ""
+
+
+def profile(ssid, mode, password):
+    connection = NM.SimpleConnection.new()
+    settings = NM.SettingConnection.new()
+    settings.props.id = NM.utils_ssid_to_utf8(ssid.get_data())
+    settings.props.type = "802-11-wireless"
+    connection.add_setting(settings)
+    wifi = NM.SettingWireless.new()
+    wifi.props.ssid = ssid
+    connection.add_setting(wifi)
+    if mode:
+        sec = NM.SettingWirelessSecurity.new()
+        sec.props.key_mgmt = mode
+        if mode != "owe":
+            sec.props.psk = password
+        connection.add_setting(sec)
+    return connection
+
+
+class Rejected(dbus.DBusException):
+    _dbus_error_name = BLUE + ".Error.Rejected"
+
+
+class Agent(dbus.service.Object):
+    """Only answer requests for a pairing initiated in this window."""
+
+    def __init__(self, ui):
+        super().__init__(ui.bus, PATH)
+        self.ui = ui
+
+    @dbus.service.method(
+        AGENT,
+        in_signature="ou",
+        out_signature="",
+        async_callbacks=("ok", "fail"),
+        sender_keyword="sender",
+    )
+    def RequestConfirmation(self, device, passkey, ok, fail, sender=None):
+        if device != self.ui.pairing or sender != self.ui.bus.get_name_owner(BLUE):
+            fail(Rejected("Unexpected device"))
+            return
+        self.ui.prompt(
+            f"Does {passkey:06d} match the code on your device?",
+            "Confirm",
+            lambda _: ok(),
+            lambda: fail(Rejected("Cancelled")),
+        )
+
+    @dbus.service.method(
+        AGENT, in_signature="ouq", out_signature="", sender_keyword="sender"
+    )
+    def DisplayPasskey(self, device, passkey, entered, sender=None):
+        if device != self.ui.pairing or sender != self.ui.bus.get_name_owner(BLUE):
+            raise Rejected("Unexpected device")
+        self.ui.say(f"Type {passkey:06d} on the device, then press Enter.  {entered}/6")
+
+    @dbus.service.method(
+        AGENT, in_signature="", out_signature="", sender_keyword="sender"
+    )
+    def Cancel(self, sender=None):
+        if sender == self.ui.bus.get_name_owner(BLUE):
+            self.ui.cancel_prompt()
+
+    @dbus.service.method(AGENT, in_signature="", out_signature="")
+    def Release(self):
+        pass
+
+
+class Manager:
+    def __init__(self, app, tab, accent):
+        self.window = Gtk.ApplicationWindow(
+            application=app, title="STAR/WM · Connections"
+        )
+        self.window.set_default_size(510, 540)
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS.replace("ACCENT", "#" + accent).encode())
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 600)
+        root = box(True, 12)
+        for edge in ("top", "bottom", "start", "end"):
+            getattr(root, "set_margin_" + edge)(16)
+        self.window.set_child(root)
+        top = box()
+        top.append(label("CONNECTIONS", "title"))
+        self.tabs = {}
+        for name in ["Wi-Fi", "Bluetooth"]:
+            self.tabs[name] = button(name, lambda n=name: self.switch(n))
+            top.append(self.tabs[name])
+        root.append(top)
+        controls = box()
+        self.summary = label("", "dim")
+        controls.append(self.summary)
+        self.scan = button("Scan", self.discover)
+        self.power = button("", self.toggle)
+        controls.append(self.scan)
+        controls.append(self.power)
+        root.append(controls)
+        self.rows = box(True, 0)
+        scroll = Gtk.ScrolledWindow(vexpand=True, child=self.rows)
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        root.append(scroll)
+        self.form = box(True)
+        root.append(self.form)
+        self.message = label("", "dim")
+        self.message.set_wrap(True)
+        self.message.set_ellipsize(Pango.EllipsizeMode.NONE)
+        root.append(self.message)
+        self.nm = NM.Client.new(None)
+        self.nm.connect("notify::wireless-enabled", lambda *_: self.refresh())
+        self.bus = dbus.SystemBus()
+        self.agent = Agent(self)
+        self.registered = False
+        self.pairing = self.discovery = self.cancel = self.scan_timer = None
+        self.tab = None
+        self.window.connect("close-request", self.close)
+        self.switch(tab)
+        GLib.timeout_add_seconds(2, self.refresh)
+        self.window.present()
+
+    def close(self, *_):
+        self.stop_scan()
+        self.cancel_prompt()
+        return False
+
+    def say(self, text):
+        self.message.set_text(str(text))
+
+    def error(self, error):
+        self.pairing = None
+        self.say(str(error))
+
+    @staticmethod
+    def clear(container):
+        while child := container.get_first_child():
+            container.remove(child)
+
+    def cancel_prompt(self):
+        cancel, self.cancel = self.cancel, None
+        self.clear(self.form)
+        if cancel:
+            cancel()
+
+    def prompt(self, text, action, accept, cancel=None, secret=False):
+        self.cancel_prompt()
+        self.cancel = cancel
+        self.form.append(label(text, "warn"))
+        line = box()
+        entry = Gtk.PasswordEntry(hexpand=True, show_peek_icon=True)
+        if secret:
+            line.append(entry)
+
+        def submit():
+            value = entry.get_text()
+            entry.set_text("")
+            self.cancel = None
+            self.clear(self.form)
+            accept(value)
+
+        line.append(button("Cancel", self.cancel_prompt))
+        line.append(button(action, submit))
+        self.form.append(line)
+        if secret:
+            entry.connect("activate", lambda _: submit())
+            entry.grab_focus()
+
+    def switch(self, tab):
+        if self.tab != tab:
+            self.stop_scan()
+            self.cancel_prompt()
+        self.tab = tab
+        self.snapshot = None
+        for name, widget in self.tabs.items():
+            (widget.add_css_class if name == tab else widget.remove_css_class)("active")
+        self.say("")
+        self.refresh()
+
+    def row(self, name, status, actions=(), active=False):
+        row = box()
+        row.add_css_class("row")
+        desc = box(True, 4)
+        desc.set_hexpand(True)
+        desc.append(label(name, "good" if active else None))
+        desc.append(label(status, "dim"))
+        row.append(desc)
+        for text, action in actions:
+            row.append(button(text, action))
+        self.rows.append(row)
+
+    def refresh(self):
+        try:
+            self.enabled = None
+            items = self.wifi() if self.tab == "Wi-Fi" else self.bluetooth()
+            self.power.set_sensitive(self.enabled is not None)
+            self.power.set_label("Turn off" if self.enabled else "Turn on")
+            self.scan.set_sensitive(bool(self.enabled) and not self.discovery)
+            self.summary.set_text(
+                "Scanning…"
+                if self.discovery
+                else "Unavailable"
+                if self.enabled is None
+                else f"{len(items)} visible"
+                if self.enabled
+                else "Off"
+            )
+            snapshot = (
+                self.enabled,
+                [
+                    (name, info, [a[0] for a in actions])
+                    for name, info, actions, _ in items
+                ],
+            )
+            if snapshot != self.snapshot:
+                self.snapshot = snapshot
+                self.clear(self.rows)
+                for item in items:
+                    self.row(*item)
+                if not items:
+                    self.row(
+                        self.tab,
+                        "No adapter available"
+                        if self.enabled is None
+                        else "Scan for nearby devices or networks"
+                        if self.enabled
+                        else "Turn on to discover nearby connections",
+                    )
+        except Exception as exc:
+            self.say(exc)
+        return True
+
+    def wifi(self):
+        self.device = next(
+            (d for d in self.nm.get_devices() if isinstance(d, NM.DeviceWifi)), None
+        )
+        d = self.device
+        if not d:
+            return []
+        self.enabled = self.nm.wireless_get_enabled()
+        if not self.enabled:
+            return []
+        current = d.get_active_access_point()
+        seen, rows = set(), []
+        profiles = d.filter_connections(self.nm.get_connections())
+        for ap in sorted(
+            d.get_access_points(), key=lambda a: (a != current, -a.get_strength())
+        ):
+            ssid = ap.get_ssid()
+            if not ssid or not ssid.get_size():
+                continue
+            kind, mode = security(ap)
+            key = ssid.get_data(), kind
+            if key in seen:
+                continue
+            seen.add(key)
+            name = NM.utils_ssid_to_utf8(key[0])
+            saved = ap.filter_connections(profiles)
+            active = ap == current and d.get_state() == NM.DeviceState.ACTIVATED
+            info = f"{ap.get_strength()}%   ·   {kind}"
+            if active:
+                info += "   ·   Connected"
+                actions = [
+                    (
+                        "Disconnect",
+                        lambda: d.disconnect_async(None, self.done("disconnect")),
+                    )
+                ]
+            elif saved or mode is not None:
+                if saved:
+                    info += "   ·   Saved"
+                actions = [
+                    ("Connect", lambda a=ap, m=mode, p=saved: self.join(d, a, m, p))
+                ]
+            else:
+                actions = []
+            rows.append((name, info, actions, active))
+        return rows
+
+    def done(self, method):
+        def finish(obj, result, *_):
+            try:
+                getattr(obj, method + "_finish")(result)
+                self.say("")
+                self.snapshot = None
+                self.refresh()
+            except GLib.Error as exc:
+                self.say(exc.message)
+
+        return finish
+
+    def join(self, device, ap, mode, saved):
+        path = ap.get_path()
+        if saved:
+            self.nm.activate_connection_async(
+                saved[0], device, path, None, self.done("activate_connection")
+            )
+            return
+
+        def connect(password):
+            if mode == "wpa-psk" and not NM.utils_wpa_psk_valid(password):
+                self.say("Enter a valid WPA password (8–63 characters).")
+                return
+            if mode == "sae" and not password:
+                self.say("Enter a password.")
+                return
+            conn = profile(ap.get_ssid(), mode, password)
+            self.nm.add_and_activate_connection_async(
+                conn, device, path, None, self.done("add_and_activate_connection")
+            )
+
+        if mode in ("sae", "wpa-psk"):
+            self.prompt(
+                "Password for " + NM.utils_ssid_to_utf8(ap.get_ssid().get_data()),
+                "Connect",
+                connect,
+                secret=True,
+            )
+        else:
+            connect("")
+
+    def interface(self, path, name):
+        return dbus.Interface(self.bus.get_object(BLUE, path, introspect=False), name)
+
+    def call(self, path, interface, method, *args, success=None):
+        def finished(*_):
+            self.snapshot = None
+            self.say("")
+            if success:
+                success()
+            self.refresh()
+
+        getattr(self.interface(path, interface), method)(
+            *args, reply_handler=finished, error_handler=self.error, timeout=60
+        )
+
+    def bluetooth(self):
+        objects = self.interface(
+            "/", "org.freedesktop.DBus.ObjectManager"
+        ).GetManagedObjects(timeout=2)
+        self.adapter = next(
+            (p for p, v in objects.items() if BLUE + ".Adapter1" in v), None
+        )
+        if not self.adapter:
+            return []
+        self.enabled = bool(objects[self.adapter][BLUE + ".Adapter1"]["Powered"])
+        if not self.enabled:
+            return []
+        rows = []
+        for path, data in objects.items():
+            d = data.get(BLUE + ".Device1")
+            if not d or d.get("Adapter") != self.adapter:
+                continue
+            name = str(d.get("Alias", d["Address"]))
+            connected, paired = bool(d["Connected"]), bool(d["Paired"])
+            status = "Connected" if connected else "Paired" if paired else "Nearby"
+            actions = []
+            if paired and not connected:
+                actions.append(
+                    (
+                        "Forget",
+                        lambda p=path, n=name: self.prompt(
+                            "Forget " + n + "?",
+                            "Forget",
+                            lambda _: self.call(
+                                self.adapter,
+                                BLUE + ".Adapter1",
+                                "RemoveDevice",
+                                dbus.ObjectPath(p),
+                            ),
+                        ),
+                    )
+                )
+            method = "Disconnect" if connected else "Connect" if paired else "Pair"
+            actions.append((method, lambda p=path, m=method: self.device_action(p, m)))
+            rows.append(
+                (name, status + "   ·   " + str(d["Address"]), actions, connected)
+            )
+        return sorted(rows, key=lambda r: (not r[3], r[0].casefold()))
+
+    def device_action(self, path, method):
+        if method != "Pair":
+            self.call(path, BLUE + ".Device1", method)
+            return
+        if self.pairing:
+            return
+        if not self.registered:
+            try:
+                self.interface("/org/bluez", BLUE + ".AgentManager1").RegisterAgent(
+                    dbus.ObjectPath(PATH), "DisplayYesNo", timeout=2
+                )
+                self.registered = True
+            except dbus.DBusException as exc:
+                self.say(exc)
+                return
+        self.pairing = path
+        self.say("Pairing…")
+
+        def paired():
+            self.pairing = None
+            self.call(path, BLUE + ".Device1", "Connect")
+
+        self.call(path, BLUE + ".Device1", "Pair", success=paired)
+
+    def toggle(self):
+        if self.tab == "Wi-Fi":
+            self.nm.wireless_set_enabled(not self.enabled)
+        elif self.adapter:
+            self.call(
+                self.adapter,
+                "org.freedesktop.DBus.Properties",
+                "Set",
+                BLUE + ".Adapter1",
+                "Powered",
+                dbus.Boolean(not self.enabled, variant_level=1),
+            )
+
+    def discover(self):
+        if self.tab == "Wi-Fi":
+            self.device.request_scan_async(None, self.done("request_scan"))
+        elif self.adapter and not self.discovery:
+            path = self.adapter
+
+            def started():
+                self.discovery = path
+                self.scan_timer = GLib.timeout_add_seconds(12, self.stop_scan)
+
+            self.call(path, BLUE + ".Adapter1", "StartDiscovery", success=started)
+
+    def stop_scan(self):
+        if self.scan_timer:
+            GLib.source_remove(self.scan_timer)
+            self.scan_timer = None
+        if self.discovery:
+            self.call(self.discovery, BLUE + ".Adapter1", "StopDiscovery")
+            self.discovery = None
+        return False
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("page", choices=["wifi", "bluetooth"])
+    parser.add_argument("--accent", default="81d4fa")
+    args = parser.parse_args()
+    if not re.fullmatch("[0-9a-fA-F]{6}", args.accent):
+        parser.error("invalid accent")
+    DBusGMainLoop(set_as_default=True)
+    app = Gtk.Application(
+        application_id="org.starwm.Connections", flags=Gio.ApplicationFlags.NON_UNIQUE
+    )
+
+    def activate(app):
+        app.ui = Manager(
+            app, "Wi-Fi" if args.page == "wifi" else "Bluetooth", args.accent
+        )
+
+    app.connect("activate", activate)
+    app.run([])

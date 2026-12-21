@@ -16,9 +16,10 @@ use Control::*;
 impl Control {
     pub fn launch(self) -> Option<&'static str> {
         match self {
-            Wired | Connect => Some("starport -- nmtui-connect"),
+            Wired => Some("starport -- nmtui-connect"),
+            Connect => Some("starconnections wifi"),
             Profiles => Some("starport -- nmtui-edit"),
-            Devices => Some("starport -- bluetui"),
+            Devices => Some("starconnections bluetooth"),
             _ => None,
         }
     }

@@ -3814,7 +3814,11 @@ impl Ext for State {
                     d.dirty = true;
                     if let Some(command) = control.launch() {
                         d.menu_open = false;
-                        self.desk_run(command);
+                        let command = if matches!(control, network::Control::Connect | network::Control::Devices) {
+                            let accent = d.look(d.views.on(d.menu_output)).1.acc & 0xffffff;
+                            format!("{command} --accent {accent:06x}")
+                        } else { command.to_owned() };
+                        self.desk_run(&command);
                     } else {
                         d.network.start(Some(control));
                     }

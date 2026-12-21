@@ -499,12 +499,16 @@ click outside, or press Escape to close. Network graphs scale independently.
 ### Playtronics connections
 
 Click the network icon beside audio to check Ethernet, Wi-Fi and Bluetooth.
-The switches control Wi-Fi and Bluetooth power. **Manage** opens NetworkManager’s
-connection selector for Ethernet and Wi-Fi, or Bluetui for Bluetooth pairing
-and devices. **Edit network profiles** opens the NetworkManager editor.
-The dropdown polls only while open. These controls use the machine running
-STAR/WM and require NetworkManager, BlueZ, nmcli, nmtui, bluetoothctl, bluetui
-and starport on PATH.
+The switches control Wi-Fi and Bluetooth power. Choose **Manage** on either
+wireless row to open the graphical Connections window. Scan for networks,
+connect with a saved profile or enter a personal Wi-Fi password. The Bluetooth
+tab supports discovery, pairing, connecting, disconnecting and forgetting devices.
+Enterprise Wi-Fi requires a configured profile. Ethernet and **Edit network
+profiles** use NetworkManager’s text interface in STAR/PORT.
+
+Put `bin/starconnections` on PATH alongside `starwm`. It uses system Python 3
+with PyGObject, GTK 4, libnm introspection and dbus-python. The panel uses
+nmcli and bluetoothctl. Controls affect the machine running STAR/WM.
 
 ### Playtronics weather
 
