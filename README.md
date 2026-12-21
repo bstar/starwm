@@ -731,7 +731,14 @@ reopen the last app used on that side. Switch apps using the icons in the
 rail below the panel. The active app is highlighted. Clicking its icon
 hides the panel. The bottom dock can overlap the rail when it grows wide enough.
 
-    starwm dock staramp right --size 380
+Right-click an app pin or open window in the bottom dock and choose **Move to
+left panel** or **Move to right panel**. A pin reuses a matching window on this
+workspace when possible. Right-click the app icon below the panel to switch
+sides or choose **Return to dock**. STAR/PORT saves these choices separately
+from the host desktop.
+
+    starwm dock starflux left --size 900 --run "starflux-native --dock"
+    starwm dock staramp right --size 730 --run "staramp-native --dock"
     starwm dock starmessages --below staramp
     starwm dock starcord left --size 300
     starwm dock toggle starcord      put it away, or back

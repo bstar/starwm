@@ -75,6 +75,8 @@ type Zone = ((f32, f32, f32, f32), Act);
 /// What a press on something of ours does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
+    PanelMenu(pins::Source),
+    MovePanel(Option<ctl::Edge>),
     DesktopMenu,
     Disabled,
     Category(usize),
@@ -1460,6 +1462,7 @@ macro_rules! desk_ref {
 }
 
 mod shot;
+mod pins;
 mod layout;
 mod notifications;
 mod monitor;
@@ -1495,7 +1498,8 @@ trait Ext {
     fn desk_button(&mut self, button: u32, pressed: bool) -> bool;
     fn desk_act(&mut self, act: Act, layer: &HostId);
     fn desk_clock(&mut self, key: &str, value: &str);
-    fn desk_run(&mut self, command: &str);
+    fn desk_run(&mut self, command: &str) { self.desk_spawn(command, None); }
+    fn desk_spawn(&mut self, command: &str, panel: Option<String>);
     fn desk_key(&mut self, key: Key);
     fn desk_takes(&mut self, code: u32, sym: u32, pressed: bool, held: bool) -> Option<Key>;
     fn desk_show(&mut self, surface: &WlSurface);
@@ -1989,7 +1993,7 @@ impl Ext for State {
                 // An open window by its letter, or a program by its name.
                 let found = if app.len() == 1 { Some(self.window_by(&app)?) } else { None };
                 let name = match &found {
-                    Some(s) => Some(app_of(s)).filter(|a| !a.is_empty()).unwrap_or(format!("window-{}", app.to_uppercase())),
+                    Some(s) => Some(pins::window_id(s)).filter(|a| !a.is_empty()).unwrap_or(format!("window-{}", app.to_uppercase())),
                     None => app.clone(),
                 };
                 let d = desk!(self).as_mut().ok_or("no desktop")?;
@@ -2021,7 +2025,7 @@ impl Ext for State {
                         w.shell.kept.insert("dock".into(), name.clone());
                     }
                 } else if !self.windows.iter().any(|w| docked(&w.shell) == Some(&name)) {
-                    self.desk_run(&run);
+                    self.desk_spawn(&run, Some(name));
                 }
                 Ok(said)
             }
@@ -2057,7 +2061,7 @@ impl Ext for State {
                     if !ticking { self.slide_run(); }
                 }
                 if k.shown && !running && !k.run.is_empty() {
-                    self.desk_run(&k.run);
+                    self.desk_spawn(&k.run, Some(k.app.clone()));
                 }
                 self.docks_settle();
                 self.desk_hide();
@@ -2489,9 +2493,9 @@ impl Ext for State {
         // The docked programs are started once there is a display to give them.
         if d.dock_start && d.panel_apps(&self.screens) && !self.display_name.is_empty() {
             d.dock_start = false;
-            let runs: Vec<String> = d.docks.iter().filter(|k| k.shown && !k.run.is_empty() && !self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app))).map(|k| k.run.clone()).collect();
-            for run in runs {
-                self.desk_run(&run);
+            let runs: Vec<_> = d.docks.iter().filter(|k| k.shown && !k.run.is_empty() && !self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app))).map(|k| (k.app.clone(), k.run.clone())).collect();
+            for (app, run) in runs {
+                self.desk_spawn(&run, Some(app));
             }
         }
         // Those waiting for a window: it is there, or their time is up.
@@ -2958,13 +2962,21 @@ impl Ext for State {
 
             // The dock.
             let (hover, pressed) = (on(&d.hover, &panel.dock), on(&d.press, &panel.dock));
-            let launch: Vec<String> = d.cfg.dock.iter().map(|(name, _)| name.to_uppercase()).collect();
+            let pins = pins::launchers(&d.cfg, &d.docks);
+            let launch: Vec<_> = pins.iter().map(|(_, name)| name.clone()).collect();
             let mut key = format!("{workspace}|{sw}|{s}|{recorder}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
             for e in entries.iter() {
                 key.push_str(&format!("|{}{}{}{}", e.slot, e.focused, e.minimized, e.title));
             }
             if key != panel.dock_key {
-                let (cv,w,zones) = draw_dock(&pal,s,recorder,&launch,entries,hover,pressed);
+                let local = |act| match act {
+                    Some(Act::Launch(index)) => pins.iter().position(|p| p.0 == index).map(Act::Launch),
+                    other => other,
+                };
+                let (cv,w,mut zones) = draw_dock(&pal,s,recorder,&launch,entries,local(hover),local(pressed));
+                for (_, act) in &mut zones {
+                    if let Act::Launch(i) = act { *i = pins[*i].0; }
+                }
                 panel.dock.show(host, &cv, w, DOCK);
                 (panel.dock_zones, panel.dock_key, panel.dock_w) = (zones, key, w);
             }
@@ -3066,7 +3078,7 @@ impl Ext for State {
             let system = d.menu_kind == Act::Monitor;
             let forecast = d.menu_kind == Act::Weather;
             let sound = matches!(d.menu_kind, Act::Audio(_));
-            let pal = if forecast || sound { looks[i].1 } else { pal };
+            let pal = if forecast || sound || matches!(d.menu_kind, Act::PanelMenu(_)) { looks[i].1 } else { pal };
             let scope = (d.menu_kind == Act::Menu).then_some((d.workspace, d.menu_scope));
             let mut width = if sound { audio::WIDTH } else if forecast { weather::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
                 else if d.scheme == settings::ID { DESK_MENU_W } else { RETRO_MENU_W };
@@ -3074,7 +3086,9 @@ impl Ext for State {
                 (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if sound { d.audio.revision } else if forecast { d.weather.revision } else if system { d.stats.revision } else { 0 });
             let key=if d.menu_kind==Act::Tasks {format!("{key}{:?}",d.panels[i].shell.as_ref().map(|s|&s.windows))} else {key};
             if key != d.menu_key {
-                let (cv, h, zones) = if sound {
+                let (cv, h, zones) = if let Act::PanelMenu(source) = d.menu_kind {
+                    pins::menu(d, &pal, source, s, hover)
+                } else if sound {
                     audio::details(&d.audio,&pal,s,hover)
                 } else if forecast {
                     weather::details(&d.weather, &pal, s, hover)
@@ -3129,7 +3143,11 @@ impl Ext for State {
                     z.0.0 as i32 + if system || sound { (z.0.2 as i32 - width) / 2 } else { 0 }
                 })
             };
-            if let Some(shell)=&d.panels[i].shell {
+            if matches!(d.menu_kind, Act::PanelMenu(_)) {
+                let (_, width, height) = d.menu.picture.unwrap_or((0, width, 0));
+                let x = (d.menu_at.0 - width / 2).clamp(sx, sx + (sw - width).max(0));
+                d.menu.put(x, (d.menu_at.1 - height - 6).max(sy + BAR));
+            } else if let Some(shell)=&d.panels[i].shell {
                 let (_,width,height)=d.menu.picture.unwrap_or((0,width,0));
                 let (mx,my)=shell.anchor(self.screens[i].rect,width,height,d.menu_kind);
                 let mx=if matches!(shell.id,"macos9"|"leopard"|"hoary") {
@@ -3353,7 +3371,7 @@ impl Ext for State {
                     if d.menu_kind==Act::Programs && d.panels[self.active].shell.as_ref().is_some_and(|shell|shell.track_menu(px,hover.as_ref().map(|v|v.1))){
                         d.menu_key.clear();d.dirty=true;
                     }
-                    shape = Some(if matches!(d.menu_kind,Act::Weather|Act::Audio(_)) && hover.is_some() { Shape::Pointer } else { Shape::Default });
+                    shape = Some(if matches!(d.menu_kind,Act::Weather|Act::Audio(_)|Act::PanelMenu(_)) && hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Launcher) => {
                     hover = zone_at(&d.launch_zones, px, py).map(|a| (id, a));
@@ -3519,6 +3537,25 @@ impl Ext for State {
         }
         let Some(id) = over else { return false };
         let Some(hit) = d.hits.get(&id).cloned() else { return false };
+        if button == BTN_RIGHT && d.panel_apps(&self.screens) {
+            let action = d.hover.as_ref().filter(|(h, _)| *h == id).map(|(_, a)| *a);
+            let target = match (&hit, action) {
+                (Hit::Dock(i), Some(Act::Launch(n))) => Some((*i, pins::Source::Pin(n), &d.panels[*i].dock)),
+                (Hit::Dock(i), Some(Act::Window(slot))) => Some((*i, pins::Source::Window(slot), &d.panels[*i].dock)),
+                (Hit::Rail(side), Some(Act::Handle(n))) => Some((dock_output(&self.screens, &d.dock_output), pins::Source::Rail(n), &d.rails[*side].0)),
+                _ => None,
+            };
+            if let Some((output, source, layer)) = target {
+                let (x, y) = layer.input_origin().unwrap_or_default();
+                d.menu_at = (x + self.host.pointer_at.0.round() as i32, y);
+                d.menu_kind = Act::PanelMenu(source);
+                d.menu_output = output;
+                d.menu_key.clear();
+                d.weather.editing = None;
+                (d.menu_open, d.dirty, d.swallow) = (true, true, true);
+                return true;
+            }
+        }
         // The other buttons are for the clock alone.
         if button != BTN_LEFT && !d.hover.as_ref().is_some_and(|(h, a)| *h == id && *a == Act::Clock) {
             d.swallow = true;
@@ -3690,6 +3727,9 @@ impl Ext for State {
                 self.desk_hide();self.desk_focus_top();
             }
             (Act::Pick(i), _) => self.launcher_go(i),
+            (Act::MovePanel(edge), _) => {
+                if let Err(error) = pins::move_to(self, edge) { eprintln!("starwm: panel: {error}"); }
+            }
             (Act::Launch(i), _) => {
                 if let Some(command) = desk!(self).as_ref().and_then(|d| d.cfg.dock.get(i)).map(|(_, c)| c.clone()) {
                     self.desk_run(&command);
@@ -3797,7 +3837,7 @@ impl Ext for State {
     }
 
     /// Start a program on this desktop, by a shell command.
-    fn desk_run(&mut self, command: &str) {
+    fn desk_spawn(&mut self, command: &str, panel: Option<String>) {
         use std::os::unix::process::CommandExt;
         let command = if starwm::config::port() { viewer_command(command, on_path) } else { command };
         let output = desk!(self).as_mut().and_then(|d| {
@@ -3816,7 +3856,7 @@ impl Ext for State {
         match started {
             Ok(mut child) => {
                 if let Some(d) = desk!(self).as_mut() {
-                    d.placement.remember(child.id() as i32, connector);
+                    d.placement.remember(child.id() as i32, connector, panel);
                 }
                 let _ = child.wait();
             }
@@ -4209,13 +4249,13 @@ impl Ext for State {
             let app = app_of(surface);
             // A docked program's window says which one it is.
             let known = app.strip_prefix("starwm.dock.").filter(|a| desk_ref!(self).as_ref().is_some_and(|d| d.docks.iter().any(|k| k.app == *a))).map(str::to_string);
-            if let Some(name) = known {
+            let launch = placement::prepare(self, i);
+            if let Some(name) = known.or(launch) {
                 self.windows[i].shell.kept.insert("dock".into(), name);
                 self.docks_settle();
                 self.desk_mark();
                 return;
             }
-            placement::prepare(self, i);
             let toplevel = &self.windows[i].toplevel;
             let sizes = desk_ref!(self).as_ref().map(|d| d.cfg.sizes.clone()).unwrap_or_default();
             let (_, _, ww, wh) = placement::opening_room(self, self.monitor_for(surface), self.windows[i].shell.framed);

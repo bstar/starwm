@@ -7,7 +7,7 @@ pub(super) struct Placement {
     primary: String,
     pub next_launch: Option<String>,
     pub launcher: Option<String>,
-    launches: Vec<(i32, Instant, String)>,
+    launches: Vec<(i32, Instant, String, Option<String>)>,
 }
 
 impl Default for Placement {
@@ -35,21 +35,22 @@ impl Placement {
         requested.and_then(find).or_else(|| find(&self.primary)).unwrap_or(0)
     }
 
-    pub fn remember(&mut self, group: i32, output: String) {
+    pub fn remember(&mut self, group: i32, output: String, panel: Option<String>) {
         self.launches
-            .retain(|(g, t, _)| *g != group && t.elapsed() < Duration::from_secs(30));
+            .retain(|(g, t, ..)| *g != group && t.elapsed() < Duration::from_secs(30));
         if self.launches.len() >= 64 {
             self.launches.remove(0);
         }
-        self.launches.push((group, Instant::now(), output));
+        self.launches.push((group, Instant::now(), output, panel));
     }
 
-    fn take(&mut self, group: i32) -> Option<String> {
+    fn take(&mut self, group: i32) -> Option<(String, Option<String>)> {
         let i = self
             .launches
             .iter()
-            .position(|(g, t, _)| *g == group && t.elapsed() < Duration::from_secs(30))?;
-        Some(self.launches.swap_remove(i).2)
+            .position(|(g, t, ..)| *g == group && t.elapsed() < Duration::from_secs(30))?;
+        let (_, _, output, panel) = self.launches.swap_remove(i);
+        Some((output, panel))
     }
 }
 
@@ -71,7 +72,7 @@ pub(super) fn adopt(state: &State, shell: &mut Shell) -> (i32, i32) {
     (screen.rect.0, screen.rect.1)
 }
 
-pub(super) fn prepare(state: &mut State, i: usize) {
+pub(super) fn prepare(state: &mut State, i: usize) -> Option<String> {
     let surface = state.windows[i].toplevel.wl_surface().clone();
     let group = surface
         .client()
@@ -82,13 +83,19 @@ pub(super) fn prepare(state: &mut State, i: usize) {
             (id > 0).then_some(id)
         });
     let launch = group.and_then(|g| desk!(state).as_mut()?.placement.take(g));
-    let Some(name) = launch else { return };
-    let Some(d) = desk_ref!(state).as_ref() else { return };
+    let (name, panel) = launch?;
+    let d = desk_ref!(state).as_ref()?;
+    // A launcher without a special dock app ID can still start a panel.
+    // Only its first toplevel consumes this short-lived launch record.
+    if let Some(app) = panel.filter(|app| d.docks.iter().any(|k| k.app == *app)) {
+        return Some(app);
+    }
     let index = d.placement.index(&state.screens, Some(&name));
     state.windows[i].shell.workspace = d.views.on(index);
     let output = &state.screens[index];
     state.windows[i].shell.kept.insert("opening-output".into(), name);
     state.place(&surface, output.rect.0, output.rect.1);
+    None
 }
 
 /// Constrain the visible outer edge, not the buffer origin. A theme with
@@ -221,12 +228,13 @@ mod tests {
             refresh: 60000,
         });
         assert_eq!(p.index(&screens, None), 1);
-        p.remember(1, "HDMI-A-1".into());
-        p.remember(2, "DP-4".into());
+        p.remember(1, "HDMI-A-1".into(), None);
+        p.remember(2, "DP-4".into(), Some("starfold".into()));
         screens.reverse();
-        let second = p.take(2).unwrap();
+        let (second, panel) = p.take(2).unwrap();
+        assert_eq!(panel.as_deref(), Some("starfold"));
         assert_eq!(p.index(&screens, Some(&second)), 0);
-        let first = p.take(1).unwrap();
+        let (first, _) = p.take(1).unwrap();
         assert_eq!(p.index(&screens, Some(&first)), 1);
         assert_eq!(p.index(&screens[..1], Some(&first)), 0);
         assert!(p.take(1).is_none());
