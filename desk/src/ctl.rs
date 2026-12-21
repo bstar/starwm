@@ -56,6 +56,14 @@ pub fn class(app: &str) -> String {
 /// What starts a program so that its window is known for the docked one:
 /// the STAR programs run in a terminal, which is told the name.
 pub fn command(app: &str) -> String {
+    let mut run = terminal_command(app);
+    if app == "starmessages" {
+        run.push_str(" --dock");
+    }
+    run
+}
+
+fn terminal_command(app: &str) -> String {
     format!("kitty --class {} -o confirm_os_window_close=0 -e {app}", class(app))
 }
 
@@ -73,7 +81,15 @@ pub fn read(text: &str) -> Vec<Dock> {
             let size = f.next()?.parse().ok()?;
             let span = f.next()?.parse().ok().filter(|s| *s > 0);
             let shown = f.next()? == "shown";
-            Some(Dock { app, edge, size, span, shown, run: f.next().unwrap_or("").to_string() })
+            // Upgrade only the old generated launch line. Preserve custom
+            // commands, including explicit host selection and wrappers.
+            let saved = f.next().unwrap_or("");
+            let run = if app == "starmessages" && saved == terminal_command(&app) {
+                command(&app)
+            } else {
+                saved.to_owned()
+            };
+            Some(Dock { app, edge, size, span, shown, run })
         })
         .collect()
 }
@@ -488,6 +504,20 @@ mod tests {
 
     fn dock(app: &str, edge: Edge, size: i32, span: Option<i32>) -> Dock {
         Dock { app: app.into(), edge, size, span, shown: true, run: command(app) }
+    }
+
+    #[test]
+    fn messages_panel_upgrades_only_the_default_launch_once() {
+        let old = "kitty --class starwm.dock.starmessages -o confirm_os_window_close=0 -e starmessages";
+        let load = |run: &str| read(&format!("starmessages\tright\t730\t0\thidden\t{run}\n"));
+        let docks = load(old);
+        assert_eq!(docks[0].run, format!("{old} --dock"));
+        assert!(!docks[0].shown);
+        assert_eq!(read(&write(&docks))[0].run, docks[0].run);
+        for custom in ["", "messages-wrapper", &format!("{old} --host studio")] {
+            assert_eq!(load(custom)[0].run, custom);
+        }
+        assert_eq!(command("starcord"), terminal_command("starcord"));
     }
 
     #[test]

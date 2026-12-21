@@ -802,9 +802,11 @@ from the host desktop.
     starwm undock staramp            a window among the others again
     starwm dock list [--json]
 
-A program named is started in kitty (`kitty --class starwm.dock.NAME -e
-NAME`), which is how STAR/AMP, STAR/MESSAGES and STAR/CORD run; `--run
-COMMAND` starts something else, where `{class}` stands for the app id its
+The default panel command starts a named program in Kitty. STAR/MESSAGES
+receives `--dock` for its full-width thread, composer and conversation list
+stacked vertically. Standalone launches keep their own layout. Existing
+default Messages pins upgrade on load. Custom commands stay unchanged.
+Use `--run COMMAND` to override the launcher, where `{class}` stands for the app id its
 window must have. A single letter docks the open window with that letter
 as it is. An edge shows one of its programs at a time, at its full
 height: the one picked in its rail takes the place of the one that was
