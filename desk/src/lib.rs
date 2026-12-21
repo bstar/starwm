@@ -1125,8 +1125,15 @@ fn draw_title(p: &Palette, s: f32, w: i32, t: &Title) -> (Cv, Vec<Zone>) {
     // the one that closes.
     let fits = ((w - 2 * t.edge - 36) / BUTTON).clamp(0, 4) as usize;
     let mut right = wf - b;
+    let mut from = b + 12.0;
     for act in [Act::Close, Act::Maximize, Act::Minimize, Act::Pin].into_iter().take(fits) {
-        let x = right - BUTTON as f32;
+        let x = if act == Act::Pin {
+            from = b + BUTTON as f32 + 4.0;
+            b
+        } else {
+            right -= BUTTON as f32;
+            right
+        };
         let over = t.hover == Some(act) || t.pressed == Some(act);
         if over {
             cv.fill(x, 0.0, BUTTON as f32, h - 1.0, if act == Act::Close { p.acc } else { p.raise });
@@ -1150,7 +1157,6 @@ fn draw_title(p: &Palette, s: f32, w: i32, t: &Title) -> (Cv, Vec<Zone>) {
         };
         playtronics_glyph(&mut cv, act, x + (BUTTON - 16) as f32 / 2.0, b + 10.0, c, if act == Act::Pin { t.pinned } else { t.maximized });
         zones.push(((x, 0.0, BUTTON as f32, h), act));
-        right = x;
     }
     // What a lit button drew past the round corners goes again.
     if radius > 0.0 {
@@ -1158,7 +1164,6 @@ fn draw_title(p: &Palette, s: f32, w: i32, t: &Title) -> (Cv, Vec<Zone>) {
         cv.ring(0.0, 0.0, wf, h + 12.0, radius, p.line);
     }
     cv.hline(b, h - 1.0, wf - 2.0 * b, p.line);
-    let from = b + 12.0;
     let room = right - 12.0 - from;
     if room > 12.0 {
         let text = fit(Font::SansMedium, 13.0, s, t.text, room);
@@ -4758,6 +4763,9 @@ mod tests {
         // Every button, in the same places whatever the scale.
         assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Close, Act::Maximize, Act::Minimize, Act::Pin]);
         assert_eq!(zones[0].0, (565.0, 0.0, 34.0, 37.0));
+        assert_eq!(zones[3].0, (1.0, 0.0, 34.0, 37.0));
+        assert_eq!(zone_at(&zones, 18., 18.), Some(Act::Pin));
+        assert_eq!(zone_at(&zones, 40., 18.), None);
         // The focused edge stays neutral, and round corners are cut away.
         assert_eq!(one.px[(20 * one.w) as usize], p.line);
         assert_eq!(one.px[0], 0);
