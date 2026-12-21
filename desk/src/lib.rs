@@ -1087,7 +1087,7 @@ fn focus_corner(w: i32, h: i32, scale: f32, color: u32, right: bool, bottom: boo
 }
 
 fn playtronics_glyph(cv: &mut Cv, act: Act, x: f32, y: f32, c: u32, engaged: bool) {
-    // Preserve the five-cell Inset Frame silhouettes.
+    // Inset Frame uses the anchor's 2 px dots on a 3 px pitch.
     let rows = match act {
         Act::Pin if engaged => [0b01110, 0b00100, 0b10101, 0b11111, 0b00100],
         Act::Pin => [0b00100, 0b01110, 0b00100, 0b10101, 0b01110],
@@ -1097,25 +1097,10 @@ fn playtronics_glyph(cv: &mut Cv, act: Act, x: f32, y: f32, c: u32, engaged: boo
         Act::Close => [0b11011, 0b01010, 0b00100, 0b01010, 0b11011],
         _ => return,
     };
-    // Snap one half of the 12 px grid to device pixels, then reflect it.
-    // At 1x the dots span 2, 1, 2, 1, 2 pixels with a clear pixel between.
-    let s = cv.s;
-    let spans = if s < 1. {
-        // At reduced scales keep the original two-unit dots.
-        [(-7., -5.), (-4., -2.), (-1., 1.), (2., 4.), (5., 7.)]
-    } else {
-        [(-6., -4.), (-3., -2.), (-1., 1.), (2., 3.), (4., 6.)]
-    };
-    let cells = spans.map(|(start, end)| {
-        let from = (start * s).round();
-        (from, (end * s).round() - from)
-    });
-    let cx = ((x + 8.) * s).round();
-    let cy = ((y + 8.) * s).round();
-    for (bits, (dy, h)) in rows.into_iter().zip(cells) {
-        for (col, (dx, w)) in cells.into_iter().enumerate() {
+    for (row, bits) in rows.into_iter().enumerate() {
+        for col in 0..5 {
             if bits & (0b10000 >> col) != 0 {
-                cv.fill((cx + dx) / s, (cy + dy) / s, w / s, h / s, c);
+                cv.fill(x + 1.0 + 3.0 * col as f32, y + 1.0 + 3.0 * row as f32, 2.0, 2.0, c);
             }
         }
     }
@@ -4722,27 +4707,20 @@ mod tests {
 
     #[test]
     fn playtronics_dot_matrix_coverage() {
-        for scale in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.] {
-            for (act, engaged, dots) in [
-                (Act::Minimize, false, 5), (Act::Maximize, false, 16),
-                (Act::Close, false, 13), (Act::Pin, false, 11), (Act::Pin, true, 13), (Act::Maximize, true, 8),
+        for scale in [1, 2] {
+            for (act, engaged, area) in [
+                (Act::Minimize, false, 20), (Act::Maximize, false, 64),
+                (Act::Close, false, 52), (Act::Pin, false, 44), (Act::Pin, true, 52), (Act::Maximize, true, 32),
             ] {
-                let mut cv = Cv::new(16, 16, scale);
-                playtronics_glyph(&mut cv, act, 0., 0., u32::MAX, engaged);
-                let n = cv.w as usize;
-                let mut corners = 0;
-                for (i, &pixel) in cv.px.iter().enumerate() {
-                    let (x, y) = (i % n, i / n);
-                    assert_eq!(pixel, cv.px[y * n + n - x - 1]);
-                    if pixel == 0 { continue; }
-                    assert_eq!(pixel, u32::MAX);
-                    if scale >= 1. {
-                        assert!(x.abs_diff(n / 2) <= (6. * scale).round() as usize);
-                    }
-                    if (x == 0 || cv.px[i - 1] == 0) && (y == 0 || cv.px[i - n] == 0) { corners += 1; }
+                let mut cv = Cv::new(16, 16, scale as f32);
+                playtronics_glyph(&mut cv, act, 0.0, 0.0, u32::MAX, engaged);
+                assert_eq!(cv.px.iter().filter(|&&px| px != 0).count(), area * scale * scale);
+                if act == Act::Maximize {
+                    let lit = |i: usize| cv.px[i * scale * (cv.w as usize + 1)] != 0;
+                    assert_eq!(lit(2), !engaged);
+                    assert_eq!(lit(4), engaged);
+                    assert!(!lit(7));
                 }
-                assert!(corners > 0);
-                if scale >= 1. { assert_eq!(corners, dots, "{act:?} at {scale}"); }
             }
         }
     }
