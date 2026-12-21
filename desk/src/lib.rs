@@ -819,14 +819,12 @@ fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str
         cv.vline(if edge == ctl::Edge::Left { wf - 1.0 } else { 0.0 }, 0.0, h, p.line);
     }
     let mut zones = Vec::new();
-    let strip = RAIL_STRIP as f32;
-    let top = (height - FOCUS_HEIGHT) as f32;
     let left = edge == ctl::Edge::Left;
-    let face = 0xff00_0000 | palette::mix(p.panel, p.acc, 46);
-    let grip = 0xff00_0000 | palette::mix(p.line, p.acc, 160);
-    cv.fill(if left { 0.0 } else { wf - strip }, top, strip, FOCUS_HEIGHT as f32, face);
-    cv.fill(if left { strip - 3.0 } else { wf - strip + 1.0 }, top + 3.0, 2.0, (FOCUS_HEIGHT - 6) as f32, grip);
     if w == RAIL_STRIP {
+        let face = 0xff00_0000 | palette::mix(p.panel, p.acc, 46);
+        let grip = 0xff00_0000 | palette::mix(p.line, p.acc, 160);
+        cv.fill(0.0, 0.0, wf, height as f32, face);
+        cv.fill(if left { wf - 3.0 } else { 1.0 }, 3.0, 2.0, (height - 6) as f32, grip);
         return (cv, zones);
     }
     let lift = 3.0;
@@ -4644,19 +4642,14 @@ mod tests {
     fn collapsed_rails_have_no_hidden_icon_targets() {
         let p = palette::PALETTES[0];
         for edge in [ctl::Edge::Left, ctl::Edge::Right] {
-            let (reference, _) = draw_rail(&p, 1., 7, edge, &[], None, false, 27);
+            let grip = 0xff00_0000 | palette::mix(p.line, p.acc, 160);
             for progress in 0..=112 {
                 let (w, height) = rail_size(1, progress);
                 assert!(w >= 7 && height >= 27);
                 let (cv, zones) = draw_rail(&p, 1., w, edge, &[(0, "starfold", true)], None, false, height);
                 assert_eq!(cv.h as i32, height);
                 assert_eq!(zones.is_empty(), w == RAIL_STRIP);
-                let x = if edge == ctl::Edge::Left { 0 } else { w - 7 };
-                for y in 0..27 {
-                    let start = ((height - 27 + y) * w + x) as usize;
-                    let row = y as usize * 7;
-                    assert_eq!(&cv.px[start..start + 7], &reference.px[row..row + 7]);
-                }
+                assert_eq!(cv.px.contains(&grip), w == RAIL_STRIP);
                 if w == RAIL_STRIP {
                     assert!(!cv.px.contains(&p.acc));
                     let row = &cv.px[7 * 12..7 * 13];
