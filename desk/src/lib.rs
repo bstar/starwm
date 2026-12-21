@@ -328,8 +328,7 @@ impl Frame {
             self.marks = None;
             return;
         };
-        let width = focus_length(w, h);
-        let height = width;
+        let (width, height) = focus_size(w, h);
         if !self.marks.as_ref().is_some_and(|m| (m.1, m.2, m.3, m.4) == (color, width, height, scale)) {
             let region = host.compositor.create_region(&host.qh, ());
             let layers = std::array::from_fn(|i| {
@@ -793,8 +792,8 @@ fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
     }
 }
 
-fn focus_length(w: i32, h: i32) -> i32 {
-    (w / 3).min(h / 2).min(FOCUS_LENGTH)
+fn focus_size(w: i32, h: i32) -> (i32, i32) {
+    ((w / 3).min(FOCUS_LENGTH), (h / 2).min(TITLE))
 }
 
 fn rail_size(icons: usize, progress: i32) -> (i32, i32) {
@@ -4760,12 +4759,12 @@ mod tests {
 
     #[test]
     fn focus_corners_are_one_pixel_and_mirrored() {
-        assert_eq!(focus_length(1280, 720), 76);
-        assert_eq!(focus_length(180, 720), 60);
-        assert_eq!(focus_length(1280, 90), 45);
+        assert_eq!(focus_size(1280, 720), (76, TITLE));
+        assert_eq!(focus_size(180, 720), (60, TITLE));
+        assert_eq!(focus_size(1280, 50), (76, 25));
         for scale in [1, 2] {
             for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
-                let cv = focus_corner(76, 76, scale as f32, u32::MAX, right, bottom);
+                let cv = focus_corner(76, TITLE, scale as f32, u32::MAX, right, bottom);
                 for y in 0..cv.h {
                     let edge = if bottom { cv.h - 1 - y } else { y };
                     for x in 0..cv.w {
