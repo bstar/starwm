@@ -51,6 +51,7 @@ const HANDLE_H: i32 = 76;
 const RAIL: i32 = 40;
 const RAIL_STRIP: i32 = 4;
 const FOCUS_WIDTH: i32 = 76;
+const FOCUS_HEIGHT: i32 = 27;
 /// How long a docked program takes to slide away or back, in milliseconds.
 const SLIDE: u64 = 200;
 /// How wide the strip is that a docked program's width is dragged by.
@@ -327,7 +328,7 @@ impl Frame {
             self.marks = None;
             return;
         };
-        let (width, height) = (focus_width(w), (h / 2).min(27));
+        let (width, height) = (focus_width(w), (h / 2).min(FOCUS_HEIGHT));
         if !self.marks.as_ref().is_some_and(|m| (m.1, m.2, m.3, m.4) == (color, width, height, scale)) {
             let region = host.compositor.create_region(&host.qh, ());
             let layers = std::array::from_fn(|i| {
@@ -796,10 +797,10 @@ fn focus_width(w: i32) -> i32 {
 }
 
 fn rail_size(icons: usize, progress: i32) -> (i32, i32) {
-    let height = RAIL_STRIP + ((RAIL - RAIL_STRIP) * progress + 56) / 112;
-    let extra = (rail_width(icons) - FOCUS_WIDTH).max(0);
-    let width = if height == RAIL_STRIP { FOCUS_WIDTH } else { FOCUS_WIDTH + (extra * progress + 56) / 112 };
-    (width, height)
+    // Keep the vertical trigger inside the overlay throughout the reveal.
+    let width = rail_width(icons).max(FOCUS_WIDTH);
+    let grow = |from, to| from + ((to - from) * progress + 56) / 112;
+    (grow(RAIL_STRIP, width), grow(FOCUS_HEIGHT, RAIL))
 }
 
 /// How wide a rail is at the least: its icons side by side.
@@ -818,7 +819,7 @@ fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str
         cv.vline(if edge == ctl::Edge::Left { wf - 1.0 } else { 0.0 }, 0.0, h, p.line);
     }
     let mut zones = Vec::new();
-    if height == RAIL_STRIP {
+    if w == RAIL_STRIP {
         return (cv, zones);
     }
     let lift = 3.0;
@@ -4627,7 +4628,7 @@ mod tests {
     fn rails_overlay_full_height_panels_and_grow_only_for_icons() {
         assert_eq!(tall((1920, 1080)), (0, BAR, 1920, 1080 - BAR));
         for count in 1..=8 {
-            assert_eq!(rail_size(count, 0), (76, 4));
+            assert_eq!(rail_size(count, 0), (4, 27));
             assert_eq!(rail_size(count, 112), (76.max(12 + 38 * count as i32), 40));
         }
     }
@@ -4636,11 +4637,13 @@ mod tests {
     fn collapsed_rails_have_no_hidden_icon_targets() {
         let p = palette::PALETTES[0];
         for edge in [ctl::Edge::Left, ctl::Edge::Right] {
-            for height in RAIL_STRIP..=RAIL {
-                let (cv, zones) = draw_rail(&p, 1., 240, edge, &[(0, "starfold", true)], None, false, height);
+            for progress in 0..=112 {
+                let (w, height) = rail_size(1, progress);
+                assert!(w >= 4 && height >= 27);
+                let (cv, zones) = draw_rail(&p, 1., w, edge, &[(0, "starfold", true)], None, false, height);
                 assert_eq!(cv.h as i32, height);
-                assert_eq!(zones.is_empty(), height == RAIL_STRIP);
-                if height == RAIL_STRIP {
+                assert_eq!(zones.is_empty(), w == RAIL_STRIP);
+                if w == RAIL_STRIP {
                     assert!(!cv.px.contains(&p.acc));
                 }
             }
