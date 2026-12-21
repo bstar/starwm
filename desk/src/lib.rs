@@ -3883,7 +3883,9 @@ impl Ext for State {
             (Act::MenuApp(i),_)=>{
                 let Some(d)=desk!(self).as_mut() else{return};
                 d.menu_open=false;d.dirty=true;
-                if let Some(cmd)=d.panels[self.active].shell.as_ref().and_then(|s|s.menu_command(i)){self.desk_run(&cmd)}
+                if let Some((cmd, terminal)) = d.panels[self.active].shell.as_ref().and_then(|s| s.menu_command(i)) {
+                    if terminal { self.desk_terminal(Some(&cmd)); } else { self.desk_run(&cmd); }
+                }
             }
             (Act::Run | Act::Search | Act::AllApps, _) => self.launcher_toggle(),
             (Act::Help,_)=>self.desk_run("kitty --hold starwm help"),
@@ -4166,11 +4168,7 @@ impl Ext for State {
     /// Start the terminal, with something to run in it or with its shell.
     fn desk_terminal(&mut self, run: Option<&str>) {
         let chosen = desk!(self).as_ref().and_then(|d| d.cfg.terminal.clone());
-        let line = if starwm::config::port() {
-            viewer_terminal(chosen.as_deref(), run)
-        } else {
-            terminal_line(chosen.as_deref(), run)
-        };
+        let line = viewer_terminal(chosen.as_deref(), run);
         self.desk_run(&line);
     }
 
@@ -4288,6 +4286,11 @@ impl Ext for State {
             l.confirming = false;
             l.rev += 1;
             d.launcher = Some(l);
+            return;
+        }
+        if i == launcher::RELOAD {
+            // Return from this library before the compositor swaps desktop code.
+            self.desk_run("starwm restart");
             return;
         }
         if i == launcher::LOGOUT || l.items.get(i).is_some_and(|item| item.go == launcher::Go::Logout) {

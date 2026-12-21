@@ -17,6 +17,7 @@ const FOOT: i32 = 38;
 pub const LOGOUT: usize = MOST;
 pub const CANCEL: usize = MOST + 1;
 pub const CONFIRM: usize = MOST + 2;
+pub const RELOAD: usize = MOST + 3;
 /// The most that is listed: more than that is typed down, not paged through.
 const MOST: usize = 60;
 
@@ -278,7 +279,7 @@ impl Launcher {
             return;
         }
         let e = self.uses.entry(id.to_string()).or_insert((0, 0));
-        *e = (e.0 + 1, now());
+        *e = (e.0.saturating_add(1), now());
         let mut lines: Vec<String> = self.uses.iter().map(|(id, (n, at))| format!("{n} {at} {id}")).collect();
         lines.sort();
         let path = uses_path();
@@ -308,9 +309,9 @@ impl Launcher {
                 }
             }
         } else if q.is_empty() {
-            ranked.push((40 + self.worth(&terminal.id), terminal));
+            ranked.push((0, terminal));
             for a in &self.apps {
-                ranked.push((self.worth(&a.id), app_item(a, Vec::new())));
+                ranked.push((0, app_item(a, Vec::new())));
             }
         } else {
             if let Some((score, marks)) = found(&q, &terminal.name) {
@@ -376,7 +377,12 @@ impl Launcher {
                 ranked.push((i32::MIN, Item { detail: "Run as a shell line".into(), ..shell(&q, q.clone()) }));
             }
         }
-        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
+        if q.is_empty() {
+            // Stable ties keep the default terminal and catalog order on a fresh profile.
+            ranked.sort_by_cached_key(|(_, item)| std::cmp::Reverse(self.uses.get(&item.id).copied().unwrap_or_default()));
+        } else {
+            ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
+        }
         ranked.truncate(MOST);
         self.items = ranked.into_iter().map(|r| r.1).collect();
         (self.sel, self.top) = (0, 0);
@@ -488,14 +494,14 @@ pub fn draw(p: &Palette, s: f32, w: i32, l: &Launcher, hover: Option<usize>) -> 
     } else {
         let mut x = 16.;
         for (key, does) in [("ENTER", "OPEN"), ("TAB", "NEXT"), ("ESC", "CLOSE")] {
-            if x + 84. > wf - 100. { break; }
+            if x + 84. > wf - 186. { break; }
             x += cv.text(Font::MonoMedium, 10., x, fy + 23., key, p.fg) + 6.;
             x += cv.text(Font::Mono, 10., x, fy + 23., does, p.dim) + 18.;
         }
-        if wf - x > 220. {
-            cv.text_right(Font::Mono, 10., wf - 106., fy + 23., &format!("{} PROGRAMS", l.programs()), p.dim);
+        if wf - x > 306. {
+            cv.text_right(Font::Mono, 10., wf - 192., fy + 23., &format!("{} PROGRAMS", l.programs()), p.dim);
         }
-        vec![(LOGOUT, "Log Out…", wf - 90., red)]
+        vec![(RELOAD, "Reload UI", wf - 176., p.fg), (LOGOUT, "Log Out…", wf - 90., red)]
     };
     for (id, label, x, color) in buttons {
         let over = hover == Some(id);
@@ -563,6 +569,19 @@ mod tests {
     }
 
     #[test]
+    fn initial_page_uses_full_counts_then_recency_and_excludes_non_apps() {
+        let apps = (0..10).map(|i| app(&format!("App {i}"), "")).collect();
+        let mut uses: HashMap<_, _> = (0..10).map(|i| (format!("app {i}"), (13 + i, 1))).collect();
+        uses.insert("do:terminal".to_string(), (20, 2));
+        uses.insert("sh:top".to_string(), (100, 3));
+        let mut l = Launcher::with(apps, uses);
+        l.refresh(&Around::default());
+        assert_eq!(l.items.iter().take(ROWS).map(|i| i.name.as_str()).collect::<Vec<_>>(),
+            ["App 9", "App 8", "Terminal", "App 7", "App 6", "App 5", "App 4", "App 3"]);
+        assert_eq!(l.items.len(), 11);
+    }
+
+    #[test]
     fn the_mark_stops_at_the_ends_and_stays_in_view() {
         let mut l = Launcher::with((0..20).map(|i| app(&format!("App {i:02}"), "")).collect(), HashMap::new());
         l.refresh(&Around::default());
@@ -573,9 +592,10 @@ mod tests {
         l.step(100);
         assert_eq!(l.sel, 20);
         let (cv, h, zones) = draw(&crate::palette::PALETTES[0], 1.0, WIDTH, &l, None);
-        assert_eq!((cv.w, cv.h, zones.len()), (WIDTH, h, ROWS + 1));
+        assert_eq!((cv.w, cv.h, zones.len()), (WIDTH, h, ROWS + 2));
         assert_eq!(zones[ROWS - 1].1, 20);
-        assert_eq!(zones[ROWS].1, LOGOUT);
+        assert_eq!(zones[ROWS].1, RELOAD);
+        assert_eq!(zones[ROWS + 1].1, LOGOUT);
     }
 
     #[test]

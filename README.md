@@ -646,12 +646,12 @@ the host must pass this shortcut through to STAR/WM.
 **Super + Space** toggles RUN. The dock button and Ctrl + command key + Space also open the launcher. To launch a program, type a
 few letters of a program's name (or its initials), and Enter opens the first
 match. Up, Down and Tab move through the list; Esc or a click elsewhere puts
-it away. It lists the installed programs, those opened most and latest
-first, and with them the open windows, the workspaces, the palettes and the
-other desktops. A line that starts with `>` is given to the shell as it is,
+it away. The initial eight rows rank apps by how often you launched them
+from RUN, with ties going to the most recently launched. Typing also searches
+open windows, workspaces, palettes and other desktops. A line that starts with `>` is given to the shell as it is,
 and is offered again the next time. **Super + Enter** (including keypad Enter)
 or Ctrl + command key + Return opens the configured `terminal`. By default,
-STAR/WM tries kitty first. On a plain X display (`starwm`,
+STAR/WM uses STAR/PORT when available and falls back to other installed terminals. On a plain X display (`starwm`,
 `starwm nested`) there is nothing of Playtronics to run, and the default
 scheme runs in its place.
 
@@ -814,8 +814,9 @@ out, which keeps running. What is docked is kept in
 `$XDG_STATE_HOME/starwm/playtronics/docks` and started again with the
 desktop.
 
-Playtronics is a library of its own, loaded by the running compositor, and
-can be loaded again while it runs:
+Choose **Reload UI** in the RUN footer to reload the installed Playtronics
+panels and launcher without logging out. This runs `starwm restart`. Apps
+inside the panels keep running their current versions. From a terminal, use
 
     starwm restart --config
     cargo build --release --workspace --locked && starwm restart

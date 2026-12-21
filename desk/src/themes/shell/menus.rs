@@ -16,10 +16,10 @@ impl Menu {
 }
 type Row = (String, bool, Act);
 impl Shell {
-    pub(crate) fn menu_command(&self, i: usize) -> Option<String> {
+    pub(crate) fn menu_command(&self, i: usize) -> Option<(String, bool)> {
         let app = self.menu.apps().get(i)?;
         let cmd = apps::command_line(&app.exec).replace("--ozone-platform=x11", "--ozone-platform=wayland");
-        Some(if app.terminal { format!("kitty {cmd}") } else { cmd })
+        Some((cmd, app.terminal))
     }
     pub(crate) fn menu_input(&self, kind: Act, _w: i32, h: i32) -> Option<[ctl::Rect; 2]> {
         if self.kind != Classic || kind != Act::Programs {
