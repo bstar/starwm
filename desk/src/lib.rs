@@ -3668,7 +3668,23 @@ impl Ext for State {
             let target = match (&hit, action) {
                 (Hit::Dock(i), Some(Act::Launch(n))) => Some((*i, pins::Source::Pin(n), &d.panels[*i].dock)),
                 (Hit::Dock(i), Some(Act::Window(slot))) => Some((*i, pins::Source::Window(slot), &d.panels[*i].dock)),
-                (Hit::Rail(side), Some(Act::Handle(n))) => Some((dock_output(&self.screens, &d.dock_output), pins::Source::Rail(n), &d.rails[*side].0)),
+                (Hit::Rail(side), _) => {
+                    let (layer, _, zones) = &d.rails[*side];
+                    let (px, py) = self.host.pointer_at;
+                    let edge = [ctl::Edge::Left, ctl::Edge::Right][*side];
+                    // The collapsed strip has no icon zones. Resolve the actual
+                    // click against the current animation frame, not stale hover.
+                    let source = match zone_at(zones, px, py) {
+                        Some(Act::Handle(n)) => pins::Source::Rail(n),
+                        _ => pins::Source::Side(edge),
+                    };
+                    Some((dock_output(&self.screens, &d.dock_output), source, layer))
+                }
+                (Hit::Handle(i), _) => d.docks.get(*i).and_then(|k| {
+                    let side = usize::from(k.edge == ctl::Edge::Right);
+                    let (layer, _, _) = d.handles[side].as_ref()?;
+                    Some((dock_output(&self.screens, &d.dock_output), pins::Source::Side(k.edge), layer))
+                }),
                 _ => None,
             };
             if let Some((output, source, layer)) = target {

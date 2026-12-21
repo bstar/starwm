@@ -7,6 +7,7 @@ pub(super) enum Source {
     Pin(usize),
     Window(char),
     Rail(usize),
+    Side(Edge),
 }
 
 pub(super) fn window_id(surface: &WlSurface) -> String {
@@ -40,19 +41,25 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
     };
     let mut rows = Vec::new();
     for (edge, name) in [(Edge::Left, "Move to left panel"), (Edge::Right, "Move to right panel")] {
-        if !panel.is_some_and(|k| k.edge == edge) {
+        if !matches!(source, Source::Side(_)) && !panel.is_some_and(|k| k.edge == edge) {
             rows.push((name.into(), false, Act::MovePanel(Some(edge))));
         }
     }
-    if let Some(k) = panel {
-        let mode = d.panel_scope.mode(k.edge);
+    let edge = match source {
+        Source::Side(edge) => Some(edge),
+        _ => panel.map(|k| k.edge),
+    };
+    if let Some(edge) = edge {
+        let mode = d.panel_scope.mode(edge);
         for (i, (value, label)) in [
-            (ctl::Pin::All, "Pin panel to all workspaces"),
-            (ctl::Pin::Here, "Pin to this workspace"),
+            (ctl::Pin::All, "Pin to all desktops"),
+            (ctl::Pin::Here, "Pin to this desktop"),
             (ctl::Pin::Local, "Unpinned"),
         ].into_iter().enumerate() {
-            rows.insert(i, (label.into(), mode == value, Act::PinPanel(k.edge, value)));
+            rows.insert(i, (label.into(), mode == value, Act::PinPanel(edge, value)));
         }
+    }
+    if panel.is_some() {
         rows.push(("Return to dock".into(), false, Act::MovePanel(None)));
     }
     draw_menu(palette, scale, &[("PANEL PLACEMENT", rows)], hover, None)
@@ -64,6 +71,7 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), Strin
     d.dirty = true;
     let Act::PanelMenu(source) = d.menu_kind else { return Ok(()) };
     let (app, slot, run) = match source {
+        Source::Side(_) => return Ok(()),
         Source::Pin(i) => {
             let Some((label, cmd)) = d.cfg.dock.get(i) else { return Ok(()) };
             let app = app_id(label, cmd);
