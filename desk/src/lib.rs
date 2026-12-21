@@ -50,6 +50,7 @@ const HANDLE_H: i32 = 76;
 /// How tall the rail of icons under an edge's docked programs is.
 const RAIL: i32 = 40;
 const RAIL_STRIP: i32 = 4;
+const FOCUS_WIDTH: i32 = 76;
 /// How long a docked program takes to slide away or back, in milliseconds.
 const SLIDE: u64 = 200;
 /// How wide the strip is that a docked program's width is dragged by.
@@ -752,12 +753,9 @@ impl Desk {
     }
 }
 
-/// The screen under the bar, all the way down: where docked programs go.
-/// Where docked programs go: the screen under the bar, down to the rails
-/// of their icons at the foot.
-fn tall(size: (i32, i32), docks: &[ctl::Dock]) -> ctl::Rect {
-    let rail = if docks.is_empty() { 0 } else { RAIL_STRIP };
-    (0, BAR, size.0, (size.1 - BAR - rail).max(64))
+/// The rail overlays the panel, so even its collapsed strip reserves no space.
+fn tall(size: (i32, i32)) -> ctl::Rect {
+    (0, BAR, size.0, (size.1 - BAR).max(64))
 }
 
 /// The picture a docked program has in the rail, in a box 20 across
@@ -794,13 +792,14 @@ fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
 }
 
 fn focus_width(w: i32) -> i32 {
-    (w / 3).min(76)
+    (w / 3).min(FOCUS_WIDTH)
 }
 
-fn rail_trigger(edge: ctl::Edge, w: i32, panel: i32) -> (i32, i32) {
-    // A closed panel has no focus mark. Keep its launcher reachable.
-    let width = if panel > 0 { focus_width(panel).max(1) } else { 76.min(w) };
-    (if edge == ctl::Edge::Left { 0 } else { w - width }, width)
+fn rail_size(icons: usize, progress: i32) -> (i32, i32) {
+    let height = RAIL_STRIP + ((RAIL - RAIL_STRIP) * progress + 56) / 112;
+    let extra = (rail_width(icons) - FOCUS_WIDTH).max(0);
+    let width = if height == RAIL_STRIP { FOCUS_WIDTH } else { FOCUS_WIDTH + (extra * progress + 56) / 112 };
+    (width, height)
 }
 
 /// How wide a rail is at the least: its icons side by side.
@@ -820,8 +819,6 @@ fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str
     }
     let mut zones = Vec::new();
     if height == RAIL_STRIP {
-        let x = if edge == ctl::Edge::Left { 16.0 } else { wf - 34.0 };
-        cv.hline(x, 2.0, 18.0, p.acc);
         return (cv, zones);
     }
     let lift = 3.0;
@@ -1595,9 +1592,9 @@ impl Ext for State {
         if !d.panel_apps(&self.screens) {return (area,Vec::new())}
         let running = |k: &&ctl::Dock| self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
         let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown).filter(running).collect();
-        // Side panels stop at their rails. Their width alone constrains maximize.
+        // Only side panel width constrains maximize.
         let (x, y, w, h) = self.screens[self.dock_screen()].rect;
-        let (_, top, _, height) = tall((w, h), &d.docks);
+        let (_, top, _, height) = tall((w, h));
         let beside = (x, y + top, w, height);
         let (free, mut cells) = ctl::layout(&up, beside);
         let work = maximize_room(area, free, d.layout.modes[d.views.on(self.dock_screen())]);
@@ -3027,11 +3024,11 @@ impl Ext for State {
         let running = |app: &str| panels_enabled && self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
         let up: Vec<&ctl::Dock> =
             d.docks.iter().filter(|k| (k.shown || d.slides.contains_key(&k.app)) && running(&k.app)).collect();
-        let (_, top, _, height) = tall((sw, sh), &d.docks);
+        let (_, top, _, height) = tall((sw, sh));
         let beside = (sx, sy + top, sw, height);
         let mut shown = ctl::layout(&up, beside).1;
         d.slide_offsets = slid(&mut shown, &d.docks, &d.slides);
-        // The rails: as wide as what is docked above them, or as their icons.
+        // Anchor the overlay to the outer corner, independent of panel resizing.
         for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
             let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
             let (layer, was, zones) = &mut d.rails[side];
@@ -3043,30 +3040,15 @@ impl Ext for State {
                 zones.clear();
                 continue;
             }
-            // Follow the visible edge instead of keeping a full-width rail
-            // and snapping its border back on the last frame.
-            let above = shown.iter().filter(|c| items.iter().any(|i| i.1 == c.0))
-                .map(|(app, cell)| cell.2 - d.slide_offsets.get(app).copied().unwrap_or(0).abs())
-                .max().unwrap_or(0);
-            let w = above.max(rail_width(items.len()));
             let hover = d.hover.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
             let sliding = items.iter().any(|(_, app, _)| d.slides.contains_key(*app));
-            // Clip the reveal to this output. Only the strip reserves app space.
+            // Grow inward only when the icons need more than the focus line.
             let progress = d.rail_fades[side].sample(Instant::now(), d.rail_over == Some(side),
                 d.motion.enabled && self.loop_handle.is_some());
-            let height = RAIL_STRIP + ((RAIL - RAIL_STRIP) * progress as i32 + 56) / 112;
-            let trigger = (height == RAIL_STRIP).then(|| rail_trigger(edge, w, above));
-            let key = format!("{s}|{w}|{height}|{trigger:?}|{items:?}|{hover:?}|{sliding}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
+            let (w, height) = rail_size(items.len(), progress as i32);
+            let key = format!("{s}|{w}|{height}|{items:?}|{hover:?}|{sliding}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
             if key != *was {
                 let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover, sliding, height);
-                if let Some((x, width)) = trigger {
-                    let region = host.compositor.create_region(&host.qh, ());
-                    region.add(x, 0, width, height);
-                    layer.surface.set_input_region(Some(&region));
-                    region.destroy();
-                } else {
-                    layer.surface.set_input_region(None);
-                }
                 layer.show(host, &cv, w, height);
                 (*zones, *was) = (at, key);
             }
@@ -4642,11 +4624,11 @@ mod tests {
     }
 
     #[test]
-    fn rail_triggers_follow_outer_focus_marks() {
-        for (panel, width) in [(1042, 76), (180, 60), (0, 76)] {
-            let w = panel.max(88);
-            assert_eq!(rail_trigger(ctl::Edge::Left, w, panel), (0, width));
-            assert_eq!(rail_trigger(ctl::Edge::Right, w, panel), (w - width, width));
+    fn rails_overlay_full_height_panels_and_grow_only_for_icons() {
+        assert_eq!(tall((1920, 1080)), (0, BAR, 1920, 1080 - BAR));
+        for count in 1..=8 {
+            assert_eq!(rail_size(count, 0), (76, 4));
+            assert_eq!(rail_size(count, 112), (76.max(12 + 38 * count as i32), 40));
         }
     }
 
@@ -4658,6 +4640,9 @@ mod tests {
                 let (cv, zones) = draw_rail(&p, 1., 240, edge, &[(0, "starfold", true)], None, false, height);
                 assert_eq!(cv.h as i32, height);
                 assert_eq!(zones.is_empty(), height == RAIL_STRIP);
+                if height == RAIL_STRIP {
+                    assert!(!cv.px.contains(&p.acc));
+                }
             }
         }
     }
