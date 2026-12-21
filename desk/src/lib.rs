@@ -326,7 +326,7 @@ impl Frame {
             self.marks = None;
             return;
         };
-        let (width, height) = ((w / 3).min(76), (h / 2).min(27));
+        let (width, height) = (focus_width(w), (h / 2).min(27));
         if !self.marks.as_ref().is_some_and(|m| (m.1, m.2, m.3, m.4) == (color, width, height, scale)) {
             let region = host.compositor.create_region(&host.qh, ());
             let layers = std::array::from_fn(|i| {
@@ -791,6 +791,16 @@ fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
             cv.text_mid(Font::MonoMedium, 9.0, cx, cy + 3.5, &label.chars().take(2).collect::<String>().to_uppercase(), c);
         }
     }
+}
+
+fn focus_width(w: i32) -> i32 {
+    (w / 3).min(76)
+}
+
+fn rail_trigger(edge: ctl::Edge, w: i32, panel: i32) -> (i32, i32) {
+    // A closed panel has no focus mark. Keep its launcher reachable.
+    let width = if panel > 0 { focus_width(panel).max(1) } else { 76.min(w) };
+    (if edge == ctl::Edge::Left { 0 } else { w - width }, width)
 }
 
 /// How wide a rail is at the least: its icons side by side.
@@ -3045,9 +3055,18 @@ impl Ext for State {
             let progress = d.rail_fades[side].sample(Instant::now(), d.rail_over == Some(side),
                 d.motion.enabled && self.loop_handle.is_some());
             let height = RAIL_STRIP + ((RAIL - RAIL_STRIP) * progress as i32 + 56) / 112;
-            let key = format!("{s}|{w}|{height}|{items:?}|{hover:?}|{sliding}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
+            let trigger = (height == RAIL_STRIP).then(|| rail_trigger(edge, w, above));
+            let key = format!("{s}|{w}|{height}|{trigger:?}|{items:?}|{hover:?}|{sliding}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
             if key != *was {
                 let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover, sliding, height);
+                if let Some((x, width)) = trigger {
+                    let region = host.compositor.create_region(&host.qh, ());
+                    region.add(x, 0, width, height);
+                    layer.surface.set_input_region(Some(&region));
+                    region.destroy();
+                } else {
+                    layer.surface.set_input_region(None);
+                }
                 layer.show(host, &cv, w, height);
                 (*zones, *was) = (at, key);
             }
@@ -4619,6 +4638,15 @@ mod tests {
                     assert_eq!(at(8.0), at(12.0));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn rail_triggers_follow_outer_focus_marks() {
+        for (panel, width) in [(1042, 76), (180, 60), (0, 76)] {
+            let w = panel.max(88);
+            assert_eq!(rail_trigger(ctl::Edge::Left, w, panel), (0, width));
+            assert_eq!(rail_trigger(ctl::Edge::Right, w, panel), (w - width, width));
         }
     }
 
