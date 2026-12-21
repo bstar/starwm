@@ -36,7 +36,7 @@ const BAR: i32 = 36;
 const TITLE: i32 = 36;
 /// The strip under a framed window, as deep as its corners are round.
 const FOOT: i32 = 6;
-const BUTTON: i32 = 38;
+const BUTTON: i32 = 34;
 /// How far outside a window's edge the pointer still sizes it, and how far
 /// from a corner it sizes both ways.
 const GRIP: i32 = 8;
@@ -4735,7 +4735,7 @@ mod tests {
         assert_eq!((half.w, half.h), (900, 56));
         // Every button, in the same places whatever the scale.
         assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Close, Act::Maximize, Act::Minimize, Act::Pin]);
-        assert_eq!(zones[0].0, (561.0, 0.0, 38.0, 37.0));
+        assert_eq!(zones[0].0, (565.0, 0.0, 34.0, 37.0));
         // The focused edge stays neutral, and round corners are cut away.
         assert_eq!(one.px[(20 * one.w) as usize], p.line);
         assert_eq!(one.px[0], 0);
