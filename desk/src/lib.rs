@@ -4527,6 +4527,11 @@ impl Ext for State {
         let toplevel = &self.windows[i].toplevel;
         if !toplevel.is_initial_configure_sent() {
             let app = app_of(surface);
+            // Connections draws only its content. GTK does not negotiate
+            // xdg-decoration here, so reserve the normal desktop title bar.
+            if app == "org.starwm.Connections" {
+                self.windows[i].shell.framed = true;
+            }
             // A docked program's window says which one it is.
             let known = app.strip_prefix("starwm.dock.").filter(|a| desk_ref!(self).as_ref().is_some_and(|d| d.docks.iter().any(|k| k.app == *a))).map(str::to_string);
             let launch = placement::prepare(self, i);
