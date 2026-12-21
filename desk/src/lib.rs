@@ -570,6 +570,7 @@ pub struct Desk {
     input_regions: HashMap<ObjectId, InputRegion>,
     layout: layout::Layout,
     motion: motion::Motion,
+    panel_key: Option<ctl::Panels>,
     layout_key: Option<&'static str>,
     shots: shot::Shots,
     cursors: HashMap<Shape, DeskCursor>,
@@ -686,6 +687,7 @@ impl Desk {
             input_regions: HashMap::new(),
             layout,
             motion: motion::Motion::new(),
+            panel_key: None,
             layout_key: None,
             pal: palette::named(&pal_name).unwrap_or(palette::PALETTES[0]),
             pal_name,
@@ -976,6 +978,7 @@ fn title_of(surface: &WlSurface) -> String {
 const KEY_LAUNCHER: u32 = 1;
 const KEY_TERMINAL: u32 = 2;
 const KEY_CLOSE: u32 = 3;
+const KEY_PANELS: u32 = 12;
 const KEY_MENU_CLOSE: u32 = 11;
 const KEY_LAYOUT: u32 = 8;
 const KEY_NOTIFICATIONS: u32 = 9;
@@ -4012,6 +4015,16 @@ impl Ext for State {
                         KEY_MENU_CLOSE => {
                             if let Some(d) = desk!(self).as_mut() { (d.menu_open, d.dirty) = (false, true); }
                         }
+                        KEY_PANELS => {
+                            let Some(d) = desk!(self).as_mut() else { continue };
+                            let Some(cmd) = d.panel_key.take() else { continue };
+                            let apps = cmd.changes(&d.docks, &d.last_panel, |app| {
+                                self.windows.iter().any(|w| docked(&w.shell) == Some(app))
+                            });
+                            for app in apps {
+                                let _ = self.desk_answer(ctl::Ask::DockToggle(app));
+                            }
+                        }
                         KEY_LAYOUT => {
                             if let Some(cmd) = desk!(self).as_mut().and_then(|d| d.layout_key.take()) {
                                 let _ = layout::command(self, &cmd.split_whitespace().collect::<Vec<_>>());
@@ -4206,15 +4219,22 @@ impl Ext for State {
             return Some(Key::Release);
         }
         let super_only = mods.logo && !mods.ctrl && !mods.alt && !mods.shift;
-        // Inside STAR/WM the focused viewer handles its own launch keys.
+        let shot_key = shot::shortcut(self, d, sym);
+        let panels = (mods.logo && !mods.alt && d.launcher.is_none() && shot_key.is_none())
+            .then(|| ctl::Panels::shortcut(sym, mods.ctrl, mods.shift)).flatten();
+        // Inside STAR/WM the focused viewer handles its own launch and panel keys.
         // Other hosts may reserve Super, so also offer Alt inside the viewer.
-        if super_only && matches!(sym, RETURN | 0xff8d | SPACE) && d.launcher.is_none()
+        if (panels.is_some() || (super_only && matches!(sym, RETURN | 0xff8d | SPACE))) && d.launcher.is_none()
             && self.keyboard.current_focus().and_then(|s| self.toplevel_of(&s))
                 .is_some_and(|s| app_of(&s) == "starport.desktop") {
             return None;
         }
         let viewer_alt = starwm::config::port() && mods.alt && !mods.ctrl && !mods.logo && !mods.shift;
-        let ours = shot::shortcut(self, d, sym).or_else(|| {
+        let ours = shot_key.or_else(|| {
+            if panels.is_some() && d.panel_apps(&self.screens) {
+                d.panel_key = panels;
+                return Some(KEY_PANELS);
+            }
             d.layout_key = layout::shortcut(self, d, sym);
             d.layout_key.map(|_| KEY_LAYOUT)
         }).or_else(|| match (d.launcher.is_some(), held, sym) {

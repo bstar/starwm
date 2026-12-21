@@ -740,6 +740,17 @@ the focus, cannot be moved, closed from the frame or maximized, is there
 on every Playtronics workspace, and stays above windows on its configured monitor.
 Side panels overlay the layout in all three modes, including fullscreen.
 Showing, hiding or resizing a panel leaves window geometry unchanged.
+
+| Playtronics panels | Toggle | Reveal | Hide |
+| --- | --- | --- | --- |
+| Left | Super + [ | Super + Ctrl + [ | Super + Shift + [ |
+| Right | Super + ] | Super + Ctrl + ] | Super + Shift + ] |
+| Both | Super + `\` | Super + Ctrl + `\` | Super + Shift + `\` |
+
+Toggling both opens any closed side first. If all configured sides are open,
+it hides them together. Each side remembers its last app. When a STAR/PORT
+desktop has focus, these shortcuts control its panels.
+
 Drag the panel’s inner edge to resize it. Each side has one shared tab.
 Click it to hide the active panel, then click it at the screen edge to
 reopen the last app used on that side. Switch apps using the icons in the

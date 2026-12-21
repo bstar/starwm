@@ -89,6 +89,42 @@ pub fn tab_target(docks: &[Dock], edge: Edge, last: &str, running: impl Fn(&str)
         .or_else(|| find(&|d| !d.run.is_empty()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Panels {
+    edge: Option<Edge>,
+    show: Option<bool>,
+}
+
+impl Panels {
+    pub fn shortcut(sym: u32, ctrl: bool, shift: bool) -> Option<Self> {
+        let edge = match char::from_u32(sym)? {
+            '[' | '{' => Some(Edge::Left),
+            ']' | '}' => Some(Edge::Right),
+            '\\' | '|' => None,
+            _ => return None,
+        };
+        let show = match (ctrl, shift) {
+            (true, true) => return None,
+            (true, false) => Some(true),
+            (false, true) => Some(false),
+            _ => None,
+        };
+        Some(Self { edge, show })
+    }
+
+    // Resolve both tabs before changing either. A mixed selection opens
+    // together, and an empty edge does not prevent the other from closing.
+    pub fn changes(self, docks: &[Dock], last: &[String; 2], running: impl Fn(&str) -> bool) -> Vec<String> {
+        let targets: Vec<_> = [Edge::Left, Edge::Right].into_iter().enumerate()
+            .filter(|(_, edge)| self.edge.is_none_or(|e| e == *edge))
+            .filter_map(|(side, edge)| tab_target(docks, edge, &last[side], &running))
+            .map(|i| &docks[i])
+            .collect();
+        let show = self.show.unwrap_or_else(|| targets.iter().any(|k| !k.shown));
+        targets.into_iter().filter(|k| k.shown != show).map(|k| k.app.clone()).collect()
+    }
+}
+
 /// The name each docked program goes by on its edge: `L`, or `R1` and `R2`
 /// An edge shows one program at a time, at its full height: put away all
 /// but one of each edge, `keep` if it is out and else the first that is.
@@ -479,6 +515,28 @@ mod tests {
         assert_eq!(parse(&["win", "wait", "btop", "--timeout", "3"]), Ok(Ask::WinWait { who: "btop".into(), seconds: 3 }));
         assert_eq!(snap("right", (300, 36, 921, 900)), (760, 36, 461, 900));
         assert_eq!(snap("bottom-left", (0, 36, 1000, 901)), (0, 486, 500, 451));
+    }
+
+    #[test]
+    fn panel_shortcuts_restore_one_app_per_edge_and_respect_explicit_visibility() {
+        let mut docks = [dock("amp", Edge::Right, 240, None), dock("cord", Edge::Right, 240, None), dock("flux", Edge::Left, 240, None)];
+        docks[0].shown = false;
+        let last = ["flux".into(), "cord".into()];
+        let changes = |ds: &[Dock], key: char, ctrl, shift| {
+            Panels::shortcut(key as u32, ctrl, shift).unwrap().changes(ds, &last, |_| true)
+        };
+        assert_eq!(changes(&docks, '\\', false, false), ["flux", "cord"]);
+        assert!(changes(&docks, '\\', true, false).is_empty());
+        assert_eq!(changes(&docks, '{', false, true), ["flux"]);
+        docks[1].shown = false;
+        assert_eq!(changes(&docks, '\\', false, false), ["cord"]);
+        assert_eq!(changes(&docks, '|', false, true), ["flux"]);
+        assert!(changes(&docks, '}', false, true).is_empty());
+        assert_eq!(changes(&docks, ']', true, false), ["cord"]);
+        assert_eq!(changes(&docks[2..], '\\', false, false), ["flux"]);
+        docks[2].shown = false;
+        assert_eq!(changes(&docks, '\\', true, false), ["flux", "cord"]);
+        assert!(Panels::shortcut('[' as u32, true, true).is_none());
     }
 
     #[test]

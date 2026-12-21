@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -63,6 +64,25 @@ def run(root):
         screen, = status()["outputs"]
         assert screen["rect"] == [0, 0, 1920, 1080], screen
         assert screen["desktop"] == "playtronics", screen
+        if shutil.which("wtype"):
+            call(STAR, "dock", status()["windows"][0]["slot"], "left", "--size", "720")
+
+            def panel_key(key, modifier, expected):
+                extra = ["-M", modifier] if modifier else []
+                release = ["-m", modifier] if modifier else []
+                subprocess.run(["wtype", "-s", "100", "-M", "logo", *extra, "-k", key,
+                                *release, "-m", "logo", "-s", "100"],
+                               env=dict(env, WAYLAND_DISPLAY=sway_display), check=True, timeout=5)
+                until(lambda: any(row.endswith(expected)
+                                  for row in call(STAR, "dock", "list").decode().splitlines()))
+
+            panel_key("bracketleft", None, "hidden")
+            panel_key("backslash", "ctrl", "shown")
+            panel_key("bracketleft", "ctrl", "shown")
+            panel_key("backslash", "shift", "hidden")
+            panel_key("bracketleft", "shift", "hidden")
+            panel_key("backslash", None, "shown")
+            print("Viewer handles panel toggles and explicit reveal/hide.")
         call("swaymsg", '[app_id="starport.desktop"] resize set 1600 900')
         until(lambda: status()["outputs"][0]["rect"] == [0, 0, 1600, 900])
         call(STAR, "ws", "2")
