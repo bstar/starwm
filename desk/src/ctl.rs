@@ -55,6 +55,9 @@ pub fn class(app: &str) -> String {
 
 /// Native viewers provide their own dock app ID.
 pub fn command(app: &str) -> String {
+    if app == "starcord" {
+        return "starcord --dock".into();
+    }
     if app == "starmessages" {
         return "starmessages --native --dock".into();
     }
@@ -82,7 +85,7 @@ pub fn read(text: &str) -> Vec<Dock> {
             // Upgrade only the old generated launch line. Preserve custom
             // commands, including explicit host selection and wrappers.
             let saved = f.next().unwrap_or("");
-            let run = if app == "starmessages" && (saved == terminal_command(&app) || saved == format!("{} --dock", terminal_command(&app))) {
+            let run = if matches!(app.as_str(), "starmessages" | "starcord") && (saved == terminal_command(&app) || saved == format!("{} --dock", terminal_command(&app))) {
                 command(&app)
             } else {
                 saved.to_owned()
@@ -516,7 +519,21 @@ mod tests {
         for custom in ["", "messages-wrapper", &format!("{old} --host studio")] {
             assert_eq!(load(custom)[0].run, custom);
         }
-        assert_eq!(command("starcord"), terminal_command("starcord"));
+    }
+
+    #[test]
+    fn cord_panel_migrates_generated_commands_and_keeps_custom_launches() {
+        let old = terminal_command("starcord");
+        let load = |run: &str| read(&format!("starcord\tright\t784\t0\tshown\t{run}\n"));
+        for run in [&old, &format!("{old} --dock")] {
+            let docks = load(run);
+            assert_eq!(docks[0].run, "starcord --dock");
+            assert!(docks[0].shown);
+            assert_eq!(read(&write(&docks))[0].run, docks[0].run);
+        }
+        for run in ["", "cord-wrapper", &format!("{old} --cells")] {
+            assert_eq!(load(run)[0].run, run);
+        }
     }
 
     #[test]
