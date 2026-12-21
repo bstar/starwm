@@ -798,10 +798,11 @@ fn focus_width(w: i32) -> i32 {
 }
 
 fn rail_size(icons: usize, progress: i32) -> (i32, i32) {
-    // Reveal the full-height tray horizontally without stretching its grip.
-    let width = rail_width(icons).max(FOCUS_WIDTH);
-    let w = RAIL_STRIP + ((width - RAIL_STRIP) * progress + 56) / 112;
-    (w, if w == RAIL_STRIP { FOCUS_HEIGHT } else { RAIL })
+    // Keep the bottom target fixed and reveal the tray upward over the app.
+    let height = RAIL_STRIP + ((RAIL - RAIL_STRIP) * progress + 56) / 112;
+    let extra = (rail_width(icons) - FOCUS_WIDTH).max(0);
+    let width = if height == RAIL_STRIP { FOCUS_WIDTH } else { FOCUS_WIDTH + (extra * progress + 56) / 112 };
+    (width, height)
 }
 
 /// How wide a rail is at the least: its icons side by side.
@@ -814,10 +815,9 @@ fn rail_width(icons: usize) -> i32 {
 fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool, height: i32) -> (Cv, Vec<Zone>) {
     let (wf, h) = (w as f32, RAIL as f32);
     let mut cv = Cv::new(w, height, s);
-    if w == RAIL_STRIP {
-        // Leave the horizontal focus stroke visible through the rest of the hit area.
-        let x = if edge == ctl::Edge::Left { 0.0 } else { wf - 3.0 };
-        cv.fill(x, 0.0, 3.0, height as f32, RAIL_RED);
+    if height == RAIL_STRIP {
+        // Only the bottom three pixels are visible. The full strip accepts hover.
+        cv.fill(0.0, (height - 3) as f32, wf, 3.0, RAIL_RED);
         return (cv, Vec::new());
     }
     cv.fill(0.0, 0.0, wf, h, p.panel);
@@ -4669,7 +4669,7 @@ mod tests {
     fn rails_overlay_full_height_panels_and_grow_only_for_icons() {
         assert_eq!(tall((1920, 1080)), (0, BAR, 1920, 1080 - BAR));
         for count in 1..=8 {
-            assert_eq!(rail_size(count, 0), (7, 27));
+            assert_eq!(rail_size(count, 0), (76, 7));
             assert_eq!(rail_size(count, 112), (76.max(16 + 38 * count as i32), 40));
         }
     }
@@ -4680,13 +4680,13 @@ mod tests {
         for edge in [ctl::Edge::Left, ctl::Edge::Right] {
             for progress in 0..=112 {
                 let (w, height) = rail_size(1, progress);
-                assert!(w >= 7 && height >= 27);
+                assert!(w >= 76 && height >= 7);
                 let (cv, zones) = draw_rail(&p, 1., w, edge, &[(0, "starfold", true)], None, false, height);
                 assert_eq!(cv.h as i32, height);
-                assert_eq!(zones.is_empty(), w == RAIL_STRIP);
-                if w == RAIL_STRIP {
+                assert_eq!(zones.is_empty(), height == RAIL_STRIP);
+                if height == RAIL_STRIP {
                     for (i, pixel) in cv.px.iter().enumerate() {
-                        let on_edge = if edge == ctl::Edge::Left { i % 7 < 3 } else { i % 7 >= 4 };
+                        let on_edge = i / 76 >= 4;
                         assert_eq!(*pixel, if on_edge { 0xffff6388 } else { 0 });
                     }
                 }
