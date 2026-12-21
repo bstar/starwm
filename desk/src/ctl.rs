@@ -243,6 +243,7 @@ pub enum Ask {
     DockList { json: bool },
     Dock { app: String, edge: Option<Edge>, size: Option<i32>, span: Option<i32>, below: Option<String>, run: Option<String> },
     DockToggle(String),
+    DockKill(String),
     DockPin(Edge, Pin),
     Undock(String),
     Outputs {
@@ -288,6 +289,7 @@ dock APP left|right [--size N] [--span N] [--below APP] [--run COMMAND]
                              keep a program at an edge (staramp, starmessages,
                              starcord, or an open window by its letter)
 dock pin left|right on|here|off   pin globally, here, or remember per workspace
+dock kill APP                force quit a panel app and retain its pin
 dock toggle APP              put it away, or back where it was
 dock list [--json]           what is docked, where, how big
 undock APP                   back to a window among the others
@@ -419,6 +421,7 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         ["dock"] | ["dock", "list"] => Ok(Ask::DockList { json }),
         ["dock", "pin", side, mode @ ("on" | "here" | "off")] => Ok(Ask::DockPin(
             Edge::named(side).ok_or("expected left or right")?, match *mode { "on" => Pin::All, "here" => Pin::Here, _ => Pin::Local })),
+        ["dock", "kill", app] => Ok(Ask::DockKill(app.to_string())),
         ["dock", "toggle", app] => Ok(Ask::DockToggle(app.to_string())),
         ["dock", app] | ["dock", app, _] => {
             let edge = match rest.get(2) {
@@ -551,6 +554,7 @@ mod tests {
         assert!(parse(&["dock", "staramp"]).is_err());
         assert!(parse(&["dock", "staramp", "top"]).is_err());
         assert_eq!(parse(&["dock", "list", "--json"]), Ok(Ask::DockList { json: true }));
+        assert_eq!(parse(&["dock", "kill", "R2"]), Ok(Ask::DockKill("R2".into())));
         assert_eq!(parse(&["dock", "toggle", "starcord"]), Ok(Ask::DockToggle("starcord".into())));
         assert_eq!(parse(&["win", "move", "A", "96,150", "--size", "820x500"]), Ok(Ask::WinMove { who: "A".into(), at: Some((96, 150)), size: Some((820, 500)) }));
         assert_eq!(parse(&["ws", "2"]), Ok(Ask::Workspace(1)));

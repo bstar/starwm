@@ -799,10 +799,18 @@ from the host desktop.
     starwm dock starmessages --below staramp
     starwm dock starcord left --size 300
     starwm dock toggle starcord      put it away, or back
+    starwm msg dock kill starcord    force quit and keep its pin
     starwm undock staramp            a window among the others again
     starwm dock list [--json]
 
-The default panel command starts a named program in Kitty. STAR/MESSAGES
+Right-click a panel app’s icon in the bottom corner tray and choose
+**Force quit**. Confirm the app name. Unsaved work in that process can be
+lost. This targets the Wayland window process only and refuses shared
+window processes and Xwayland. Select the pin again to launch a fresh
+window if the pin has a launch command. The command-line form above acts
+immediately and accepts a panel label from `starwm msg dock list` too.
+
+STAR/CORD and STAR/MESSAGES use native viewers. STAR/MESSAGES
 receives `--dock` for its full-width thread, composer and conversation list
 stacked vertically. Standalone launches keep their own layout. Existing
 default Messages pins upgrade on load. Custom commands stay unchanged.

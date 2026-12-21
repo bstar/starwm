@@ -79,6 +79,8 @@ type Zone = ((f32, f32, f32, f32), Act);
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
     PanelMenu(pins::Source),
+    ForcePanel(bool),
+    DismissPanel,
     MovePanel(Option<ctl::Edge>),
     PinPanel(ctl::Edge, ctl::Pin),
     PinTray(ctl::Edge),
@@ -613,6 +615,7 @@ pub struct Desk {
     menu_open: bool,
     /// Which top-bar control owns the shared dropdown.
     menu_kind: Act,
+    panel_target: Option<pins::Target>,
     menu_scope: workspaces::Scope,
     stats: monitor::Stats,
     weather: weather::Weather,
@@ -724,6 +727,7 @@ impl Desk {
             menu_zones: Vec::new(),
             menu_open: false,
             menu_kind: Act::Menu,
+            panel_target: None,
             menu_scope: workspaces::Scope::Current,
             stats: monitor::Stats::start(),
             weather: weather::Weather::new(cfg.hours12),
@@ -1475,7 +1479,7 @@ fn draw_menu(p: &Palette, s: f32, sections: &[(&str, Vec<(String, bool, Act)>)],
                 }
             }
             let text = fit(Font::Sans, 13., s, name, col - if palettes { 80. } else { 44. });
-            cv.text(Font::Sans, 13., x + 32., y + 18.5, &text, if *on || hover == Some(*act) { p.fg } else { p.dim });
+            cv.text(Font::Sans, 13., x + 32., y + 18.5, &text, if matches!(act, Act::ForcePanel(_)) { 0xffff8996 } else if *on || hover == Some(*act) { p.fg } else { p.dim });
             zones.push(((x, y, col, row), *act));
             y += row;
         }
@@ -2151,6 +2155,7 @@ impl Ext for State {
                 d.pin_panel(&self.screens, edge, mode);
                 Ok(format!("{} panel {}", edge.name(), match mode { ctl::Pin::All => "pinned", ctl::Pin::Here => "pinned here", ctl::Pin::Local => "workspace-specific" }))
             }
+            Ask::DockKill(app) => pins::force_quit(self, &app, None),
             Ask::DockToggle(app) => {
                 if !desk_ref!(self).as_ref().is_some_and(|d|d.panel_apps(&self.screens)) {
                     return Err("Panel applications require Playtronics on the configured dock output.".into());
@@ -2159,7 +2164,9 @@ impl Ext for State {
                 let labels = ctl::labels(&d.docks);
                 let i = d.docks.iter().zip(&labels).position(|(k, l)| k.app == app || l.eq_ignore_ascii_case(&app)).ok_or(format!("`{app}` is not docked"))?;
                 if !d.panel_allowed(&self.screens, d.docks[i].edge) { return Err("Panel pinned to another workspace".into()); }
-                d.docks[i].shown = !d.docks[i].shown;
+                // A crashed client can leave a logically visible, empty panel.
+                let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&d.docks[i].app));
+                d.docks[i].shown = !d.docks[i].shown || (!running && !d.docks[i].run.is_empty());
                 // Brought out, it takes the place of the one that was.
                 let swapped = ctl::only(&mut d.docks, Some(i));
                 let k = d.docks[i].clone();
@@ -2175,7 +2182,6 @@ impl Ext for State {
                 let from = slide_at(&d.slides, &k.app).unwrap_or(if k.shown { 1.0 } else { 0.0 });
                 // A rail switch can interrupt a slide on the same edge.
                 d.slides.retain(|app, _| !d.docks.iter().any(|other| other.edge == k.edge && other.app == *app));
-                let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
                 if running && !swapped && (self.host.viewporter.is_some() || clear_edge(&self.screens, self.dock_screen(), k.edge)) {
                     // It slides there.
                     if let Some(d) = desk!(self).as_mut() {
@@ -3724,6 +3730,14 @@ impl Ext for State {
             if let Some((output, source, layer)) = target {
                 let (x, y) = layer.input_origin().unwrap_or_default();
                 d.menu_at = (x + self.host.pointer_at.0.round() as i32, y);
+                d.panel_target = match source {
+                    pins::Source::Rail(i) => d.docks.get(i).map(|k| pins::Target {
+                        app: k.app.clone(), confirm: false, error: None,
+                        surface: self.windows.iter().find(|w| docked(&w.shell) == Some(&k.app))
+                            .map(|w| w.toplevel.wl_surface().clone()),
+                    }),
+                    _ => None,
+                };
                 d.menu_kind = Act::PanelMenu(source);
                 d.menu_output = output;
                 d.menu_key.clear();
@@ -3939,6 +3953,33 @@ impl Ext for State {
                     d.pin_panel(&self.screens, edge, mode);
                     d.menu_open = false;
                     d.menu.hide();
+                }
+            }
+            (Act::ForcePanel(_) | Act::DismissPanel, _) => {
+                let Some(d) = desk!(self).as_mut() else { return };
+                if !d.menu_open || !matches!(d.menu_kind, Act::PanelMenu(pins::Source::Rail(_))) { return; }
+                d.menu_key.clear();
+                d.hover = None;
+                d.dirty = true;
+                if act == Act::DismissPanel {
+                    d.menu_open = false;
+                    d.panel_target = None;
+                    return;
+                }
+                let Some(target) = d.panel_target.as_mut() else { return };
+                if act == Act::ForcePanel(false) {
+                    target.confirm = true;
+                    return;
+                }
+                if !target.confirm || target.error.is_some() { return; }
+                let Some(surface) = target.surface.clone() else { return };
+                let app = target.app.clone();
+                let result = pins::force_quit(self, &app, Some(&surface));
+                if let Some(d) = desk!(self).as_mut() {
+                    match result {
+                        Ok(_) => { d.menu_open = false; d.panel_target = None; }
+                        Err(error) => if let Some(t) = &mut d.panel_target { t.error = Some(error); },
+                    }
                 }
             }
             (Act::MovePanel(edge), _) => {

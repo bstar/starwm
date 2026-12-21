@@ -35,6 +35,71 @@ pub(super) fn launchers(cfg: &Config, docks: &[ctl::Dock]) -> Vec<(usize, String
     }).collect()
 }
 
+/// Capture the actual surface on right-click. A replacement in the same slot
+/// must never inherit a pending confirmation.
+pub(super) struct Target {
+    pub app: String,
+    pub surface: Option<WlSurface>,
+    pub confirm: bool,
+    pub error: Option<String>,
+}
+
+fn signal(pid: i32) -> Result<(), String> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    if pid <= 1 || pid == std::process::id() as i32 {
+        return Err("Protected process".into());
+    }
+    // A pidfd stays bound to this process even if the PID is recycled.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) };
+    if fd < 0 { return Err(std::io::Error::last_os_error().to_string()); }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    let result = unsafe {
+        libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(), 0u32)
+    };
+    if result < 0 { return Err(std::io::Error::last_os_error().to_string()); }
+    Ok(())
+}
+
+pub(super) fn force_quit(state: &mut State, name: &str, expected: Option<&WlSurface>) -> Result<String, String> {
+    let d = desk_ref!(state).as_ref().ok_or("No desktop")?;
+    let labels = ctl::labels(&d.docks);
+    let i = d.docks.iter().zip(labels).position(|(k, l)| k.app == name || l.eq_ignore_ascii_case(name))
+        .ok_or("Panel app not found")?;
+    let panel = &d.docks[i];
+    if !d.panel_allowed(&state.screens, panel.edge) { return Err("Panel belongs to another workspace".into()); }
+    let app = panel.app.clone();
+    let mut matches = state.windows.iter().filter(|w| docked(&w.shell) == Some(app.as_str()));
+    let surface = matches.next().map(|w| w.toplevel.wl_surface());
+    if matches.next().is_some() { return Err("Multiple panel windows".into()); }
+    if let Some(surface) = surface {
+        if expected.is_some_and(|old| old != surface) { return Err("Panel app changed".into()); }
+        let client = surface.client().ok_or("Client disconnected")?;
+        if state.xwl.as_ref().is_some_and(|x| x.client == client.id()) {
+            return Err("Shared Xwayland server".into());
+        }
+        let peer = client.get_credentials(&state.dh).map_err(|_| "Client disconnected")?;
+        if peer.uid != unsafe { libc::geteuid() } { return Err("Different user".into()); }
+        if state.windows.iter().any(|w| {
+            let other = w.toplevel.wl_surface();
+            other != surface && other.client().and_then(|c| c.get_credentials(&state.dh).ok())
+                .is_some_and(|c| c.pid == peer.pid)
+        }) { return Err("Process owns other windows".into()); }
+        signal(peer.pid)?;
+    }
+    // Also clear a stale shown flag if the client already disappeared.
+    let d = desk!(state).as_mut().unwrap();
+    let shown = d.docks[i].shown;
+    d.docks[i].shown = false;
+    d.slides.remove(&app);
+    d.save_panels(&state.screens);
+    d.dirty = true;
+    state.docks_settle();
+    state.desk_hide();
+    if shown { state.desk_focus_top(); }
+    Ok(format!("{app} stopped"))
+}
+
 pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
     let panel = match source {
         Source::Rail(i) => d.docks.get(i),
@@ -75,6 +140,20 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
     }
     if !rows.is_empty() || sections.is_empty() {
         sections.push(("PANEL PLACEMENT", rows));
+    }
+    if let (Source::Rail(_), Some(target)) = (source, &d.panel_target) {
+        if let Some(error) = &target.error {
+            return draw_menu(palette, scale, &[("CANNOT FORCE QUIT", vec![(error.clone(), false, Act::DismissPanel)])], hover, None);
+        }
+        if target.confirm {
+            return draw_menu(palette, scale, &[("UNSAVED WORK MAY BE LOST", vec![
+                (format!("Force quit {}", target.app), false, Act::ForcePanel(true)),
+                ("Cancel".into(), false, Act::DismissPanel),
+            ])], hover, None);
+        }
+        if target.surface.is_some() {
+            sections.push(("APPLICATION", vec![(format!("Force quit {}…", target.app), false, Act::ForcePanel(false))]));
+        }
     }
     draw_menu(palette, scale, &sections, hover, None)
 }
@@ -133,6 +212,17 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn force_quit_targets_only_the_requested_process() {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(signal(0).is_err());
+        assert!(signal(1).is_err());
+        assert!(signal(std::process::id() as i32).is_err());
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        signal(child.id() as i32).unwrap();
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+    }
 
     #[test]
     fn moving_a_pin_preserves_other_launch_indices_and_restores_it_on_undock() {
