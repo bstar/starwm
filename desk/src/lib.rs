@@ -49,6 +49,7 @@ const HANDLE_W: i32 = 16;
 const HANDLE_H: i32 = 76;
 /// How tall the rail of icons under an edge's docked programs is.
 const RAIL: i32 = 40;
+const RAIL_STRIP: i32 = 4;
 /// How long a docked program takes to slide away or back, in milliseconds.
 const SLIDE: u64 = 200;
 /// How wide the strip is that a docked program's width is dragged by.
@@ -586,6 +587,8 @@ pub struct Desk {
     handles: [Option<(Layer, String, TabFade)>; 2],
     last_panel: [String; 2],
     /// The rails of the left edge and the right: what is drawn, and where a press lands.
+    rail_over: Option<usize>,
+    rail_fades: [TabFade; 2],
     rails: [(Layer, String, Vec<Zone>); 2],
     /// The strips along their inner edges.
     sashes: HashMap<String, Layer>,
@@ -696,6 +699,8 @@ impl Desk {
             sashes: HashMap::new(),
             cursors: HashMap::new(),
             shots: shot::Shots::default(),
+            rail_over: None,
+            rail_fades: Default::default(),
             rails: std::array::from_fn(|_| (Layer::panel_layer(host), String::new(), Vec::new())),
             sash: None,
             slides: HashMap::new(),
@@ -751,7 +756,7 @@ impl Desk {
 /// Where docked programs go: the screen under the bar, down to the rails
 /// of their icons at the foot.
 fn tall(size: (i32, i32), docks: &[ctl::Dock]) -> ctl::Rect {
-    let rail = if docks.is_empty() { 0 } else { RAIL };
+    let rail = if docks.is_empty() { 0 } else { RAIL_STRIP };
     (0, BAR, size.0, (size.1 - BAR - rail).max(64))
 }
 
@@ -795,15 +800,20 @@ fn rail_width(icons: usize) -> i32 {
 
 /// The rail of one edge, under what is docked there: an icon for each
 /// program, lit while the program is out.
-fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool) -> (Cv, Vec<Zone>) {
+fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool, height: i32) -> (Cv, Vec<Zone>) {
     let (wf, h) = (w as f32, RAIL as f32);
-    let mut cv = Cv::new(w, RAIL, s);
+    let mut cv = Cv::new(w, height, s);
     cv.fill(0.0, 0.0, wf, h, p.panel);
     cv.hline(0.0, 0.0, wf, p.line);
     if !sliding {
         cv.vline(if edge == ctl::Edge::Left { wf - 1.0 } else { 0.0 }, 0.0, h, p.line);
     }
     let mut zones = Vec::new();
+    if height == RAIL_STRIP {
+        let x = if edge == ctl::Edge::Left { 16.0 } else { wf - 34.0 };
+        cv.hline(x, 2.0, 18.0, p.acc);
+        return (cv, zones);
+    }
     let lift = 3.0;
     // From the screen's edge inward on the left; ending at it on the right.
     let mut x = if edge == ctl::Edge::Left { 6.0 } else { wf - rail_width(items.len()) as f32 + 6.0 };
@@ -3016,6 +3026,8 @@ impl Ext for State {
             let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
             let (layer, was, zones) = &mut d.rails[side];
             if !panels_enabled || items.is_empty() {
+                d.rail_fades[side] = TabFade::default();
+                if d.rail_over == Some(side) { d.rail_over = None; }
                 layer.hide();
                 was.clear();
                 zones.clear();
@@ -3029,13 +3041,17 @@ impl Ext for State {
             let w = above.max(rail_width(items.len()));
             let hover = d.hover.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
             let sliding = items.iter().any(|(_, app, _)| d.slides.contains_key(*app));
-            let key = format!("{s}|{w}|{items:?}|{hover:?}|{sliding}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
+            // Clip the reveal to this output. Only the strip reserves app space.
+            let progress = d.rail_fades[side].sample(Instant::now(), d.rail_over == Some(side),
+                d.motion.enabled && self.loop_handle.is_some());
+            let height = RAIL_STRIP + ((RAIL - RAIL_STRIP) * progress as i32 + 56) / 112;
+            let key = format!("{s}|{w}|{height}|{items:?}|{hover:?}|{sliding}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
             if key != *was {
-                let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover, sliding);
-                layer.show(host, &cv, w, RAIL);
+                let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover, sliding, height);
+                layer.show(host, &cv, w, height);
                 (*zones, *was) = (at, key);
             }
-            layer.put(sx + if side == 0 { 0 } else { sw - w }, sy + sh - RAIL);
+            layer.put(sx + if side == 0 { 0 } else { sw - w }, sy + sh - height);
         }
         d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
         let mut edged = HashSet::new();
@@ -3351,6 +3367,7 @@ impl Ext for State {
     /// The pointer has moved: what of ours it is over, and how it looks
     /// there.
     fn desk_pointer(&mut self) {
+        let mut rail_over = None;
         let moving = layout::motion(self);
         let Some(d) = desk!(self).as_mut() else { return };
         let (px, py) = self.host.pointer_at;
@@ -3401,6 +3418,7 @@ impl Ext for State {
                     shape = Some(Shape::Pointer);
                 }
                 Some(Hit::Rail(side)) => {
+                    rail_over = Some(*side);
                     hover = zone_at(&d.rails[*side].2, px, py).map(|a| (id, a));
                     shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
@@ -3439,6 +3457,10 @@ impl Ext for State {
         if moving { shape = Some(d.layout.cursor()); }
         if let Some(cursor) = shot::motion(d, &self.host) { shape = Some(cursor); }
         if d.menu_open && matches!(d.menu_kind,Act::Audio(_)) && d.audio.motion(px,py) {d.dirty=true;}
+        if rail_over != d.rail_over {
+            d.rail_over = rail_over;
+            d.dirty = true;
+        }
         if hover != d.hover {
             (d.hover, d.dirty) = (hover, true);
         }
@@ -3488,7 +3510,7 @@ impl Ext for State {
 
     fn desk_pointer_left(&mut self) {
         if let Some(d) = &mut desk!(self) {
-            if d.hover.take().is_some() {
+            if d.hover.take().is_some() | d.rail_over.take().is_some() {
                 d.dirty = true;
             }
         }
@@ -4601,11 +4623,23 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_rails_have_no_hidden_icon_targets() {
+        let p = palette::PALETTES[0];
+        for edge in [ctl::Edge::Left, ctl::Edge::Right] {
+            for height in RAIL_STRIP..=RAIL {
+                let (cv, zones) = draw_rail(&p, 1., 240, edge, &[(0, "starfold", true)], None, false, height);
+                assert_eq!(cv.h as i32, height);
+                assert_eq!(zones.is_empty(), height == RAIL_STRIP);
+            }
+        }
+    }
+
+    #[test]
     fn sliding_rails_omit_the_vertical_divider_on_both_edges() {
         let p = palette::PALETTES[0];
         for (edge, x) in [(ctl::Edge::Left, 239), (ctl::Edge::Right, 0)] {
             for sliding in [false, true] {
-                let (cv, _) = draw_rail(&p, 1., 240, edge, &[(0, "staramp", false)], None, sliding);
+                let (cv, _) = draw_rail(&p, 1., 240, edge, &[(0, "staramp", false)], None, sliding, RAIL);
                 for y in 1..RAIL as usize {
                     assert_eq!(cv.px[y * 240 + x], if sliding { p.panel } else { p.line });
                 }
@@ -4704,7 +4738,7 @@ mod tests {
         assert_eq!(zone_at(&zones, 640.0, 18.0), Some(Act::Weather));
         assert!(!zones.iter().any(|z| matches!(z.1, Act::Handle(_))));
         let items = [(0, "staramp", true), (1, "btop", false)];
-        let (_, rail) = draw_rail(&p, 2.0, 240, ctl::Edge::Left, &items, None, false);
+        let (_, rail) = draw_rail(&p, 2.0, 240, ctl::Edge::Left, &items, None, false, RAIL);
         assert_eq!(rail.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Handle(0), Act::Handle(1)]);
         // The workspace in use is the accent's.
         assert!(lit(&cv, p.acc) > 1000);
