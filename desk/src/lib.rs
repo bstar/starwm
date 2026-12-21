@@ -3221,7 +3221,10 @@ impl Ext for State {
             }
             d.scrim.solid(host, 0x5900_0000, sw, sh);
             d.scrim.put(sx, sy);
-            d.launch.put(sx + (sw - w) / 2, sy + (sh / 5).max(BAR + 24));
+            // Keep the footer reachable when the viewer is short.
+            let height = d.launch.picture.map_or(0, |(_, _, h)| h);
+            let y = (sh / 5).max(BAR + 24).min(sh - height - 8).max(0);
+            d.launch.put(sx + (sw - w) / 2, sy + y);
         } else if !d.launch_key.is_empty() {
             d.launch.hide();
             d.scrim.hide();
@@ -3411,7 +3414,7 @@ impl Ext for State {
                 }
                 Some(Hit::Launcher) => {
                     hover = zone_at(&d.launch_zones, px, py).map(|a| (id, a));
-                    shape = Some(Shape::Default);
+                    shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Notifications) => {
                     hover = zone_at(&d.notifications.zones, px, py).map(|a| (id, a));
@@ -4001,6 +4004,14 @@ impl Ext for State {
         let Some(d) = &mut desk!(self) else { return };
         let Some(l) = &mut d.launcher else { return };
         d.dirty = true;
+        if l.confirming {
+            match sym {
+                0xff1b => self.launcher_go(launcher::CANCEL),
+                RETURN | 0xff8d => self.launcher_go(launcher::CONFIRM),
+                _ => {}
+            }
+            return;
+        }
         match sym {
             0xff1b => d.launcher = None,
             RETURN | 0xff8d => {
@@ -4055,6 +4066,30 @@ impl Ext for State {
         let Some(mut l) = d.launcher.take() else { return };
         d.dirty = true;
         d.held += 1;
+        d.hover = None;
+        if l.confirming {
+            if i == launcher::CONFIRM {
+                if self.session_control.is_some() {
+                    // Use the native session channel directly, never a fallback socket.
+                    if let Ok((_reader, reply)) = UnixStream::pair() {
+                        recovery::request(self, "end", reply);
+                    }
+                } else {
+                    self.running = false;
+                }
+                return;
+            }
+            l.confirming = false;
+            l.rev += 1;
+            d.launcher = Some(l);
+            return;
+        }
+        if i == launcher::LOGOUT || l.items.get(i).is_some_and(|item| item.go == launcher::Go::Logout) {
+            l.confirming = true;
+            l.rev += 1;
+            d.launcher = Some(l);
+            return;
+        }
         let layer = d.panels[0].bar.id();
         let Some(item) = l.items.get(i).cloned() else { return };
         l.picked(&item.id);
@@ -4064,6 +4099,7 @@ impl Ext for State {
             d.placement.next_launch = origin;
         }
         match item.go {
+            launcher::Go::Logout => unreachable!(),
             launcher::Go::Exec { command, terminal: true } => self.desk_terminal(Some(&command)),
             launcher::Go::Exec { command, .. } | launcher::Go::Shell(command) => self.desk_run(&command),
             launcher::Go::Terminal => self.desk_terminal(None),

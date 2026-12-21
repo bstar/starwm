@@ -12,7 +12,11 @@ pub const WIDTH: i32 = 640;
 const HEAD: i32 = 52;
 const ROW: i32 = 40;
 const ROWS: usize = 8;
-const FOOT: i32 = 30;
+const FOOT: i32 = 38;
+// Footer actions are outside the bounded result list.
+pub const LOGOUT: usize = MOST;
+pub const CANCEL: usize = MOST + 1;
+pub const CONFIRM: usize = MOST + 2;
 /// The most that is listed: more than that is typed down, not paged through.
 const MOST: usize = 60;
 
@@ -21,6 +25,7 @@ const MOST: usize = 60;
 pub enum Go {
     Exec { command: String, terminal: bool },
     Shell(String),
+    Logout,
     Terminal,
     Window(char),
     Workspace(usize),
@@ -231,6 +236,7 @@ fn now() -> u64 {
 
 pub struct Launcher {
     pub query: String,
+    pub confirming: bool,
     apps: Vec<App>,
     /// How often each thing has been picked, and when last.
     uses: HashMap<String, (u32, u64)>,
@@ -254,7 +260,7 @@ impl Launcher {
     }
 
     pub fn with(apps: Vec<App>, uses: HashMap<String, (u32, u64)>) -> Launcher {
-        Launcher { query: String::new(), apps, uses, items: Vec::new(), sel: 0, top: 0, rev: 0 }
+        Launcher { confirming: false, query: String::new(), apps, uses, items: Vec::new(), sel: 0, top: 0, rev: 0 }
     }
 
     pub fn programs(&self) -> usize {
@@ -309,6 +315,13 @@ impl Launcher {
         } else {
             if let Some((score, marks)) = found(&q, &terminal.name) {
                 ranked.push((score + 10 + self.worth(&terminal.id), Item { marks, ..terminal }));
+            }
+            if q.eq_ignore_ascii_case("logout") || q.eq_ignore_ascii_case("log out") {
+                ranked.push((10000, Item {
+                    tag: "WM".into(), name: "Log Out…".into(),
+                    detail: "End this desktop session".into(), hint: "WM".into(),
+                    id: String::new(), go: Go::Logout, marks: Vec::new(),
+                }));
             }
             if q.eq_ignore_ascii_case("end session confirm") {
                 ranked.push((10000, Item {
@@ -465,12 +478,32 @@ pub fn draw(p: &Palette, s: f32, w: i32, l: &Launcher, hover: Option<usize>) -> 
     // What the keys do.
     let fy = hf - FOOT as f32;
     cv.hline(1.0, fy, wf - 2.0, p.line);
-    let mut x = 18.0;
-    for (key, does) in [("ENTER", "OPEN"), ("TAB", "NEXT"), ("ESC", "CLOSE")] {
-        x += cv.text(Font::MonoMedium, 10.0, x, fy + 19.0, key, p.fg) + 6.0;
-        x += cv.text(Font::Mono, 10.0, x, fy + 19.0, does, p.dim) + 18.0;
+    let red = 0xffff8996;
+    let buttons = if l.confirming {
+        zones.clear();
+        let warning = if starwm::config::port() { "Close this viewer and its apps?" } else { "Log out? Unsaved work may be lost." };
+        let msg = fit(Font::SansMedium, 13., s, warning, wf - 206.);
+        cv.text(Font::SansMedium, 13., 12., fy + 24., &msg, p.fg);
+        vec![(CONFIRM, "Log Out", wf - 176., red), (CANCEL, "Cancel", wf - 90., p.fg)]
+    } else {
+        let mut x = 16.;
+        for (key, does) in [("ENTER", "OPEN"), ("TAB", "NEXT"), ("ESC", "CLOSE")] {
+            if x + 84. > wf - 100. { break; }
+            x += cv.text(Font::MonoMedium, 10., x, fy + 23., key, p.fg) + 6.;
+            x += cv.text(Font::Mono, 10., x, fy + 23., does, p.dim) + 18.;
+        }
+        if wf - x > 220. {
+            cv.text_right(Font::Mono, 10., wf - 106., fy + 23., &format!("{} PROGRAMS", l.programs()), p.dim);
+        }
+        vec![(LOGOUT, "Log Out…", wf - 90., red)]
+    };
+    for (id, label, x, color) in buttons {
+        let over = hover == Some(id);
+        cv.rrect(x, fy + 5., 80., 28., 3., if over { p.raise } else { p.panel });
+        cv.ring(x, fy + 5., 80., 28., 3., if over { color } else { p.line });
+        cv.text_mid(Font::SansMedium, 13., x + 40., fy + 24., label, color);
+        zones.push(((x, fy + 5., 80., 28.), id));
     }
-    cv.text_right(Font::Mono, 10.0, wf - 18.0, fy + 19.0, &format!("{} PROGRAMS", l.programs()), p.dim);
     (cv, h, zones)
 }
 
@@ -540,7 +573,25 @@ mod tests {
         l.step(100);
         assert_eq!(l.sel, 20);
         let (cv, h, zones) = draw(&crate::palette::PALETTES[0], 1.0, WIDTH, &l, None);
-        assert_eq!((cv.w, cv.h, zones.len()), (WIDTH, h, ROWS));
-        assert_eq!(zones.last().unwrap().1, 20);
+        assert_eq!((cv.w, cv.h, zones.len()), (WIDTH, h, ROWS + 1));
+        assert_eq!(zones[ROWS - 1].1, 20);
+        assert_eq!(zones[ROWS].1, LOGOUT);
+    }
+
+    #[test]
+    fn logout_confirmation_replaces_original_button_with_cancel() {
+        let mut l = Launcher::with(vec![], HashMap::new());
+        l.query = "logout".into();
+        l.refresh(&Around::default());
+        assert_eq!(l.items[0].go, Go::Logout);
+        let p = &crate::palette::PALETTES[0];
+        let (_, h, zones) = draw(p, 1., WIDTH, &l, None);
+        l.confirming = true;
+        let (_, h2, confirm) = draw(p, 1., WIDTH, &l, None);
+        assert_eq!(h, h2);
+        assert_eq!(confirm.len(), 2);
+        assert_eq!(confirm[1], (zones.last().unwrap().0, CANCEL));
+        assert_eq!(confirm[0].1, CONFIRM);
+        assert!(confirm[0].0.0 + confirm[0].0.2 < confirm[1].0.0);
     }
 }

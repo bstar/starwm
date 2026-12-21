@@ -786,9 +786,12 @@ Ctrl+Alt+L locks without requesting display power-off.
     starwm session restore
     starwm session end --confirm
 
-End Session disconnects applications. Save work first. The launcher exposes
-this action only when you type `end session confirm`. Ctrl+Alt+Backspace
-remains the immediate exit shortcut.
+Save work before logging out. Open RUN with Super+Space and choose **Log Out…**
+at the bottom, or type `logout` and press Enter. Confirm **Log Out** to end
+the native session and return to the login greeter. Escape or **Cancel** goes
+back to RUN. Inside STAR/PORT this closes only the viewer and its applications.
+The exact command `end session confirm` and Ctrl+Alt+Backspace still bypass the
+confirmation prompt.
 
 A fresh login can recover a layout, including workspace, connector, window
 bounds, pinning and minimized state. Recovery cannot reconstruct process memory,
