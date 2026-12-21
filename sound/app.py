@@ -9,13 +9,12 @@ import sys
 from pathlib import Path
 
 import audio
+from controls import Number, Picker
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
-    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QInputDialog,
@@ -224,7 +223,7 @@ class Editor(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(20, 16, 20, 12)
         v.setSpacing(14)
-        self.output = QComboBox()
+        self.output = Picker("Output", accent)
         self.output.setMinimumWidth(240)
         self.output.setMaximumWidth(330)
         self.bypass = button("Bypass", self.compare)
@@ -255,7 +254,7 @@ class Editor(QWidget):
         )
         self.output.activated.connect(self.route)
         self.output.setToolTip("Changing outputs returns to direct playback")
-        self.names = QComboBox()
+        self.names = Picker("Profile", LILAC)
         self.names.setMinimumWidth(186)
         self.names.activated.connect(self.choose)
         self.headroom = label("", MINT)
@@ -270,9 +269,9 @@ class Editor(QWidget):
         )
         self.graph = Graph(self)
         v.addWidget(self.graph, 1)
-        self.number = QComboBox()
+        self.number = Picker("Band", accent)
         self.number.activated.connect(self.select)
-        self.kind = QComboBox()
+        self.kind = Picker("Filter type", MINT)
         self.kind.addItems(audio.KINDS.values())
         self.kind.activated.connect(lambda i: self.set_band(kind=list(audio.KINDS)[i]))
         self.enabled = button("On", lambda: self.set_band(on=not self.current["on"]))
@@ -284,7 +283,7 @@ class Editor(QWidget):
             ("q", 0.1, 20, 0.05, ""),
             ("gain", -30, 0, 0.5, " dB"),
         ]:
-            w = QDoubleSpinBox()
+            w = Number({"hz": "Frequency", "db": "Gain", "q": "Q", "gain": "Preamp"}[key], accent)
             w.setRange(lo, hi)
             w.setDecimals(2)
             w.setSingleStep(step)
@@ -540,6 +539,22 @@ class Editor(QWidget):
         self.refresh()
 
 
+def style(app, accent):
+    app.setStyle("Fusion")
+    app.setStyleSheet(f"""
+    QWidget {{background:#1e2124;color:{INK};font:13px 'DejaVu Sans';}}
+    QLabel {{font:12px 'DejaVu Sans Mono';}}
+    QPushButton,QLineEdit {{background:#252a2e;border:1px solid #394148;border-radius:5px;padding:6px 9px;min-height:18px;}}
+    QPushButton:hover {{border-color:{accent};color:{accent};}}
+    QPushButton:checked {{color:{PEACH};border-color:{PEACH};}}
+    QPushButton:pressed {{background:#39434b;}}
+    QPushButton#power {{color:{accent};font-weight:600;min-width:88px;}}
+    QSlider::groove:horizontal {{background:#404950;height:4px;border-radius:2px;}}
+    QSlider::sub-page:horizontal {{background:{accent};}}
+    QSlider::handle:horizontal {{background:{INK};width:10px;margin:-3px 0;border-radius:5px;}}
+    """)
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="starsound", description="STAR/SOUND headphone profiles and system output"
@@ -569,20 +584,7 @@ def main():
         raise RuntimeError(server.errorString())
     accent = QColor("#" + args.accent)
     accent = accent.name() if accent.isValid() else "#84d6ff"
-    app.setStyle("Fusion")
-    app.setStyleSheet(f"""
-    QWidget {{background:#1e2124;color:{INK};font:13px 'DejaVu Sans';}}
-    QLabel {{font:12px 'DejaVu Sans Mono';}}
-    QPushButton,QComboBox,QDoubleSpinBox,QLineEdit {{background:#252a2e;border:1px solid #394148;border-radius:5px;padding:6px 9px;min-height:18px;}}
-    QPushButton:hover,QComboBox:hover,QDoubleSpinBox:focus {{border-color:{accent};color:{accent};}}
-    QPushButton:checked {{color:{PEACH};border-color:{PEACH};}}
-    QPushButton:pressed {{background:#39434b;}}
-    QPushButton#power {{color:{accent};font-weight:600;min-width:88px;}}
-    QComboBox QAbstractItemView {{selection-background-color:#38444b;selection-color:{accent};padding:4px;}}
-    QSlider::groove:horizontal {{background:#404950;height:4px;border-radius:2px;}}
-    QSlider::sub-page:horizontal {{background:{accent};}}
-    QSlider::handle:horizontal {{background:{INK};width:10px;margin:-3px 0;border-radius:5px;}}
-    """)
+    style(app, accent)
 
     def error(kind, value, tb):
         sys.__excepthook__(kind, value, tb)
