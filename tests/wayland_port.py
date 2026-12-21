@@ -125,7 +125,13 @@ def run(root):
 
         initial = launch("port-test", "bb2222")
         child = initial["slot"]
-        inside("win", "move", child, "140,170")
+        assert initial["pid"] > 0 and initial["header"], initial
+        inside("dock", child, "left", "--size", "720")
+        until(lambda: (w := terminal()) and w["docked"] == "port-test" and not w["header"])
+        inside("undock", "port-test")
+        until(lambda: (w := terminal()) and w["header"] and w["pid"] == initial["pid"])
+        inside("win", "move", child, "140,170", "--size", f'{initial["w"]}x{initial["h"]}')
+        until(lambda: (w := terminal()) and (w["w"], w["h"]) == (initial["w"], initial["h"]))
         until(lambda: overlap() == "bb2222")
         other = launch("port-stack", "1166cc")["slot"]
         inside("win", "move", other, "360,290")

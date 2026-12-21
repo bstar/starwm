@@ -1837,9 +1837,12 @@ impl Ext for State {
             .iter()
             .map(|w| {
                 let s = w.toplevel.wl_surface();
+                let pid = s.client().and_then(|c| c.get_credentials(&self.dh).ok()).map_or(0, |c| c.pid);
+                let header = w.shell.framed && docked(&w.shell).is_none()
+                    && !w.toplevel.with_pending_state(|st| st.states.contains(xdg_toplevel_state::Fullscreen));
                 let g = self.bounds(s).map_or((0, 0, 0, 0), |g| (w.x + g.loc.x, w.y + g.loc.y, g.size.w, g.size.h));
                 format!(
-                    "{{\"slot\":\"{}\",\"title\":{},\"app\":{},\"workspace\":{},\"output\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"focused\":{},\"minimized\":{},\"visible\":{},\"pinned\":{},\"docked\":{}}}",
+                    "{{\"slot\":\"{}\",\"title\":{},\"app\":{},\"workspace\":{},\"output\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"focused\":{},\"minimized\":{},\"visible\":{},\"pinned\":{},\"docked\":{},\"pid\":{pid},\"header\":{header}}}",
                     w.shell.slot,
                     ctl::quote(&title_of(s)),
                     ctl::quote(&app_of(s)),
