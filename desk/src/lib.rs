@@ -1087,20 +1087,22 @@ fn focus_corner(w: i32, h: i32, scale: f32, color: u32, right: bool, bottom: boo
 }
 
 fn playtronics_glyph(cv: &mut Cv, act: Act, x: f32, y: f32, c: u32, engaged: bool) {
-    // Compass uses the anchor's 2 px dots on a 3 px pitch.
-    let rows = match act {
-        Act::Pin if engaged => [0b01110, 0b00100, 0b10101, 0b11111, 0b00100],
-        Act::Pin => [0b00100, 0b01110, 0b00100, 0b10101, 0b01110],
-        Act::Minimize => [0, 0, 0b01110, 0, 0],
-        Act::Maximize if engaged => [0, 0b01110, 0b01010, 0b01110, 0],
-        Act::Maximize => [0b11011, 0b11011, 0, 0b11011, 0b11011],
-        Act::Close => [0b10001, 0b01010, 0b00100, 0b01010, 0b10001],
+    // Micro Grid uses single-pixel dots. Keep the anchor on its original grid.
+    let rows: &[u8] = match act {
+        Act::Pin if engaged => &[0b01110, 0b00100, 0b10101, 0b11111, 0b00100],
+        Act::Pin => &[0b00100, 0b01110, 0b00100, 0b10101, 0b01110],
+        Act::Minimize => &[0, 0, 0, 0b1111111, 0, 0, 0],
+        Act::Maximize if engaged => &[0, 0b0111110, 0b0100010, 0b0100010, 0b0100010, 0b0111110, 0],
+        Act::Maximize => &[0b1110111, 0b1000001, 0b1000001, 0, 0b1000001, 0b1000001, 0b1110111],
+        Act::Close => &[0b1000001, 0b0100010, 0b0010100, 0b0001000, 0b0010100, 0b0100010, 0b1000001],
         _ => return,
     };
-    for (row, bits) in rows.into_iter().enumerate() {
-        for col in 0..5 {
-            if bits & (0b10000 >> col) != 0 {
-                cv.fill(x + 1.0 + 3.0 * col as f32, y + 1.0 + 3.0 * row as f32, 2.0, 2.0, c);
+    let dot = if act == Act::Pin { 2.0 } else { 1.0 };
+    let pitch = dot + 1.0;
+    for (row, &bits) in rows.iter().enumerate() {
+        for col in 0..rows.len() {
+            if bits & (1 << (rows.len() - col - 1)) != 0 {
+                cv.fill(x + 1.0 + pitch * col as f32, y + 1.0 + pitch * row as f32, dot, dot, c);
             }
         }
     }
@@ -4709,16 +4711,16 @@ mod tests {
     fn playtronics_dot_matrix_coverage() {
         for scale in [1, 2] {
             for (act, engaged, area) in [
-                (Act::Minimize, false, 12), (Act::Maximize, false, 64),
-                (Act::Close, false, 36), (Act::Pin, false, 44), (Act::Pin, true, 52), (Act::Maximize, true, 32),
+                (Act::Minimize, false, 7), (Act::Maximize, false, 20),
+                (Act::Close, false, 13), (Act::Pin, false, 44), (Act::Pin, true, 52), (Act::Maximize, true, 16),
             ] {
                 let mut cv = Cv::new(16, 16, scale as f32);
                 playtronics_glyph(&mut cv, act, 0.0, 0.0, u32::MAX, engaged);
                 assert_eq!(cv.px.iter().filter(|&&px| px != 0).count(), area * scale * scale);
                 if act == Act::Maximize {
                     let lit = |i: usize| cv.px[scale * (i * cv.w as usize + 7)] != 0;
-                    assert_eq!(cv.px[scale * (2 * cv.w as usize + 2)] != 0, !engaged);
-                    assert_eq!(lit(4), engaged);
+                    assert_eq!(cv.px[scale * (cv.w as usize + 1)] != 0, !engaged);
+                    assert_eq!(lit(3), engaged);
                     assert!(!lit(7));
                 }
             }
