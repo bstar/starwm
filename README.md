@@ -654,7 +654,9 @@ STAR/WM. You can also launch the picker with `starwm msg screenshot`.
 | Super + Shift + S | Active monitor |
 | Super + Ctrl + S | All monitors in one PNG |
 
+The picker freezes the desktop when it opens, including menus and hover controls.
 Drag in either direction, including across displays, and release to capture.
+Window mode and timed captures use the live scene instead.
 Space switches between area and window selection. Use R for a region, W for
 a window, M for a monitor or A for all displays. Click to take the shot.
 C cycles between save and copy, copy only and save only. T cycles through

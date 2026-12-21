@@ -60,6 +60,7 @@ struct Picker {
     point: (i32, i32),
     anchor: Option<(i32, i32)>,
     tool: (i32, i32),
+    frozen: Layer,
     // Four shaded rectangles, four outlines, the controls and an input plane.
     layers: [Layer; 10],
     last: String,
@@ -109,7 +110,56 @@ fn selection(state: &State, d: &Desk, p: &Picker) -> Option<(Rect, Option<Object
     }
 }
 
+// Keep the snapshot in one desk-owned SHM buffer. The picker displays that
+// same buffer while the user drags, even if a menu or tooltip disappears.
+fn freeze(state: &State, d: &Desk) -> Result<Layer, String> {
+    let (w,h) = state.host.size;
+    let image = scene::render(state, d, (0,0,w,h), None)?;
+    let mut layer = Layer::new(&state.host);
+    let i = layer.buffer(&state.host,w,h).ok_or("cannot allocate screenshot preview")?;
+    let b = &layer.bufs[i];
+    // A fresh, tightly packed ARGB buffer that has not yet been attached.
+    let dst = unsafe { std::slice::from_raw_parts_mut(b.ptr, b.len) };
+    for (pixel, rgba) in dst.chunks_exact_mut(4).zip(image.px.chunks_exact(4)) {
+        pixel.copy_from_slice(&[rgba[2],rgba[1],rgba[0],rgba[3]]);
+    }
+    layer.picture = Some((i,w,h));
+    layer.put(0,0);
+    Ok(layer)
+}
+
 impl Picker {
+    fn preview_frame(&mut self) {
+        let layer = &mut self.frozen;
+        if self.mode == Mode::Window || self.delay != 0 {
+            layer.hide();
+        } else if !layer.mapped {
+            let b = &layer.bufs[0];
+            b.busy.store(true, Ordering::Release);
+            layer.surface.attach(Some(&b.buffer),0,0);
+            layer.surface.damage_buffer(0,0,i32::MAX,i32::MAX);
+            layer.surface.commit();
+            layer.mapped = true;
+        }
+    }
+
+    fn crop(&self, (x,y,w,h): Rect) -> Result<Rgba,String> {
+        let b = &self.frozen.bufs[0];
+        if x < 0 || y < 0 || w <= 0 || h <= 0 || x > b.w-w || y > b.h-h {
+            return Err("selection outside captured desktop".into());
+        }
+        // The mapping stays immutable for the lifetime of this picker.
+        let src = unsafe { std::slice::from_raw_parts(b.ptr, b.len) };
+        let mut px = Vec::with_capacity(w as usize * h as usize * 4);
+        for row in y..y+h {
+            let start = row as usize * b.stride as usize + x as usize * 4;
+            for p in src[start..start + w as usize * 4].chunks_exact(4) {
+                px.extend_from_slice(&[p[2],p[1],p[0],p[3]]);
+            }
+        }
+        Ok(Rgba { w:w as usize, h:h as usize, px })
+    }
+
     fn action(&self) -> Option<u32> {
         let (x, y) = self.tool;
         if !inside((x, y, TOOL_W, TOOL_H), self.point) {
@@ -221,6 +271,11 @@ impl Picker {
 pub(super) fn sync(state: &mut State, order: &mut Vec<(HSub, HSurface)>) {
     let Some(d) = desk!(state).as_mut() else { return };
     if let Some(mut p) = d.shots.picker.take() {
+        if state.host.size != (p.frozen.bufs[0].w, p.frozen.bufs[0].h) { return; }
+        p.preview_frame();
+        if p.frozen.mapped {
+            order.push((p.frozen.sub.clone(), p.frozen.surface.clone()));
+        }
         let r = selection(state, d, &p).map(|t| t.0);
         p.draw(&state.host, r);
         order.extend(p.layers.iter().map(|l| (l.sub.clone(), l.surface.clone())));
@@ -410,7 +465,12 @@ fn finish(state: &mut State) {
         });
         return;
     }
-    if let Err(e) = capture(state, area, only, p.dest, None) {
+    let result = if only.is_none() {
+        p.crop(area).and_then(|image| encode(state, image, p.dest, None))
+    } else {
+        capture(state, area, only, p.dest, None)
+    };
+    if let Err(e) = result {
         notice(state, Err(e))
     }
 }
@@ -448,9 +508,11 @@ pub(super) fn request(state: &mut State, mode: &str, dest: &str, stream: Option<
     let (area, only) = match mode {
         "pick" | "area" => {
             let (x, y, w, h) = screen;
+            let frozen = freeze(state,d)?;
             d.menu_open = false;
             d.launcher = None;
             d.shots.picker = Some(Picker {
+                frozen,
                 mode: Mode::Area,
                 delay: 0,
                 dest,
@@ -484,6 +546,10 @@ pub(super) fn request(state: &mut State, mode: &str, dest: &str, stream: Option<
 fn capture(state: &mut State, area: Rect, only: Option<ObjectId>, dest: Destination, stream: Option<UnixStream>) -> Result<(), String> {
     let d = desk_ref!(state).as_ref().ok_or("no desktop")?;
     let image = scene::render(state, d, area, only.as_ref())?;
+    encode(state, image, dest, stream)
+}
+
+fn encode(state: &mut State, image: Rgba, dest: Destination, stream: Option<UnixStream>) -> Result<(),String> {
     let display = state.display_name.clone();
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
