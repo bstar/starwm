@@ -769,8 +769,15 @@ fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
         }
         // A channel.
         "cord" => cv.stroke(&[line((-2.0, -7.0), (-4.0, 7.0)), line((4.0, -7.0), (2.0, 7.0)), line((-7.5, -2.5), (7.5, -2.5)), line((-7.5, 2.5), (7.5, 2.5))], 1.5, c),
+        // FOLD's folder tab and front lip.
+        "fold" => cv.stroke(&[
+            line((-8., -6.), (-2., -6.)), line((-2., -6.), (0., -4.)),
+            line((0., -4.), (8., -4.)), line((8., -4.), (8., 6.)),
+            line((8., 6.), (-8., 6.)), line((-8., 6.), (-8., -6.)),
+            line((-8., -1.), (8., -1.)),
+        ], 1.5, c),
         // A prompt.
-        "flux" | "mux" | "fold" => cv.stroke(&[line((-7.0, -5.0), (-1.0, 0.0)), line((-1.0, 0.0), (-7.0, 5.0)), line((1.0, 6.0), (7.5, 6.0))], 1.75, c),
+        "flux" | "mux" => cv.stroke(&[line((-7.0, -5.0), (-1.0, 0.0)), line((-1.0, 0.0), (-7.0, 5.0)), line((1.0, 6.0), (7.5, 6.0))], 1.75, c),
         // Its initials, framed.
         label => {
             cv.ring(cx - 9.0, cy - 9.0, 18.0, 18.0, 4.0, c);
@@ -4546,6 +4553,21 @@ mod tests {
         assert_eq!(fade.sample(at(325), true, true), 112);
         assert!(fade.last.is_none());
         assert_eq!(fade.sample(at(330), false, false), 0);
+    }
+
+    #[test]
+    fn fold_panel_icon_is_distinct_from_flux_at_each_scale() {
+        for scale in [1.0, 1.5, 2.0] {
+            let icon = |name| {
+                let mut cv = Cv::new(20, 20, scale);
+                draw_icon(&mut cv, name, 10., 10., u32::MAX);
+                cv.px
+            };
+            let folder = icon("starfold");
+            assert!(folder.iter().any(|&pixel| pixel != 0));
+            assert_eq!(folder, icon("FOLD"));
+            assert_ne!(folder, icon("starflux"));
+        }
     }
 
     #[test]
