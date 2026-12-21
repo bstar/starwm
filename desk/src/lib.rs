@@ -1130,13 +1130,33 @@ fn playtronics_glyph(cv: &mut Cv, act: Act, x: f32, y: f32, c: u32, engaged: boo
     cv.glyph_outline(x, y, contours, c);
 }
 
+// Window-local device pixels keep the grain stationary during a drag.
+fn title_gradient(cv: &mut Cv, panel: u32) {
+    const BAYER: [[usize; 4]; 4] = [
+        [0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5],
+    ];
+    let shift = |delta: i8| u32::from_be_bytes({
+        let [a, r, g, b] = panel.to_be_bytes();
+        [a, r.saturating_add_signed(delta), g.saturating_add_signed(delta), b.saturating_add_signed(delta)]
+    });
+    let (light, dark) = (shift(3), shift(-3));
+    let span = (cv.h as usize - 1).max(1);
+    for (y, row) in cv.px.chunks_exact_mut(cv.w as usize).enumerate() {
+        let threshold = (16 * y + span / 2) / span;
+        let tile = BAYER[y % 4].map(|v| if v < threshold { dark } else { light });
+        for (x, pixel) in row.iter_mut().enumerate() {
+            *pixel = tile[x % 4];
+        }
+    }
+}
+
 /// A title strip `w` wide, and where its buttons are.
 fn draw_title(p: &Palette, s: f32, w: i32, t: &Title) -> (Cv, Vec<Zone>) {
     let b = t.edge as f32;
     let (wf, h) = (w as f32, (TITLE + t.edge) as f32);
     let mut cv = Cv::new(w, TITLE + t.edge, s);
     let radius = if t.edge > 0 { 6.0 } else { 0.0 };
-    cv.rrect(0.0, 0.0, wf, h + 12.0, radius, p.panel);
+    title_gradient(&mut cv, p.panel);
     let mut zones = Vec::new();
     // As many buttons as leave room for the slot's tag: the last to go is
     // the one that closes.
@@ -4952,6 +4972,17 @@ mod tests {
             let close = draw(Act::Close, false);
             assert!(lit(&close, 8., 8.) && !lit(&close, 8., 4.));
         }
+    }
+
+    #[test]
+    fn title_dither_stays_within_three_levels_of_the_panel() {
+        let mut cv = Cv::new(7, 37, 1.0);
+        title_gradient(&mut cv, 0xff1e2124);
+        let rows = cv.px.chunks_exact(7).collect::<Vec<_>>();
+        assert_eq!(rows[0], &[0xff212427; 7]);
+        assert_eq!(rows[36], &[0xff1b1e21; 7]);
+        assert_eq!(&rows[18][..4], &[0xff1b1e21, 0xff212427, 0xff1b1e21, 0xff212427]);
+        assert_eq!(&rows[18][..3], &rows[18][4..]);
     }
 
     #[test]
