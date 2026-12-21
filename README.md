@@ -496,6 +496,16 @@ Click the readings for 60 seconds of history, memory use in GiB, separate
 network rates and CPU and GPU temperatures when available. Click again,
 click outside, or press Escape to close. Network graphs scale independently.
 
+### Playtronics connections
+
+Click the network icon beside audio to check Ethernet, Wi-Fi and Bluetooth.
+The switches control Wi-Fi and Bluetooth power. **Manage** opens NetworkManager’s
+connection selector for Ethernet and Wi-Fi, or Bluetui for Bluetooth pairing
+and devices. **Edit network profiles** opens the NetworkManager editor.
+The dropdown polls only while open. These controls use the machine running
+STAR/WM and require NetworkManager, BlueZ, nmcli, nmtui, bluetoothctl, bluetui
+and starport on PATH.
+
 ### Playtronics weather
 
 Click **Set weather city** in the center of the top bar. Type a city or a
