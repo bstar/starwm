@@ -50,6 +50,7 @@ const HANDLE_H: i32 = 76;
 /// How tall the rail of icons under an edge's docked programs is.
 const RAIL: i32 = 40;
 const RAIL_STRIP: i32 = 7;
+const RAIL_RED: u32 = 0xffff6388; // Playtronics Cherry
 const FOCUS_WIDTH: i32 = 76;
 const FOCUS_HEIGHT: i32 = 27;
 /// How long a docked program takes to slide away or back, in milliseconds.
@@ -810,13 +811,13 @@ fn rail_width(icons: usize) -> i32 {
 
 /// The rail of one edge, under what is docked there: an icon for each
 /// program, lit while the program is out.
-fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool, height: i32, focused: bool) -> (Cv, Vec<Zone>) {
+fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool, height: i32) -> (Cv, Vec<Zone>) {
     let (wf, h) = (w as f32, RAIL as f32);
     let mut cv = Cv::new(w, height, s);
     if w == RAIL_STRIP {
         // Leave the horizontal focus stroke visible through the rest of the hit area.
         let x = if edge == ctl::Edge::Left { 0.0 } else { wf - 3.0 };
-        cv.fill(x, 0.0, 3.0, height as f32, if focused { p.acc } else { p.dim });
+        cv.fill(x, 0.0, 3.0, height as f32, RAIL_RED);
         return (cv, Vec::new());
     }
     cv.fill(0.0, 0.0, wf, h, p.panel);
@@ -3033,8 +3034,6 @@ impl Ext for State {
         let beside = (sx, sy + top, sw, height);
         let mut shown = ctl::layout(&up, beside).1;
         d.slide_offsets = slid(&mut shown, &d.docks, &d.slides);
-        let focused_app = self.windows.iter().find(|w| focus.as_ref() == Some(w.toplevel.wl_surface()))
-            .and_then(|w| docked(&w.shell));
         // Anchor the overlay to the outer corner, independent of panel resizing.
         for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
             let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
@@ -3053,10 +3052,9 @@ impl Ext for State {
             let progress = d.rail_fades[side].sample(Instant::now(), d.rail_over == Some(side),
                 d.motion.enabled && self.loop_handle.is_some());
             let (w, height) = rail_size(items.len(), progress as i32);
-            let focused = items.iter().any(|(_, app, shown)| *shown && Some(*app) == focused_app);
-            let key = format!("{s}|{w}|{height}|{items:?}|{hover:?}|{sliding}|{focused}|{pal:?}");
+            let key = format!("{s}|{w}|{height}|{items:?}|{hover:?}|{sliding}|{pal:?}");
             if key != *was {
-                let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover, sliding, height, focused);
+                let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover, sliding, height);
                 layer.show(host, &cv, w, height);
                 (*zones, *was) = (at, key);
             }
@@ -4647,13 +4645,13 @@ mod tests {
             for progress in 0..=112 {
                 let (w, height) = rail_size(1, progress);
                 assert!(w >= 7 && height >= 27);
-                let (cv, zones) = draw_rail(&p, 1., w, edge, &[(0, "starfold", true)], None, false, height, true);
+                let (cv, zones) = draw_rail(&p, 1., w, edge, &[(0, "starfold", true)], None, false, height);
                 assert_eq!(cv.h as i32, height);
                 assert_eq!(zones.is_empty(), w == RAIL_STRIP);
                 if w == RAIL_STRIP {
                     for (i, pixel) in cv.px.iter().enumerate() {
                         let on_edge = if edge == ctl::Edge::Left { i % 7 < 3 } else { i % 7 >= 4 };
-                        assert_eq!(*pixel, if on_edge { p.acc } else { 0 });
+                        assert_eq!(*pixel, if on_edge { 0xffff6388 } else { 0 });
                     }
                 }
             }
@@ -4665,7 +4663,7 @@ mod tests {
         let p = palette::PALETTES[0];
         for (edge, x) in [(ctl::Edge::Left, 239), (ctl::Edge::Right, 0)] {
             for sliding in [false, true] {
-                let (cv, _) = draw_rail(&p, 1., 240, edge, &[(0, "staramp", false)], None, sliding, RAIL, false);
+                let (cv, _) = draw_rail(&p, 1., 240, edge, &[(0, "staramp", false)], None, sliding, RAIL);
                 for y in 1..RAIL as usize {
                     assert_eq!(cv.px[y * 240 + x], if sliding { p.panel } else { p.line });
                 }
@@ -4764,7 +4762,7 @@ mod tests {
         assert_eq!(zone_at(&zones, 640.0, 18.0), Some(Act::Weather));
         assert!(!zones.iter().any(|z| matches!(z.1, Act::Handle(_))));
         let items = [(0, "staramp", true), (1, "btop", false)];
-        let (_, rail) = draw_rail(&p, 2.0, 240, ctl::Edge::Left, &items, None, false, RAIL, false);
+        let (_, rail) = draw_rail(&p, 2.0, 240, ctl::Edge::Left, &items, None, false, RAIL);
         assert_eq!(rail.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Handle(0), Act::Handle(1)]);
         // The workspace in use is the accent's.
         assert!(lit(&cv, p.acc) > 1000);
