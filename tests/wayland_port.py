@@ -18,6 +18,7 @@ def run(root):
                XDG_CACHE_HOME=str(root/"cache"), DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/none",
                WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_HEADLESS_OUTPUTS="1",
                LD_LIBRARY_PATH=f"{BUILD}:{BUILD/'deps'}")
+    env["STARWM_SCREENSHOT_DIR"] = str(root/"shots")
     config = root/"sway.conf"
     # Keep Sway's resize command in client pixels, independent of its font and frame.
     config.write_text("xwayland disable\ndefault_border none\ndefault_floating_border none\n"
@@ -111,6 +112,18 @@ def run(root):
             panel_key("bracketleft", "shift", "hidden")
             panel_key("backslash", None, "shown")
             print("Viewer handles panel toggles and explicit reveal/hide.")
+            if shutil.which("magick"):
+                # Picking dismisses RUN. Its header must still be in the
+                # saved image, exactly as presented before the picker opened.
+                call("wtype", "-s", "100", "-M", "logo", "-k", "space", "-m", "logo", "-s", "250")
+                header = call("grim", "-g", "1360,626 480x52", "-t", "ppm", "-")
+                call(STAR, "msg", "screenshot", "pick", "save")
+                call("wtype", "-s", "150", "-k", "m", "-s", "100", "-k", "Return")
+                shot = until(lambda: next((root/"shots").glob("*.png"), None))
+                expected_pixels = subprocess.check_output(["magick", "ppm:-", "-depth", "8", "rgb:-"], input=header, env=env)
+                pixels = call("magick", shot, "-crop", "480x52+720+216", "-depth", "8", "rgb:-")
+                assert pixels == expected_pixels, "screenshot lost the visible launcher"
+                print("Screenshot picker preserves the visible launcher.")
         call("swaymsg", '[app_id="starport.desktop"] resize set 1600 900')
         until(lambda: status()["outputs"][0]["rect"] == [0, 0, 1600, 900])
         call(STAR, "ws", "2")
