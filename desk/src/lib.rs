@@ -51,8 +51,7 @@ const HANDLE_H: i32 = 76;
 const RAIL: i32 = 40;
 const RAIL_STRIP: i32 = 7;
 const RAIL_RED: u32 = 0xffff6388; // Playtronics Cherry
-const FOCUS_WIDTH: i32 = 76;
-const FOCUS_HEIGHT: i32 = 27;
+const FOCUS_LENGTH: i32 = 76;
 /// How long a docked program takes to slide away or back, in milliseconds.
 const SLIDE: u64 = 200;
 /// How wide the strip is that a docked program's width is dragged by.
@@ -329,7 +328,8 @@ impl Frame {
             self.marks = None;
             return;
         };
-        let (width, height) = (focus_width(w), (h / 2).min(FOCUS_HEIGHT));
+        let width = focus_length(w, h);
+        let height = width;
         if !self.marks.as_ref().is_some_and(|m| (m.1, m.2, m.3, m.4) == (color, width, height, scale)) {
             let region = host.compositor.create_region(&host.qh, ());
             let layers = std::array::from_fn(|i| {
@@ -793,15 +793,15 @@ fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
     }
 }
 
-fn focus_width(w: i32) -> i32 {
-    (w / 3).min(FOCUS_WIDTH)
+fn focus_length(w: i32, h: i32) -> i32 {
+    (w / 3).min(h / 2).min(FOCUS_LENGTH)
 }
 
 fn rail_size(icons: usize, progress: i32) -> (i32, i32) {
     // Keep the bottom target fixed and reveal the tray upward over the app.
     let height = RAIL_STRIP + ((RAIL - RAIL_STRIP) * progress + 56) / 112;
-    let extra = (rail_width(icons) - FOCUS_WIDTH).max(0);
-    let width = if height == RAIL_STRIP { FOCUS_WIDTH } else { FOCUS_WIDTH + (extra * progress + 56) / 112 };
+    let extra = (rail_width(icons) - FOCUS_LENGTH).max(0);
+    let width = if height == RAIL_STRIP { FOCUS_LENGTH } else { FOCUS_LENGTH + (extra * progress + 56) / 112 };
     (width, height)
 }
 
@@ -4760,9 +4760,12 @@ mod tests {
 
     #[test]
     fn focus_corners_are_one_pixel_and_mirrored() {
+        assert_eq!(focus_length(1280, 720), 76);
+        assert_eq!(focus_length(180, 720), 60);
+        assert_eq!(focus_length(1280, 90), 45);
         for scale in [1, 2] {
             for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
-                let cv = focus_corner(76, 27, scale as f32, u32::MAX, right, bottom);
+                let cv = focus_corner(76, 76, scale as f32, u32::MAX, right, bottom);
                 for y in 0..cv.h {
                     let edge = if bottom { cv.h - 1 - y } else { y };
                     for x in 0..cv.w {
