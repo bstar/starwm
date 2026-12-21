@@ -1017,7 +1017,8 @@ struct ViewerApp {
     description: &'static str,
 }
 
-const VIEWER_APPS: [ViewerApp; 3] = [
+const VIEWER_APPS: [ViewerApp; 4] = [
+    ViewerApp { binary: "starmessages", label: "MESSAGES", native: None, relay: Some("starport messages"), description: "Messages" },
     ViewerApp { binary: "starfold", label: "FOLD", native: None, relay: Some("starport fold --standalone"), description: "File manager" },
     ViewerApp { binary: "staramp", label: "AMP", native: Some("staramp-native"), relay: Some("starport amp"), description: "Music player" },
     ViewerApp { binary: "starflux", label: "FLUX", native: Some("starflux-native"), relay: None, description: "Projects and sessions" },

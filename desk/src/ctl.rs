@@ -53,14 +53,12 @@ pub fn class(app: &str) -> String {
     format!("starwm.dock.{app}")
 }
 
-/// What starts a program so that its window is known for the docked one:
-/// the STAR programs run in a terminal, which is told the name.
+/// Native viewers provide their own dock app ID.
 pub fn command(app: &str) -> String {
-    let mut run = terminal_command(app);
     if app == "starmessages" {
-        run.push_str(" --dock");
+        return "starmessages --native --dock".into();
     }
-    run
+    terminal_command(app)
 }
 
 fn terminal_command(app: &str) -> String {
@@ -84,7 +82,7 @@ pub fn read(text: &str) -> Vec<Dock> {
             // Upgrade only the old generated launch line. Preserve custom
             // commands, including explicit host selection and wrappers.
             let saved = f.next().unwrap_or("");
-            let run = if app == "starmessages" && saved == terminal_command(&app) {
+            let run = if app == "starmessages" && (saved == terminal_command(&app) || saved == format!("{} --dock", terminal_command(&app))) {
                 command(&app)
             } else {
                 saved.to_owned()
@@ -511,7 +509,8 @@ mod tests {
         let old = "kitty --class starwm.dock.starmessages -o confirm_os_window_close=0 -e starmessages";
         let load = |run: &str| read(&format!("starmessages\tright\t730\t0\thidden\t{run}\n"));
         let docks = load(old);
-        assert_eq!(docks[0].run, format!("{old} --dock"));
+        assert_eq!(docks[0].run, "starmessages --native --dock");
+        assert_eq!(load(&format!("{old} --dock"))[0].run, docks[0].run);
         assert!(!docks[0].shown);
         assert_eq!(read(&write(&docks))[0].run, docks[0].run);
         for custom in ["", "messages-wrapper", &format!("{old} --host studio")] {

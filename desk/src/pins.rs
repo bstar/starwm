@@ -94,7 +94,7 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), Strin
                     && window_id(w.toplevel.wl_surface()) == app
             }).map(|w| w.shell.slot);
             let run = match cmd.as_str() {
-                "starflux-native" | "staramp-native" => format!("{cmd} --dock"),
+                "starflux-native" | "staramp-native" | "starport messages" => format!("{cmd} --dock"),
                 _ => cmd.clone(),
             };
             (app, slot, Some(run))
