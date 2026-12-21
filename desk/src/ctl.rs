@@ -134,21 +134,32 @@ pub fn labels(docks: &[Dock]) -> Vec<String> {
 
 pub type Rect = (i32, i32, i32, i32);
 
-/// Leave space for windows even with both columns fully extended.
+/// Leave a usable center, without reserving a half-screen for an absent panel.
 pub fn column_limit(width: i32) -> i32 {
-    ((width - 320.min(width / 3)) / 2).max(120)
+    (width - 320.min(width / 3)).max(120)
+}
+
+/// If stored widths no longer fit, each visible side gets up to half the
+/// available space plus whatever the other side doesn't need.
+fn column_widths(up: &[&Dock], width: i32) -> [i32; 2] {
+    let available = column_limit(width);
+    let wanted = [Edge::Left, Edge::Right].map(|edge| {
+        up.iter().filter(|k| k.edge == edge).map(|k| k.size.max(120)).max().unwrap_or(0)
+    });
+    let left = wanted[0].min((available - wanted[1].min(available / 2)).max(120));
+    let right = wanted[1].min((available - left).max(120));
+    [left, right]
 }
 
 /// Where the docked programs go and what is left for windows.
 pub fn layout(up: &[&Dock], area: Rect) -> (Rect, Vec<(String, Rect)>) {
     let (ax, ay, aw, ah) = area;
     let mut cells = Vec::new();
-    let mut taken = [0, 0];
+    let taken = column_widths(up, aw);
     for (side, edge) in [Edge::Left, Edge::Right].into_iter().enumerate() {
         let column: Vec<&&Dock> = up.iter().filter(|d| d.edge == edge).collect();
-        let Some(width) = column.iter().map(|d| d.size).max() else { continue };
-        let width = width.clamp(120, column_limit(aw));
-        taken[side] = width;
+        let width = taken[side];
+        if width == 0 { continue; }
         let x = if edge == Edge::Left { ax } else { ax + aw - width };
         // Those with a height of their own have it; the rest share what is
         // left, and with none of those the last has it all.
@@ -509,9 +520,21 @@ mod tests {
         assert_eq!(cells, [("starcord".to_string(), (0, 36, 300, 900)), ("staramp".to_string(), (1220, 36, 380, 236)), ("starmessages".to_string(), (1220, 272, 380, 664))]);
         // Nothing docked, nothing taken.
         assert_eq!(layout(&[], (0, 36, 1600, 900)).0, (0, 36, 1600, 900));
-        // Both columns can grow beyond a third on a wide display.
         let wide = dock("staramp", Edge::Right, 2000, None);
-        assert_eq!(layout(&[&wide], (0, 0, 1200, 800)).0, (0, 0, 760, 800));
+        assert_eq!(layout(&[&wide], (0, 0, 1200, 800)).0, (0, 0, 320, 800));
+    }
+
+    #[test]
+    fn panel_widths_share_only_the_space_outside_the_center() {
+        let fold = dock("starfold", Edge::Left, 2400, None);
+        let amp = dock("staramp", Edge::Right, 664, None);
+        assert_eq!(column_widths(&[&fold], 2560), [2240, 0]);
+        assert_eq!(column_widths(&[&fold, &amp], 2560), [1576, 664]);
+        let large = dock("staramp", Edge::Right, 1900, None);
+        assert_eq!(column_widths(&[&fold, &large], 2560), [1120, 1120]);
+        let small = dock("starfold", Edge::Left, 500, None);
+        assert_eq!(column_widths(&[&small, &large], 2560), [500, 1740]);
+        assert_eq!(layout(&[&fold, &amp], (2560, 36, 2560, 1364)).0, (4136, 36, 320, 1364));
     }
 
     #[test]

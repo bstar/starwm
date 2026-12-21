@@ -552,6 +552,7 @@ impl Drop for DeskCursor {
 
 struct DockDrag {
     index: usize,
+    opposite: i32,
     width: i32,
     start: f64,
     moved: bool,
@@ -3447,7 +3448,7 @@ impl Ext for State {
             if drag.moved {
                 if let Some(edge) = d.docks.get(drag.index).map(|k| k.edge) {
                     let dock = dock_output(&self.screens, &d.dock_output);
-                    let limit = ctl::column_limit(self.screens[dock].rect.2);
+                    let limit = (ctl::column_limit(self.screens[dock].rect.2) - drag.opposite).max(120);
                     let size = (drag.width + if edge == ctl::Edge::Left { by } else { -by }).clamp(120, limit);
                     for k in d.docks.iter_mut().filter(|k| k.edge == edge && k.size != size) {
                         (k.size, resized, d.dirty) = (size, true, true);
@@ -3579,9 +3580,13 @@ impl Ext for State {
             }
             (Hit::Sash(i), _) => {
                 let app = &d.docks[i].app;
-                if let Some((_, cell)) = self.dock_cells().1.iter().find(|c| &c.0 == app) {
+                let cells = self.dock_cells().1;
+                if let Some((_, cell)) = cells.iter().find(|c| &c.0 == app) {
+                    // Keep the other visible column stationary for this drag.
+                    let opposite = cells.iter().filter(|(_, r)| r.0 != cell.0)
+                        .map(|(_, r)| r.2).max().unwrap_or(0);
                     desk!(self).as_mut().unwrap().sash = Some(DockDrag {
-                        index: i, width: cell.2, start: px, moved: false,
+                        index: i, opposite, width: cell.2, start: px, moved: false,
                     });
                 }
             }
