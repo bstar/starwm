@@ -810,9 +810,15 @@ fn rail_width(icons: usize) -> i32 {
 
 /// The rail of one edge, under what is docked there: an icon for each
 /// program, lit while the program is out.
-fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool, height: i32) -> (Cv, Vec<Zone>) {
+fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool, height: i32, focused: bool) -> (Cv, Vec<Zone>) {
     let (wf, h) = (w as f32, RAIL as f32);
     let mut cv = Cv::new(w, height, s);
+    if w == RAIL_STRIP {
+        // Leave the horizontal focus stroke visible through the rest of the hit area.
+        let x = if edge == ctl::Edge::Left { 0.0 } else { wf - 3.0 };
+        cv.fill(x, 0.0, 3.0, height as f32, if focused { p.acc } else { p.dim });
+        return (cv, Vec::new());
+    }
     cv.fill(0.0, 0.0, wf, h, p.panel);
     cv.hline(0.0, 0.0, wf, p.line);
     if !sliding {
@@ -820,13 +826,6 @@ fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str
     }
     let mut zones = Vec::new();
     let left = edge == ctl::Edge::Left;
-    if w == RAIL_STRIP {
-        let face = 0xff00_0000 | palette::mix(p.panel, p.acc, 46);
-        let grip = 0xff00_0000 | palette::mix(p.line, p.acc, 160);
-        cv.fill(0.0, 0.0, wf, height as f32, face);
-        cv.fill(if left { wf - 3.0 } else { 1.0 }, 3.0, 2.0, (height - 6) as f32, grip);
-        return (cv, zones);
-    }
     let lift = 3.0;
     // From the screen's edge inward on the left; ending at it on the right.
     let mut x = if left { 8.0 } else { wf - rail_width(items.len()) as f32 + 8.0 };
@@ -3034,6 +3033,8 @@ impl Ext for State {
         let beside = (sx, sy + top, sw, height);
         let mut shown = ctl::layout(&up, beside).1;
         d.slide_offsets = slid(&mut shown, &d.docks, &d.slides);
+        let focused_app = self.windows.iter().find(|w| focus.as_ref() == Some(w.toplevel.wl_surface()))
+            .and_then(|w| docked(&w.shell));
         // Anchor the overlay to the outer corner, independent of panel resizing.
         for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
             let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
@@ -3052,9 +3053,10 @@ impl Ext for State {
             let progress = d.rail_fades[side].sample(Instant::now(), d.rail_over == Some(side),
                 d.motion.enabled && self.loop_handle.is_some());
             let (w, height) = rail_size(items.len(), progress as i32);
-            let key = format!("{s}|{w}|{height}|{items:?}|{hover:?}|{sliding}|{}", pal.acc ^ pal.panel ^ pal.line ^ pal.fg);
+            let focused = items.iter().any(|(_, app, shown)| *shown && Some(*app) == focused_app);
+            let key = format!("{s}|{w}|{height}|{items:?}|{hover:?}|{sliding}|{focused}|{pal:?}");
             if key != *was {
-                let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover, sliding, height);
+                let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover, sliding, height, focused);
                 layer.show(host, &cv, w, height);
                 (*zones, *was) = (at, key);
             }
@@ -4642,19 +4644,17 @@ mod tests {
     fn collapsed_rails_have_no_hidden_icon_targets() {
         let p = palette::PALETTES[0];
         for edge in [ctl::Edge::Left, ctl::Edge::Right] {
-            let grip = 0xff00_0000 | palette::mix(p.line, p.acc, 160);
             for progress in 0..=112 {
                 let (w, height) = rail_size(1, progress);
                 assert!(w >= 7 && height >= 27);
-                let (cv, zones) = draw_rail(&p, 1., w, edge, &[(0, "starfold", true)], None, false, height);
+                let (cv, zones) = draw_rail(&p, 1., w, edge, &[(0, "starfold", true)], None, false, height, true);
                 assert_eq!(cv.h as i32, height);
                 assert_eq!(zones.is_empty(), w == RAIL_STRIP);
-                assert_eq!(cv.px.contains(&grip), w == RAIL_STRIP);
                 if w == RAIL_STRIP {
-                    assert!(!cv.px.contains(&p.acc));
-                    let row = &cv.px[7 * 12..7 * 13];
-                    assert_ne!(row[0], p.panel);
-                    assert_eq!(row.iter().filter(|&&c| c != row[0]).count(), 2);
+                    for (i, pixel) in cv.px.iter().enumerate() {
+                        let on_edge = if edge == ctl::Edge::Left { i % 7 < 3 } else { i % 7 >= 4 };
+                        assert_eq!(*pixel, if on_edge { p.acc } else { 0 });
+                    }
                 }
             }
         }
@@ -4665,7 +4665,7 @@ mod tests {
         let p = palette::PALETTES[0];
         for (edge, x) in [(ctl::Edge::Left, 239), (ctl::Edge::Right, 0)] {
             for sliding in [false, true] {
-                let (cv, _) = draw_rail(&p, 1., 240, edge, &[(0, "staramp", false)], None, sliding, RAIL);
+                let (cv, _) = draw_rail(&p, 1., 240, edge, &[(0, "staramp", false)], None, sliding, RAIL, false);
                 for y in 1..RAIL as usize {
                     assert_eq!(cv.px[y * 240 + x], if sliding { p.panel } else { p.line });
                 }
@@ -4764,7 +4764,7 @@ mod tests {
         assert_eq!(zone_at(&zones, 640.0, 18.0), Some(Act::Weather));
         assert!(!zones.iter().any(|z| matches!(z.1, Act::Handle(_))));
         let items = [(0, "staramp", true), (1, "btop", false)];
-        let (_, rail) = draw_rail(&p, 2.0, 240, ctl::Edge::Left, &items, None, false, RAIL);
+        let (_, rail) = draw_rail(&p, 2.0, 240, ctl::Edge::Left, &items, None, false, RAIL, false);
         assert_eq!(rail.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Handle(0), Act::Handle(1)]);
         // The workspace in use is the accent's.
         assert!(lit(&cv, p.acc) > 1000);
