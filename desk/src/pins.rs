@@ -8,6 +8,7 @@ pub(super) enum Source {
     Window(char),
     Rail(usize),
     Side(Edge),
+    Tray(Edge),
 }
 
 pub(super) fn window_id(surface: &WlSurface) -> String {
@@ -41,7 +42,7 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
     };
     let mut rows = Vec::new();
     for (edge, name) in [(Edge::Left, "Move to left panel"), (Edge::Right, "Move to right panel")] {
-        if !matches!(source, Source::Side(_)) && !panel.is_some_and(|k| k.edge == edge) {
+        if !matches!(source, Source::Side(_) | Source::Tray(_)) && !panel.is_some_and(|k| k.edge == edge) {
             rows.push((name.into(), false, Act::MovePanel(Some(edge))));
         }
     }
@@ -62,7 +63,20 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
     if panel.is_some() {
         rows.push(("Return to dock".into(), false, Act::MovePanel(None)));
     }
-    draw_menu(palette, scale, &[("PANEL PLACEMENT", rows)], hover, None)
+    let mut sections = Vec::new();
+    let tray = match source {
+        Source::Tray(edge) => Some(edge),
+        _ => panel.map(|k| k.edge),
+    };
+    if let Some(edge) = tray {
+        let pinned = d.panel_scope.tray_pinned(edge);
+        let label = if pinned { "Auto-hide icons" } else { "Pin icons to all desktops" };
+        sections.push(("ICON TRAY", vec![(label.into(), false, Act::PinTray(edge))]));
+    }
+    if !rows.is_empty() || sections.is_empty() {
+        sections.push(("PANEL PLACEMENT", rows));
+    }
+    draw_menu(palette, scale, &sections, hover, None)
 }
 
 pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), String> {
@@ -71,7 +85,7 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), Strin
     d.dirty = true;
     let Act::PanelMenu(source) = d.menu_kind else { return Ok(()) };
     let (app, slot, run) = match source {
-        Source::Side(_) => return Ok(()),
+        Source::Side(_) | Source::Tray(_) => return Ok(()),
         Source::Pin(i) => {
             let Some((label, cmd)) = d.cfg.dock.get(i) else { return Ok(()) };
             let app = app_id(label, cmd);

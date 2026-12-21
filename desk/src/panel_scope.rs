@@ -9,6 +9,7 @@ type Choices = BTreeMap<usize, (String, bool)>;
 #[derive(Default)]
 pub(super) struct PanelScope {
     local: [Option<Choices>; 2],
+    trays: [bool; 2],
     owner: [Option<usize>; 2],
 }
 
@@ -22,7 +23,25 @@ impl PanelScope {
         // The original file was just the two local selection maps.
         let (local, owner) = serde_json::from_slice(&data)
             .unwrap_or_else(|_| (serde_json::from_slice(&data).unwrap_or_default(), [None; 2]));
-        Self { local, owner }
+        let trays = std::fs::read(Self::path().with_file_name("icon-trays.json"))
+            .ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
+        Self { local, owner, trays }
+    }
+
+    pub fn tray_pinned(&self, edge: Edge) -> bool {
+        self.trays[usize::from(edge == Edge::Right)]
+    }
+
+    pub fn toggle_tray(&mut self, edge: Edge) {
+        let side = usize::from(edge == Edge::Right);
+        self.trays[side] = !self.trays[side];
+        let path = Self::path().with_file_name("icon-trays.json");
+        let tmp = path.with_extension("tmp");
+        if let Err(e) = std::fs::write(&tmp, serde_json::to_vec(&self.trays).unwrap())
+            .and_then(|_| std::fs::rename(&tmp, &path))
+        {
+            eprintln!("starwm: cannot save icon tray pins: {e}");
+        }
     }
 
     pub fn owner(&self, edge: Edge) -> Option<usize> {
@@ -141,6 +160,21 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tray_pin_survives_workspace_changes_without_opening_panel() {
+        let mut docks = ctl::read("fold\tleft\t720\t0\thidden\tfold\n");
+        let mut last = Default::default();
+        let mut scope = PanelScope::default();
+        scope.trays[0] = true;
+        scope.local[0] = Some(Choices::new());
+        scope.remember(0, &docks, &last);
+        scope.restore(1, &mut docks, &mut last);
+        assert!(scope.tray_pinned(Edge::Left));
+        assert!(!scope.tray_pinned(Edge::Right));
+        assert!(!scope.pinned(Edge::Left));
+        assert!(!docks[0].shown);
+    }
+
     #[test]
     fn local_edge_restores_visibility_and_selection_without_touching_pinned_edge() {
         let mut docks=ctl::read("fold\tleft\t720\t0\tshown\tfold\nflux\tleft\t720\t0\thidden\tflux\namp\tright\t720\t0\tshown\tamp\n");

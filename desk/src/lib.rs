@@ -81,6 +81,7 @@ enum Act {
     PanelMenu(pins::Source),
     MovePanel(Option<ctl::Edge>),
     PinPanel(ctl::Edge, ctl::Pin),
+    PinTray(ctl::Edge),
     DesktopMenu,
     Disabled,
     Category(usize),
@@ -3125,7 +3126,7 @@ impl Ext for State {
             let hover = d.hover.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
             let sliding = items.iter().any(|(_, app, _)| d.slides.contains_key(*app));
             // Grow inward only when the icons need more than the focus line.
-            let progress = d.rail_fades[side].sample(Instant::now(), d.rail_over == Some(side),
+            let progress = d.rail_fades[side].sample(Instant::now(), d.panel_scope.tray_pinned(edge) || d.rail_over == Some(side),
                 d.motion.enabled && self.loop_handle.is_some());
             let (w, height) = rail_size(items.len(), progress as i32);
             let key = format!("{s}|{w}|{height}|{items:?}|{hover:?}|{sliding}|{pal:?}");
@@ -3676,7 +3677,7 @@ impl Ext for State {
                     // click against the current animation frame, not stale hover.
                     let source = match zone_at(zones, px, py) {
                         Some(Act::Handle(n)) => pins::Source::Rail(n),
-                        _ => pins::Source::Side(edge),
+                        _ => pins::Source::Tray(edge),
                     };
                     Some((dock_output(&self.screens, &d.dock_output), source, layer))
                 }
@@ -3873,6 +3874,15 @@ impl Ext for State {
                 self.desk_hide();self.desk_focus_top();
             }
             (Act::Pick(i), _) => self.launcher_go(i),
+            (Act::PinTray(edge), _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    d.panel_scope.toggle_tray(edge);
+                    d.menu_open = false;
+                    d.menu.hide();
+                    d.menu_key.clear();
+                    d.dirty = true;
+                }
+            }
             (Act::PinPanel(edge, mode), _) => {
                 if let Some(d) = desk!(self).as_mut() {
                     d.pin_panel(&self.screens, edge, mode);
