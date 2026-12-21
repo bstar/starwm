@@ -797,15 +797,15 @@ fn focus_width(w: i32) -> i32 {
 }
 
 fn rail_size(icons: usize, progress: i32) -> (i32, i32) {
-    // Keep the vertical trigger inside the overlay throughout the reveal.
+    // Reveal the full-height tray horizontally without stretching its grip.
     let width = rail_width(icons).max(FOCUS_WIDTH);
-    let grow = |from, to| from + ((to - from) * progress + 56) / 112;
-    (grow(RAIL_STRIP, width), grow(FOCUS_HEIGHT, RAIL))
+    let w = RAIL_STRIP + ((width - RAIL_STRIP) * progress + 56) / 112;
+    (w, if w == RAIL_STRIP { FOCUS_HEIGHT } else { RAIL })
 }
 
 /// How wide a rail is at the least: its icons side by side.
 fn rail_width(icons: usize) -> i32 {
-    12 + 38 * icons as i32
+    16 + 38 * icons as i32
 }
 
 /// The rail of one edge, under what is docked there: an icon for each
@@ -819,17 +819,19 @@ fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str
         cv.vline(if edge == ctl::Edge::Left { wf - 1.0 } else { 0.0 }, 0.0, h, p.line);
     }
     let mut zones = Vec::new();
+    let strip = RAIL_STRIP as f32;
+    let top = (height - FOCUS_HEIGHT) as f32;
+    let left = edge == ctl::Edge::Left;
+    let face = 0xff00_0000 | palette::mix(p.panel, p.acc, 46);
+    let grip = 0xff00_0000 | palette::mix(p.line, p.acc, 160);
+    cv.fill(if left { 0.0 } else { wf - strip }, top, strip, FOCUS_HEIGHT as f32, face);
+    cv.fill(if left { strip - 3.0 } else { wf - strip + 1.0 }, top + 3.0, 2.0, (FOCUS_HEIGHT - 6) as f32, grip);
     if w == RAIL_STRIP {
-        let face = 0xff00_0000 | palette::mix(p.panel, p.acc, 46);
-        let grip = 0xff00_0000 | palette::mix(p.line, p.acc, 160);
-        cv.fill(0.0, 0.0, wf, height as f32, face);
-        let x = if edge == ctl::Edge::Left { wf - 3.0 } else { 1.0 };
-        cv.fill(x, 3.0, 2.0, (height - 6) as f32, grip);
         return (cv, zones);
     }
     let lift = 3.0;
     // From the screen's edge inward on the left; ending at it on the right.
-    let mut x = if edge == ctl::Edge::Left { 6.0 } else { wf - rail_width(items.len()) as f32 + 6.0 };
+    let mut x = if left { 8.0 } else { wf - rail_width(items.len()) as f32 + 8.0 };
     for (i, app, shown) in items {
         if hover == Some(Act::Handle(*i)) {
             cv.rrect(x, 5.0 - lift, 38.0, h - 9.0, 5.0, p.raise);
@@ -4634,7 +4636,7 @@ mod tests {
         assert_eq!(tall((1920, 1080)), (0, BAR, 1920, 1080 - BAR));
         for count in 1..=8 {
             assert_eq!(rail_size(count, 0), (7, 27));
-            assert_eq!(rail_size(count, 112), (76.max(12 + 38 * count as i32), 40));
+            assert_eq!(rail_size(count, 112), (76.max(16 + 38 * count as i32), 40));
         }
     }
 
@@ -4642,12 +4644,19 @@ mod tests {
     fn collapsed_rails_have_no_hidden_icon_targets() {
         let p = palette::PALETTES[0];
         for edge in [ctl::Edge::Left, ctl::Edge::Right] {
+            let (reference, _) = draw_rail(&p, 1., 7, edge, &[], None, false, 27);
             for progress in 0..=112 {
                 let (w, height) = rail_size(1, progress);
                 assert!(w >= 7 && height >= 27);
                 let (cv, zones) = draw_rail(&p, 1., w, edge, &[(0, "starfold", true)], None, false, height);
                 assert_eq!(cv.h as i32, height);
                 assert_eq!(zones.is_empty(), w == RAIL_STRIP);
+                let x = if edge == ctl::Edge::Left { 0 } else { w - 7 };
+                for y in 0..27 {
+                    let start = ((height - 27 + y) * w + x) as usize;
+                    let row = y as usize * 7;
+                    assert_eq!(&cv.px[start..start + 7], &reference.px[row..row + 7]);
+                }
                 if w == RAIL_STRIP {
                     assert!(!cv.px.contains(&p.acc));
                     let row = &cv.px[7 * 12..7 * 13];
