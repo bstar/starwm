@@ -364,9 +364,10 @@ Click **TERM** or press **Alt+Enter** for a shell. Click **RUN** or press
 and **Super+Space** to the focused viewer. The Alt shortcuts also work when
 the host reserves Super. Closing the outer window ends the nested display.
 
-With STAR/PORT and the corresponding apps installed, **FOLD** and **AMP**
-launch native windows with pixel-accurate input. RUN uses the same viewers for
-`starfold` and `staramp`. Commands typed in the terminal still run inside its PTY.
+**AMP** launches `staramp-native` when installed and falls back to `starport amp`
+on systems with only the relay player. **FOLD** opens `starport fold --standalone`.
+RUN uses the same commands for `staramp` and `starfold`. Explicit commands such
+as `starport amp` and commands typed in a terminal keep their usual behavior.
 
 The profile starts with Midnight and Arcade. It reads its Playtronics config
 from `$XDG_CONFIG_HOME/starport/playtronics/config` and keeps desktop state

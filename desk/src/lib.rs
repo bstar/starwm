@@ -972,14 +972,26 @@ const VIEWER_APPS: [ViewerApp; 2] = [
     ViewerApp { binary: "staramp", label: "AMP", command: "starport amp", description: "Music player" },
 ];
 
-fn viewer_apps() -> impl Iterator<Item = &'static ViewerApp> {
-    let viewer = on_path("starport");
-    VIEWER_APPS.iter().filter(move |app| viewer && on_path(app.binary))
+impl ViewerApp {
+    // The dock, RUN search and direct launches must agree on the same client.
+    fn installed(mut self, has: impl Fn(&str) -> bool) -> Option<Self> {
+        if self.binary == "staramp" && has("staramp-native") {
+            self.command = "staramp-native";
+        } else if !has("starport") || !has(self.binary) {
+            return None;
+        }
+        Some(self)
+    }
+}
+
+fn viewer_apps() -> impl Iterator<Item = ViewerApp> {
+    VIEWER_APPS.into_iter().filter_map(|app| app.installed(on_path))
 }
 
 // A bare TUI launched by RUN has no PTY. Keep shell syntax and arguments intact.
-fn viewer_command(command: &str) -> &str {
-    VIEWER_APPS.iter().find(|app| app.binary == command.trim()).map_or(command, |app| app.command)
+fn viewer_command(command: &str, has: impl Fn(&str) -> bool) -> &str {
+    VIEWER_APPS.into_iter().find(|app| app.binary == command.trim())
+        .and_then(|app| app.installed(has)).map_or(command, |app| app.command)
 }
 
 fn viewer_terminal(chosen: Option<&str>, run: Option<&str>) -> String {
@@ -3789,7 +3801,7 @@ impl Ext for State {
     /// Start a program on this desktop, by a shell command.
     fn desk_run(&mut self, command: &str) {
         use std::os::unix::process::CommandExt;
-        let command = if starwm::config::port() && on_path("starport") { viewer_command(command) } else { command };
+        let command = if starwm::config::port() { viewer_command(command, on_path) } else { command };
         let output = desk!(self).as_mut().and_then(|d| {
             let origin = d.placement.next_launch.take()?;
             Some(d.placement.index(&self.screens, Some(&origin)))
@@ -4393,10 +4405,13 @@ mod tests {
 
     #[test]
     fn viewer_launches_bare_fleet_apps_without_rewriting_shell_commands() {
-        assert_eq!(viewer_command(" starfold "), "starport fold --standalone");
-        assert_eq!(viewer_command("staramp"), "starport amp");
-        for line in ["staramp import", "starfold --help", "staramp && echo ok", "starport -- starfold"] {
-            assert_eq!(viewer_command(line), line);
+        assert_eq!(viewer_command(" starfold ", |_| true), "starport fold --standalone");
+        assert_eq!(viewer_command("staramp", |_| true), "staramp-native");
+        assert_eq!(viewer_command("staramp", |name| name == "staramp-native"), "staramp-native");
+        assert_eq!(viewer_command("staramp", |name| name != "staramp-native"), "starport amp");
+        assert_eq!(viewer_command("staramp", |_| false), "staramp");
+        for line in ["starport amp", "staramp import", "starfold --help", "staramp && echo ok", "starport -- starfold"] {
+            assert_eq!(viewer_command(line, |_| true), line);
         }
     }
 
