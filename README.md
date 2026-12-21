@@ -382,7 +382,7 @@ settings persist when the same display name is reused. An explicit
 
 Test with a release workspace build and
 `STARWM_TEST_PROFILE=release python3 tests/wayland_port.py` on Linux with
-Sway, swaymsg and Foot installed.
+Sway, swaymsg, grim and Foot installed.
 
 #### Running directly on the monitors
 

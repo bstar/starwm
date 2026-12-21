@@ -39,6 +39,7 @@ def run(root):
         env["SWAYSOCK"] = str(until(lambda: next(root.glob("sway-ipc*.sock"), None)))
         env["WAYLAND_DISPLAY"] = until(lambda: next(
             (p.name for p in root.glob("wayland-*") if p.is_socket()), None))
+        sway_display = env["WAYLAND_DISPLAY"]
         # Host preferences and existing workspaces must be ignored and preserved.
         saved = root/"state/starwm/playtronics/workspace-themes"
         saved.parent.mkdir(parents=True)
@@ -105,13 +106,37 @@ def run(root):
         def inside(*args):
             return subprocess.check_output([STAR, *args], env=dict(env, STARWM_SOCKET=str(inner)), timeout=5)
 
-        def terminal():
+        def terminal(app="port-test"):
             return next((w for w in json.loads(inside("win", "list", "--json"))
-                         if w["app"] == "port-test" and w["w"] > 0), {})
+                         if w["app"] == app and w["w"] > 0), {})
 
-        inside("run", "foot", "--app-id=port-test", "--window-size-pixels=700x480", "sleep", "60")
-        initial = until(terminal)
+        def launch(app, color):
+            inside("run", "foot", f"--app-id={app}", "-o", f"colors-dark.background={color}",
+                   "--window-size-pixels=700x480", "sleep", "60")
+            return until(lambda: terminal(app))
+
+        # Sample the final framebuffer. Focus can change correctly inside
+        # the viewer even when the outer compositor still shows the old stack.
+        def overlap():
+            view = window()
+            region = f'{view["x"] + 500},{view["y"] + 440} 1x1'
+            return subprocess.check_output(["grim", "-g", region, "-t", "ppm", "-"],
+                                           env=dict(env, WAYLAND_DISPLAY=sway_display), timeout=5)[-3:].hex()
+
+        initial = launch("port-test", "bb2222")
         child = initial["slot"]
+        inside("win", "move", child, "140,170")
+        until(lambda: overlap() == "bb2222")
+        other = launch("port-stack", "1166cc")["slot"]
+        inside("win", "move", other, "360,290")
+        until(lambda: overlap() == "1166cc")
+        inside("win", "focus", child)
+        until(lambda: overlap() == "bb2222")
+        inside("win", "focus", other)
+        until(lambda: overlap() == "1166cc")
+        inside("win", "close", other)
+        until(lambda: not terminal("port-stack"))
+        print("Nested window stacking follows focus in both directions.")
         for x, y in [(1650, 850), (-300, -200), (100, 100), (100, 1300)]:
             inside("win", "move", child, f"{x},{y}")
             until(lambda: (w := terminal()) and (w["x"], w["y"]) == (x, min(1080, max(73, y + 36))))

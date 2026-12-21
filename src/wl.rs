@@ -105,6 +105,8 @@ pub struct Mirror {
     pub host: HSurface,
     /// Set once the client surface becomes a subsurface or a window.
     pub sub: Option<HSub>,
+    /// Direct child roles in paint order and whether they sit above this surface.
+    child_order: Vec<(wayland_client::backend::ObjectId, bool)>,
     pub viewport: Option<WpViewport>,
     /// What the viewport was last told, to send only changes.
     pub view: (Option<(f64, f64, f64, f64)>, Option<(i32, i32)>),
@@ -470,7 +472,7 @@ impl CompositorHandler for State {
         self.reverse.insert(host.id(), surface.clone());
         self.mirrors.insert(
             surface.id(),
-            Mirror { host, sub: None, viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None, crop_offset: (0, 0), shown: None, held: false, dims: (0, 0), size: (0, 0) },
+            Mirror { host, sub: None, child_order: Vec::new(), viewport, view: (None, None), scale: 1, transform: STransform::Normal, shm: Vec::new(), at: None, crop_offset: (0, 0), shown: None, held: false, dims: (0, 0), size: (0, 0) },
         );
         compositor::add_destruction_hook(surface, |state: &mut State, surface: &WlSurface| state.surface_gone(surface));
     }
@@ -509,8 +511,55 @@ impl CompositorHandler for State {
 }
 
 impl State {
+    /// Stacking is parent state. A nested desktop can raise a whole window
+    /// without attaching new buffers or committing any of its children.
+    fn forward_stack(&mut self, surface: &WlSurface) {
+        let Some(parent) = self.mirrors.get(&surface.id()) else { return };
+        let mut order = Vec::new();
+        let mut above = false;
+        // get_children omits the parent, losing the split between its two sides.
+        compositor::with_surface_tree_upward(
+            surface,
+            (),
+            |s, _, _| {
+                if s == surface { compositor::TraversalAction::DoChildren(()) }
+                else { compositor::TraversalAction::SkipChildren }
+            },
+            |s, _, _| {
+                if s == surface {
+                    above = true;
+                } else if let Some(child) = self.mirrors.get(&s.id()) {
+                    if let Some(sub) = &child.sub {
+                        order.push((sub, &child.host, above));
+                    }
+                }
+            },
+            |_, _, _| true,
+        );
+        // Key by role so a recreated subsurface gets placed even when its
+        // wl_surface and all its siblings are unchanged.
+        let keys = || order.iter().map(|(sub, _, above)| (sub.id(), *above));
+        if parent.child_order.iter().cloned().eq(keys()) {
+            return;
+        }
+        let (below, above) = order.split_at(order.partition_point(|entry| !entry.2));
+        let mut anchor = &parent.host;
+        for &(sub, host, _) in below.iter().rev() {
+            sub.place_below(anchor);
+            anchor = host;
+        }
+        anchor = &parent.host;
+        for &(sub, host, _) in above {
+            sub.place_above(anchor);
+            anchor = host;
+        }
+        let ids = keys().collect();
+        self.mirrors.get_mut(&surface.id()).unwrap().child_order = ids;
+    }
+
     /// Hand one committed client surface state to its host surface.
     pub fn forward(&mut self, surface: &WlSurface) {
+        self.forward_stack(surface);
         let (buffer, damage, scale, transform, callbacks, delta, location, viewport) =
             compositor::with_states(surface, |states| {
                 let mut attrs = states.cached_state.get::<SurfaceAttributes>();
