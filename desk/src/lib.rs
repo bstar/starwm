@@ -1148,12 +1148,8 @@ fn draw_title(p: &Palette, s: f32, w: i32, t: &Title) -> (Cv, Vec<Zone>) {
             p.on
         } else if act == Act::Pin && t.pinned {
             p.acc
-        } else if over {
-            tint
-        } else if t.focused {
-            0xff00_0000 | palette::mix(p.dim, tint, 112)
         } else {
-            0xff00_0000 | palette::mix(p.dim, p.panel, 51)
+            tint
         };
         playtronics_glyph(&mut cv, act, x + (BUTTON - 16) as f32 / 2.0, b + 10.0, c, if act == Act::Pin { t.pinned } else { t.maximized });
         zones.push(((x, 0.0, BUTTON as f32, h), act));
