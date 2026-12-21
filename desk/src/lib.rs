@@ -1087,36 +1087,22 @@ fn focus_corner(w: i32, h: i32, scale: f32, color: u32, right: bool, bottom: boo
 }
 
 fn playtronics_glyph(cv: &mut Cv, act: Act, x: f32, y: f32, c: u32, engaged: bool) {
-    let dots: &[(i32, i32)] = match act {
-        Act::Minimize => &[(2, 7), (7, 7), (12, 7)],
-        Act::Pin => {
-            // Five rows of the anchor, with a solid crossbar when pinned.
-            let rows = if engaged {
-                [0b01110, 0b00100, 0b10101, 0b11111, 0b00100]
-            } else {
-                [0b00100, 0b01110, 0b00100, 0b10101, 0b01110]
-            };
-            for (row, bits) in rows.into_iter().enumerate() {
-                for col in 0..5 {
-                    if bits & (0b10000 >> col) != 0 {
-                        cv.fill(x + 1.0 + 3.0 * col as f32, y + 1.0 + 3.0 * row as f32, 2.0, 2.0, c);
-                    }
-                }
-            }
-            return;
-        }
-        // Restore pulls the four maximize dots inward.
-        Act::Maximize if engaged => &[(4, 4), (9, 4), (4, 9), (9, 9)],
-        Act::Maximize | Act::Close => {
-            if act == Act::Close {
-                cv.fill(x + 6.0, y + 6.0, 4.0, 4.0, c);
-            }
-            &[(2, 2), (11, 2), (2, 11), (11, 11)]
-        }
+    // Inset Frame uses the anchor's 2 px dots on a 3 px pitch.
+    let rows = match act {
+        Act::Pin if engaged => [0b01110, 0b00100, 0b10101, 0b11111, 0b00100],
+        Act::Pin => [0b00100, 0b01110, 0b00100, 0b10101, 0b01110],
+        Act::Minimize => [0, 0, 0, 0, 0b11111],
+        Act::Maximize if engaged => [0, 0b01110, 0b01010, 0b01110, 0],
+        Act::Maximize => [0b11111, 0b10001, 0b10001, 0b10001, 0b11111],
+        Act::Close => [0b11011, 0b01010, 0b00100, 0b01010, 0b11011],
         _ => return,
     };
-    for &(dx, dy) in dots {
-        cv.fill(x + dx as f32, y + dy as f32, 3.0, 3.0, c);
+    for (row, bits) in rows.into_iter().enumerate() {
+        for col in 0..5 {
+            if bits & (0b10000 >> col) != 0 {
+                cv.fill(x + 1.0 + 3.0 * col as f32, y + 1.0 + 3.0 * row as f32, 2.0, 2.0, c);
+            }
+        }
     }
 }
 
@@ -4723,8 +4709,8 @@ mod tests {
     fn playtronics_dot_matrix_coverage() {
         for scale in [1, 2] {
             for (act, engaged, area) in [
-                (Act::Minimize, false, 27), (Act::Maximize, false, 36),
-                (Act::Close, false, 52), (Act::Pin, false, 44), (Act::Pin, true, 52), (Act::Maximize, true, 36),
+                (Act::Minimize, false, 20), (Act::Maximize, false, 64),
+                (Act::Close, false, 52), (Act::Pin, false, 44), (Act::Pin, true, 52), (Act::Maximize, true, 32),
             ] {
                 let mut cv = Cv::new(16, 16, scale as f32);
                 playtronics_glyph(&mut cv, act, 0.0, 0.0, u32::MAX, engaged);
@@ -4732,7 +4718,8 @@ mod tests {
                 if act == Act::Maximize {
                     let lit = |i: usize| cv.px[i * scale * (cv.w as usize + 1)] != 0;
                     assert_eq!(lit(2), !engaged);
-                    assert_eq!(lit(6), engaged);
+                    assert_eq!(lit(4), engaged);
+                    assert!(!lit(7));
                 }
             }
         }
