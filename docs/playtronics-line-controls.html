@@ -46,12 +46,13 @@ footer{margin-top:26px;color:var(--dim)}
 @media(min-width:1800px){main{max-width:2100px}.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:860px){.grid{grid-template-columns:1fr}#tray{position:static}.zoom small{font-size:9px}}
 @media(max-width:620px){#pair{grid-template-columns:1fr}header b{display:block}article{padding:12px}.zoom small{letter-spacing:0}}
+select{background:#1e2124;color:var(--fg);font:12px Mono;border:1px solid var(--line);padding:5px 8px;cursor:pointer}
 </style>
 <main><header><div><b>STAR / WM</b>Playtronics &nbsp; / &nbsp; Window controls</div><nav aria-label="Accent"></nav></header>
 <h1>Twenty rigid control sets</h1>
-<p>Straight strokes, square ends and angular anchors. Choose A or B to compare at actual size.</p>
+<p>Choose A or B to compare at actual size. Switch the pin style to try either symbol across all twenty designs.</p>
 <section id="tray"><div class="row"><small>Actual size &nbsp; · &nbsp; 36 px header &nbsp; / &nbsp; 34 px buttons</small><div class="tools">
-<button data-mode="pin">Pinned</button><button data-mode="restore">Restore</button><button data-mode="dim">Inactive</button><button data-mode="only">Shortlist</button></div></div>
+<select id="symbol" aria-label="Pin style"><option value="mixed">Design defaults</option><option value="pin">All pushpins</option><option value="anchor">All anchors</option></select><button data-mode="pin">Pinned</button><button data-mode="restore">Restore</button><button data-mode="dim">Inactive</button><button data-mode="only">Shortlist</button></div></div>
 <div id="pair"></div></section><div id="sets"></div><footer>All previews are local. Use 100% browser zoom to judge the title bars. Your desktop settings stay unchanged.</footer></main>
 <script>
 const $=s=>document.querySelector(s), tones=['#84d6ff','#a3ebcf','#d0bcff','#ffce99','#ff8996','#ffe480'];
@@ -100,11 +101,27 @@ const sets=[
   return [name,1.15,'butt',...[classic,minus,[plus,square,arrow,up][i],[inset,overlap,back,down][i],X].map(wrap)]
  })
 ];
+// Keep the pin's silhouette consistent with the weight and frame of each set.
+const tack=path('M4 2H12M5 2V7L3 9V10H13V9L11 7V2M8 10V15'),
+ slim=path('M5 2H11M6 2V7L3 10H13L10 7V2M8 10V15'),
+ flat=path('M4 2H12V4H4ZM5.5 4V8H3V10H13V8H10.5V4M8 10V15'),
+ filled=solid('M4 1H12V3H11V7L14 10V11H9L8 16L7 11H2V10L5 7V3H4Z'),
+ angled=g=>'<g transform="rotate(45 8 8)">'+g+'</g>',
+ pins=[tack,flat,flat,slim,angled(tack),slim,angled(slim),tack,angled(slim),angled(tack),slim,tack,filled,angled(filled),filled,angled(filled)];
+function usePin(i){
+ const mode=$('#symbol').value;
+ return mode==='pin'||(mode==='mixed'&&![2,6,11,15].includes(i))
+}
+function pinShape(i,anchor){
+ if(i<16)return pins[i];
+ return anchor.replace(classic,filled)
+}
 const state={pin:false,restore:false,dim:false,only:false},pair=[0,4];
 let saved=[];try{saved=JSON.parse(localStorage.getItem('playtronics-lines')||'[]')}catch{}
 const num=i=>String(i+1).padStart(2,'0');
 function glyph(i,k,size=16){
  const [name,weight,cap,...shapes]=sets[i];
+ if(k===0&&usePin(i))shapes[0]=pinShape(i,shapes[0]);
  return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="'+weight+'" stroke-linecap="'+cap+'" stroke-linejoin="miter">'+shapes[k]+'</svg>'
 }
 function bar(i){
@@ -122,7 +139,7 @@ function render(){
  let cards='';
  for(let i=g*4;i<g*4+4;i++){
   if(state.only&&!saved.includes(i))continue;
-  cards+='<article class="'+(pair.includes(i)?'chosen':'')+'" data-id="'+i+'"><div class="row"><h3><b>'+num(i)+'</b>'+sets[i][0]+'</h3><div class="actions">'+['A','B','Save'].map((a,j)=>'<button data-set="'+j+'" aria-pressed="'+(j===2?saved.includes(i):pair[j]===i)+'">'+(j===2&&saved.includes(i)?'Saved':a)+'</button>').join('')+'</div></div><div class="zoom">'+labels.map((label,k)=>'<div>'+glyph(i,k,52)+'<small>'+label+'</small></div>').join('')+'</div>'+bar(i)+'</article>'
+  cards+='<article class="'+(pair.includes(i)?'chosen':'')+'" data-id="'+i+'"><div class="row"><h3><b>'+num(i)+'</b>'+sets[i][0]+'</h3><div class="actions">'+['A','B','Save'].map((a,j)=>'<button data-set="'+j+'" aria-pressed="'+(j===2?saved.includes(i):pair[j]===i)+'">'+(j===2&&saved.includes(i)?'Saved':a)+'</button>').join('')+'</div></div><div class="zoom">'+labels.map((label,k)=>'<div>'+glyph(i,k,52)+'<small>'+(k===0&&usePin(i)?'Pushpin':label)+'</small></div>').join('')+'</div>'+bar(i)+'</article>'
  }
  return cards?'<section style="--tone:'+tones[g]+'"><h2><small>0'+(g+1)+'</small>'+title+'</h2><div class="grid">'+cards+'</div></section>':''
  }).join('')||'<p style="padding:40px 0">Choose Shortlist again to see all designs, then use Save to collect your favorites.</p>';
@@ -147,5 +164,6 @@ document.addEventListener('click',e=>{
  else {b.animate([{opacity:1},{opacity:.35},{opacity:1}],{duration:180});return}
  render()
 });
+$('#symbol').addEventListener('change',render);
 render()
 </script></html>
