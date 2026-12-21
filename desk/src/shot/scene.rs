@@ -9,6 +9,49 @@ use smithay::utils::Rectangle;
 use starwm::monitors::overlap;
 use starwm::scheme::win7::import::dib::Rgba;
 
+// Explicit-sync host buffers are one-shot objects, so Mirror::shown does
+// not keep them. Observe the latched client attachment after its acquire
+// fence and before forwarding consumes SurfaceAttributes::buffer. Hold
+// only the DMA-BUF handle, never a release point or a copy of each frame.
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use std::cell::RefCell;
+
+#[derive(Default)]
+struct Attachment {
+    hook: Option<compositor::HookId>,
+    buffer: Option<Dmabuf>,
+}
+
+pub(crate) fn watch(surface: &WlSurface) {
+    let installed = compositor::with_states(surface, |s| {
+        s.data_map.get_or_insert(RefCell::<Attachment>::default).borrow().hook.is_some()
+    });
+    if installed { return; }
+    let hook = compositor::add_post_commit_hook::<State,_>(surface, |_, _, surface| {
+        compositor::with_states(surface, |s| {
+            let mut attrs = s.cached_state.get::<SurfaceAttributes>();
+            let next = match &attrs.current().buffer {
+                Some(BufferAssignment::NewBuffer(b)) => get_dmabuf(b).ok().cloned(),
+                Some(BufferAssignment::Removed) => None,
+                None => return,
+            };
+            if let Some(slot) = s.data_map.get::<RefCell<Attachment>>() {
+                slot.borrow_mut().buffer = next;
+            }
+        });
+    });
+    compositor::with_states(surface, |s| {
+        s.data_map.get_or_insert(RefCell::<Attachment>::default).borrow_mut().hook = Some(hook);
+    });
+}
+
+pub(crate) fn unwatch(surface: &WlSurface) {
+    let hook = compositor::with_states(surface, |s| {
+        s.data_map.get::<RefCell<Attachment>>().and_then(|a| a.borrow_mut().hook.take())
+    });
+    if let Some(hook) = hook { compositor::remove_post_commit_hook(surface,hook); }
+}
+
 struct Image {
     area: Rect,
     data: Rgba,
@@ -126,21 +169,24 @@ impl Image {
         )
     }
 
-    fn surface(&mut self, m: &Mirror, x: i32, y: i32) -> Result<(), String> {
+    fn surface(&mut self, surface: &WlSurface, m: &Mirror, x: i32, y: i32) -> Result<(), String> {
         let (width, height) = m.view.1.unwrap_or(m.size);
         let rect = (x, y, width, height);
         if rect.2 <= 0 || rect.3 <= 0 || overlap(self.area, rect) == 0 {
             return Ok(());
         }
-        let Some(HostBuf::Client(buffer)) = m.shown.as_ref().and_then(|b| b.data::<HostBuf>()) else {
-            if let Some(b) = m.shm.iter().rev().find(|b| b.busy.load(Ordering::Acquire)).or_else(|| m.shm.last()) {
-                return self.local(b, rect);
-            }
-            return Ok(());
+        let client = match m.shown.as_ref().and_then(|b| b.data::<HostBuf>()) {
+            Some(HostBuf::Client(buffer)) => Some(buffer),
+            _ => None,
         };
+        let attached = if client.is_none() {
+            compositor::with_states(surface, |s| {
+                s.data_map.get::<RefCell<Attachment>>().and_then(|a| a.borrow().buffer.clone())
+            })
+        } else { None };
         let scale = f64::from(m.scale.max(1));
         let src = m.view.0.map(|(a, b, c, d)| (a * scale, b * scale, c * scale, d * scale));
-        if let Ok(dmabuf) = get_dmabuf(buffer) {
+        if let Some(dmabuf) = attached.as_ref().or_else(|| client.and_then(|b| get_dmabuf(b).ok())) {
             if self.gpu.is_none() {
                 let devices = EGLDevice::enumerate().map_err(|e| e.to_string())?;
                 for device in devices {
@@ -181,6 +227,12 @@ impl Image {
             self.gpu = Some(gpu);
             return Ok(());
         }
+        let Some(buffer) = client else {
+            if let Some(b) = m.shm.iter().rev().find(|b| b.busy.load(Ordering::Acquire)).or_else(|| m.shm.last()) {
+                return self.local(b, rect);
+            }
+            return Ok(());
+        };
         with_buffer_contents(buffer, |ptr, len, d| {
             use smithay::reexports::wayland_server::protocol::wl_shm::Format as F;
             if !matches!(d.format, F::Argb8888 | F::Xrgb8888 | F::Abgr8888 | F::Xbgr8888) {
@@ -245,7 +297,7 @@ impl Image {
         );
         for (surface, (x, y)) in ordered {
             if let Some(m) = state.mirrors.get(&surface.id()) {
-                self.surface(m, x, y)?;
+                self.surface(&surface, m, x, y)?;
             }
             for popup in state
                 .xdg

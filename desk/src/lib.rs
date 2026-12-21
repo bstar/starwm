@@ -4433,6 +4433,9 @@ impl Ext for State {
 
     /// A window has drawn: its frame follows a change in its bounds.
     fn desk_commit(&mut self, surface: &WlSurface) {
+        if self.mirrors.get(&surface.id()).is_some_and(|m| m.shown.is_none()) {
+            shot::scene::watch(surface);
+        }
         mirror_input(self, surface);
         let Some(d) = desk!(self).as_mut() else { return };
         // A client commit restores its native viewport and child positions.
@@ -4576,6 +4579,7 @@ fn opening_size(sizes: &[(String, (i32, i32))], app: &str) -> Option<(i32, i32)>
 fn suspend(state: &mut State) -> starwm::wl::deskhost::Handoff {
     motion::sync(state, true);
     let Some(d) = desk!(state).take() else { return Default::default() };
+    for surface in state.reverse.values() { shot::scene::unwatch(surface); }
     for id in &d.latched {
         if let Some(sub) = state.mirrors.get(id).and_then(|m| m.sub.as_ref()) {
             sub.set_desync();
@@ -4602,7 +4606,10 @@ fn resume(state: &mut State, kept: starwm::wl::deskhost::Handoff) {
     state.scale = d.scale;
     desk!(state) = Some(Box::new(d));
     views::reconcile(state);
-    for surface in state.reverse.values().cloned().collect::<Vec<_>>() { mirror_input(state, &surface); }
+    for surface in state.reverse.values().cloned().collect::<Vec<_>>() {
+        shot::scene::watch(&surface);
+        mirror_input(state, &surface);
+    }
     state.keyboard.change_repeat_info(KEY_RATE, KEY_DELAY);
     for w in &mut state.windows {
         w.shell.seen = None;
