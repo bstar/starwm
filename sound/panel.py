@@ -21,6 +21,7 @@ def snapshot(action="read", value=None):
     eq = devices.pop(audio.SINK, None)
     target = data.get("target") if eq else default
     active = eq is not None and default == audio.SINK and target in devices
+    bypass = audio.bypassed(eq)
     device = target if active else default
     if action == "source":
         if value not in inputs:
@@ -70,7 +71,7 @@ def snapshot(action="read", value=None):
             b = profile["bands"][i]
             profile["bands"][i] = audio.band(**(b | value["edit"]))
         audio.write(audio.ROOT / "profiles.json", json.dumps(data, indent=2))
-        if active:
+        if active and not bypass:
             audio.update(eq["properties"]["object.id"], audio.controls(profile)[0])
     elif action != "read":
         raise ValueError("Unknown control")
@@ -98,6 +99,7 @@ def snapshot(action="read", value=None):
         ),
         "mute": dev.get("mute", False),
         "enabled": eq is not None,
+        "bypassed": bypass,
         "active": active,
         "names": [p["name"] for p in data["items"]],
         "name": profile["name"],

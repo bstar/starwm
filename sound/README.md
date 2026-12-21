@@ -28,8 +28,15 @@ preamp. Automatic headroom reduces the preamp for predicted peaks. It isn't
 a limiter. Positive preamp boosts are capped at unity.
 
 **Bypass** temporarily compares the unfiltered signal at the same preamp
-setting. Closing the editor ends that comparison. The filter stays active
-until disabled or the user service ends. **Disable EQ** or `starsound --off`
+setting. Closing the editor ends that comparison. Both dropdown tabs show **EQ LIVE** when the default output uses the filter,
+**EQ IDLE** when the filter exists but its route is inactive, **BYPASS** for
+temporary comparison, and **EQ OFF** otherwise. Click the badge to toggle EQ.
+
+To restore the saved power setting and profile at login, install the supplied
+user service with `systemctl --user enable "$PWD/sound/star-sound-restore.service"`
+from the repository root with `starsound` installed in `~/.local/bin`.
+The service waits about 20 seconds for the saved output and skips other
+devices. It leaves any running filter alone. **Disable EQ** or `starsound --off`
 restores direct playback. Switching outputs also disables processing.
 The filter uses stereo 48 kHz audio. Headphone filtering only affects playback.
 

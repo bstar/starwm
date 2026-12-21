@@ -436,6 +436,7 @@ class Editor(QWidget):
             s = audio.sinks().get(audio.SINK)
             if s and s["properties"]["object.id"] == self.node:
                 audio.update(self.node, params)
+                audio.bypass_mark().unlink(missing_ok=True)
 
     def compare(self):
         # Keep preamp attenuation while comparing to avoid a loudness jump.
@@ -446,6 +447,7 @@ class Editor(QWidget):
                 return
             gain = audio.controls(self.profile)[1]
             audio.update(self.node, audio.controls({"gain": gain, "bands": []})[0])
+            audio.write(audio.bypass_mark(), str(self.serial))
         else:
             self.apply()
         self.refresh()
@@ -478,6 +480,7 @@ class Editor(QWidget):
         default = audio.default()
         eq = sinks.get(audio.SINK)
         self.node = eq["properties"]["object.id"] if eq else None
+        self.serial = eq["properties"].get("object.serial") if eq else None
         target = self.data.get("target") if eq else default
         devices = {n: s["description"] for n, s in sinks.items() if n != audio.SINK}
         if getattr(self, "devices", None) != devices:
@@ -565,6 +568,8 @@ def main():
     if args.off:
         if audio.SINK in audio.sinks():
             audio.disable(audio.profiles().get("target"))
+        else:
+            audio.remember(None)
         return
     app = QApplication(sys.argv[:1])
     app.setDesktopFileName("starsound")

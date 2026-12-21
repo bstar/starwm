@@ -214,6 +214,50 @@ def update(node, params):
         raise RuntimeError(reply[:180])
 
 
+def remember(target):
+    # Separate from profiles, which may be open in another editor.
+    path = ROOT / "eq-output"
+    if target:
+        write(path, target)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def restore(attempts=40):
+    """Wait for the saved device on login. Never apply headphones to another sink."""
+    path = ROOT / "eq-output"
+    for _ in range(attempts):
+        if not path.exists():
+            return
+        target = path.read_text()
+        data = profiles()
+        if not target or data.get("target") != target:
+            return
+        try:
+            devices = sinks()
+        except (RuntimeError, subprocess.TimeoutExpired):
+            devices = {}
+        if SINK in devices:
+            return
+        if target in devices:
+            params, _ = controls(data["items"][data["index"]])
+            if path.exists() and path.read_text() == target:
+                enable(target, params)
+            return
+        time.sleep(.5)
+
+
+def bypass_mark():
+    return Path(os.environ["XDG_RUNTIME_DIR"]) / "starsound-bypass"
+
+
+def bypassed(eq):
+    try:
+        return bool(eq) and bypass_mark().read_text() == str(eq["properties"]["object.serial"])
+    except (FileNotFoundError, KeyError):
+        return False
+
+
 def enable(target, params):
     if target == SINK or target not in sinks():
         raise ValueError("Output disconnected")
@@ -233,6 +277,7 @@ def enable(target, params):
         for _ in range(35):
             if SINK in sinks():
                 run("pactl", "set-default-sink", SINK)
+                remember(target)
                 return
             time.sleep(0.06)
         raise RuntimeError("PipeWire did not publish the headphone sink")
@@ -247,3 +292,4 @@ def disable(target):
             raise RuntimeError("Select an available output first")
         run("pactl", "set-default-sink", target)
     run("systemctl", "--user", "stop", UNIT)
+    remember(None)

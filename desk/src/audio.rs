@@ -296,6 +296,21 @@ impl Audio {
         true
     }
 }
+fn eq_status(a: &Audio, p: &Palette) -> (&'static str, u32) {
+    let v = &a.state;
+    if !a.error.is_empty() {
+        ("EQ ?", p.peach())
+    } else if v["enabled"] != true {
+        ("EQ OFF", p.dim)
+    } else if v["bypassed"] == true {
+        ("BYPASS", p.peach())
+    } else if v["active"] == true {
+        ("EQ LIVE", p.mint())
+    } else {
+        ("EQ IDLE", p.peach())
+    }
+}
+
 pub fn details(a: &Audio, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
     let h = if a.tuning || a.list.is_some() {
         420
@@ -307,6 +322,9 @@ pub fn details(a: &Audio, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32, 
     let v = &a.state;
     cv.rrect(0., 0., 492., h as f32, 9., p.panel);
     cv.ring(0., 0., 492., h as f32, 9., p.line);
+    if !v.is_null() {
+        zones.push(((368., 49., 108., 28.), Act::Sound(Power)));
+    }
     let mut btn = |cv: &mut Cv, x: f32, y: f32, w: f32, t: &str, c: Control, col: u32| {
         let act = Act::Sound(c);
         cv.rrect(
@@ -373,37 +391,21 @@ pub fn details(a: &Audio, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32, 
         return (cv, h, zones);
     }
     let enabled = v["enabled"] == true;
-    if a.tuning {
-        btn(
-            &mut cv,
-            16.,
-            49.,
-            344.,
-            &format!("{}  ▾", text(&v["output"])),
-            Outputs,
-            p.fg,
-        );
-        btn(
-            &mut cv,
-            368.,
-            49.,
-            108.,
-            if enabled { "EQ  •  ON" } else { "EQ  /  OFF" },
-            Power,
-            if enabled { p.mint() } else { p.dim },
-        );
-    } else {
+    let (status, color) = eq_status(a, p);
+    let left = if a.tuning { 16. } else { 86. };
+    if !a.tuning {
         cv.text(Bold, 11., 16., 67., "OUTPUT", p.acc);
-        btn(
-            &mut cv,
-            86.,
-            49.,
-            390.,
-            &format!("{}  ▾", text(&v["output"])),
-            Outputs,
-            p.fg,
-        );
     }
+    btn(&mut cv, left, 49., 360. - left, &format!("{}  ▾", text(&v["output"])), Outputs, p.fg);
+    // Keep the power target in the same place on both tabs and in the lists.
+    let hot = hover == Some(Act::Sound(Power));
+    cv.fill(368., 49., 108., 28., if hot { p.raise } else { p.desk });
+    cv.fill(380., 60., 6., 6., color);
+    cv.text(Bold, 11., 395., 67., status, color);
+    if hot {
+        cv.hline(368., 76., 108., color);
+    }
+
     let muted = v["mute"] == true;
     btn(
         &mut cv,
@@ -520,6 +522,8 @@ pub fn details(a: &Audio, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32, 
         cv.hline(16., 208., 460., p.line);
         let msg = if !a.error.is_empty() {
             a.error.clone()
+        } else if v["bypassed"] == true {
+            "Temporary bypass · resume in Editor".into()
         } else if v["active"] == true {
             format!("Headphones   ·   {}", text(&v["name"]))
         } else if enabled {
@@ -615,6 +619,8 @@ pub fn details(a: &Audio, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32, 
         cv.hline(16., 377., 460., p.line);
         let (msg, color) = if !a.error.is_empty() {
             (a.error.as_str(), p.peach())
+        } else if v["bypassed"] == true {
+            ("Temporary bypass · resume in Editor", p.peach())
         } else if enabled && v["active"] != true {
             ("Output changed · disable EQ to reset", p.peach())
         } else if enabled {
@@ -652,6 +658,23 @@ mod tests {
         let mut a = Audio::default();
         a.state = json!({"name":"Studio","names":["Studio","Flat"],"volume":54,"output":"DAC","bands":[{"hz":20,"db":0,"on":true,"kind":"bell","q":1.4}]});
         a
+    }
+    #[test]
+    fn equalizer_shows_the_route_on_both_tabs() {
+        let mut a = fixture();
+        let p = &palette::PALETTES[0];
+        assert_eq!(eq_status(&a, p).0, "EQ OFF");
+        a.state["enabled"] = json!(true);
+        assert_eq!(eq_status(&a, p).0, "EQ IDLE");
+        a.state["active"] = json!(true);
+        assert_eq!(eq_status(&a, p).0, "EQ LIVE");
+        a.state["bypassed"] = json!(true);
+        assert_eq!(eq_status(&a, p).0, "BYPASS");
+        for tab in [Devices, Tuning] {
+            a.action(tab);
+            let (_, _, zones) = details(&a, p, 1., None);
+            assert_eq!(zone_at(&zones, 415., 63.), Some(Act::Sound(Power)));
+        }
     }
     #[test]
     fn dropdown_drag_and_list_targets_follow_logical_coordinates() {
