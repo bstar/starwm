@@ -44,7 +44,8 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
             rows.push((name.into(), false, Act::MovePanel(Some(edge))));
         }
     }
-    if panel.is_some() {
+    if let Some(k) = panel {
+        rows.insert(0, ("Pin panel to all workspaces".into(), d.panel_scope.pinned(k.edge), Act::PinPanel(k.edge)));
         rows.push(("Return to dock".into(), false, Act::MovePanel(None)));
     }
     draw_menu(palette, scale, &[("PANEL PLACEMENT", rows)], hover, None)

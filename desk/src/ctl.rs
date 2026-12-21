@@ -223,6 +223,7 @@ pub enum Ask {
     DockList { json: bool },
     Dock { app: String, edge: Option<Edge>, size: Option<i32>, span: Option<i32>, below: Option<String>, run: Option<String> },
     DockToggle(String),
+    DockPin(Edge, bool),
     Undock(String),
     Outputs {
         json: bool,
@@ -266,6 +267,7 @@ pub const HELP: &str = "\
 dock APP left|right [--size N] [--span N] [--below APP] [--run COMMAND]
                              keep a program at an edge (staramp, starmessages,
                              starcord, or an open window by its letter)
+dock pin left|right on|off   share a side panel across workspaces
 dock toggle APP              put it away, or back where it was
 dock list [--json]           what is docked, where, how big
 undock APP                   back to a window among the others
@@ -395,6 +397,8 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         ["win", "output", who, name] => Ok(Ask::WinOutput { who: who.to_string(), name: name.to_string() }),
         ["win", "output", ..] => Err("win output WHO NAME".into()),
         ["dock"] | ["dock", "list"] => Ok(Ask::DockList { json }),
+        ["dock", "pin", side, on @ ("on" | "off")] => Ok(Ask::DockPin(
+            Edge::named(side).ok_or("expected left or right")?, *on == "on")),
         ["dock", "toggle", app] => Ok(Ask::DockToggle(app.to_string())),
         ["dock", app] | ["dock", app, _] => {
             let edge = match rest.get(2) {

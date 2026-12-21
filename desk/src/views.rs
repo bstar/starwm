@@ -133,6 +133,7 @@ pub(super) fn reconcile(state: &mut State) {
     let migrate = first && d.views.saved.is_empty();
     let primary = d.placement.index(&state.screens, None);
     d.views.assign(&state.screens, primary, d.workspace);
+    d.restore_panels(&state.screens);
     if legacy {
         // A formerly shared workspace stays with the connector displaying it.
         for (i, &ws) in d.views.shown.iter().enumerate() {

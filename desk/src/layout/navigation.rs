@@ -119,7 +119,7 @@ pub(super) fn area(
             let last = &d.last_panel[usize::from(edge == Edge::Right)];
             d.docks
                 .iter()
-                .filter(|k| k.edge == edge && panel(&k.app).is_some())
+                .filter(|k| k.edge == edge && (k.shown || d.panel_scope.pinned(edge)) && panel(&k.app).is_some())
                 .min_by_key(|k| (!k.shown, &k.app != last))
         };
         let left = selected(Edge::Left);

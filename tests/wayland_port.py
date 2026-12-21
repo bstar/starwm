@@ -64,8 +64,26 @@ def run(root):
         screen, = status()["outputs"]
         assert screen["rect"] == [0, 0, 1920, 1080], screen
         assert screen["desktop"] == "playtronics", screen
+        client = status()["windows"][0]
+        call(STAR, "dock", client["slot"], "left", "--size", "720")
+
+        def panel():
+            return json.loads(call(STAR, "dock", "list", "--json"))[0]
+
+        assert panel()["pinned"]
+        call(STAR, "dock", "pin", "left", "off")
+        assert not panel()["pinned"] and panel()["shown"]
+        call(STAR, "ws", "2")
+        until(lambda: not panel()["shown"] and not status()["windows"][0]["visible"])
+        call(STAR, "ws", "1")
+        until(lambda: panel()["shown"] and status()["windows"][0]["visible"])
+        assert status()["windows"][0]["pid"] == client["pid"]
+        call(STAR, "dock", "pin", "left", "on")
+        call(STAR, "ws", "2")
+        assert panel()["pinned"] and panel()["shown"]
+        call(STAR, "ws", "1")
+        print("Panel pinning, workspace isolation and client retention passed.")
         if shutil.which("wtype"):
-            call(STAR, "dock", status()["windows"][0]["slot"], "left", "--size", "720")
 
             def panel_key(key, modifier, expected):
                 extra = ["-M", modifier] if modifier else []

@@ -80,6 +80,7 @@ type Zone = ((f32, f32, f32, f32), Act);
 enum Act {
     PanelMenu(pins::Source),
     MovePanel(Option<ctl::Edge>),
+    PinPanel(ctl::Edge),
     DesktopMenu,
     Disabled,
     Category(usize),
@@ -649,6 +650,7 @@ pub struct Desk {
     /// Counts the keys held: one that repeats stops when it moves on.
     held: u64,
     /// The programs kept at the screen's edges.
+    panel_scope: panel_scope::PanelScope,
     docks: Vec<ctl::Dock>,
     /// Those are still to be started: when the desktop comes up, not when
     /// one build of it takes over from another.
@@ -747,6 +749,7 @@ impl Desk {
             scrim: Layer::new(host),
             typed: Vec::new(),
             held: 0,
+            panel_scope: panel_scope::PanelScope::load(),
             docks: {
                 let mut docks = ctl::read(&std::fs::read_to_string(ctl::path()).unwrap_or_default());
                 ctl::only(&mut docks, None);
@@ -1523,6 +1526,7 @@ macro_rules! desk_ref {
 
 mod shot;
 mod pins;
+mod panel_scope;
 mod layout;
 mod notifications;
 mod monitor;
@@ -1927,12 +1931,12 @@ impl Ext for State {
             .map(|(k, label)| {
                 let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
                 format!(
-                    "{{\"label\":\"{label}\",\"app\":{},\"edge\":\"{}\",\"size\":{},\"span\":{},\"shown\":{},\"running\":{running}}}",
+                    "{{\"label\":\"{label}\",\"app\":{},\"edge\":\"{}\",\"size\":{},\"span\":{},\"shown\":{},\"running\":{running},\"pinned\":{}}}",
                     ctl::quote(&k.app),
                     k.edge.name(),
                     k.size,
                     k.span.map_or("null".to_string(), |s| s.to_string()),
-                    k.shown && d.panel_apps(&self.screens)
+                    k.shown && d.panel_apps(&self.screens), d.panel_scope.pinned(k.edge)
                 )
             })
             .collect();
@@ -2084,7 +2088,7 @@ impl Ext for State {
                 // It is the one of its edge that is out.
                 let at = d.docks.iter().position(|k| k.app == name);
                 ctl::only(&mut d.docks, at);
-                save_docks(&d.docks);
+                d.save_panels(&self.screens);
                 if let Some(s) = &found {
                     if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == s) {
                         w.shell.kept.insert("dock".into(), name.clone());
@@ -2093,6 +2097,12 @@ impl Ext for State {
                     self.desk_spawn(&run, Some(name));
                 }
                 Ok(said)
+            }
+            Ask::DockPin(edge, pinned) => {
+                let d = desk!(self).as_mut().ok_or("no desktop")?;
+                if !d.docks.iter().any(|k| k.edge == edge) { return Err("No panel on that side".into()); }
+                d.pin_panel(&self.screens, edge, pinned);
+                Ok(format!("{} panel {}", edge.name(), if pinned { "pinned" } else { "workspace-specific" }))
             }
             Ask::DockToggle(app) => {
                 if !desk_ref!(self).as_ref().is_some_and(|d|d.panel_apps(&self.screens)) {
@@ -2105,9 +2115,9 @@ impl Ext for State {
                 // Brought out, it takes the place of the one that was.
                 let swapped = ctl::only(&mut d.docks, Some(i));
                 let k = d.docks[i].clone();
-                save_docks(&d.docks);
                 let side = usize::from(k.edge == ctl::Edge::Right);
                 d.last_panel[side] = k.app.clone();
+                d.save_panels(&self.screens);
                 let path = ctl::path().with_file_name(format!("last-{}", k.edge.name()));
                 if let Err(e) = std::fs::write(path, &k.app) {
                     eprintln!("starwm: cannot remember panel selection: {e}");
@@ -2141,7 +2151,7 @@ impl Ext for State {
                 let labels = ctl::labels(&d.docks);
                 let i = d.docks.iter().zip(&labels).position(|(k, l)| k.app == app || l.eq_ignore_ascii_case(&app)).ok_or(format!("`{app}` is not docked"))?;
                 let k = d.docks.remove(i);
-                save_docks(&d.docks);
+                d.save_panels(&self.screens);
                 let workspace = d.workspace;
                 let mut freed = None;
                 for w in self.windows.iter_mut().filter(|w| docked(&w.shell) == Some(&k.app)) {
@@ -3110,7 +3120,8 @@ impl Ext for State {
         d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
         let mut edged = HashSet::new();
         for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
-            let Some(i) = ctl::tab_target(&d.docks, edge, &d.last_panel[side], running).filter(|_|panels_enabled) else {
+            let Some(i) = ctl::tab_target(&d.docks, edge, &d.last_panel[side], running).filter(|_|panels_enabled &&
+                (d.panel_scope.pinned(edge) || !d.last_panel[side].is_empty() || d.docks.iter().any(|k| k.edge == edge && k.shown))) else {
                 d.handles[side] = None;
                 continue;
             };
@@ -3826,6 +3837,13 @@ impl Ext for State {
                 self.desk_hide();self.desk_focus_top();
             }
             (Act::Pick(i), _) => self.launcher_go(i),
+            (Act::PinPanel(edge), _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    d.pin_panel(&self.screens, edge, !d.panel_scope.pinned(edge));
+                    d.menu_open = false;
+                    d.menu.hide();
+                }
+            }
             (Act::MovePanel(edge), _) => {
                 if let Err(error) = pins::move_to(self, edge) { eprintln!("starwm: panel: {error}"); }
             }
@@ -4294,6 +4312,9 @@ impl Ext for State {
         let Some(i) = d.views.owner(n) else { return };
         if !d.views.visible(n) {
             d.views.shown[i] = n;
+            if i == dock_output(&self.screens, &d.dock_output) {
+                d.restore_panels(&self.screens);
+            }
             d.views.save();
             let name = self.screens[i].name.clone();
             let slots: Vec<_> = self.windows.iter().filter(|w| !w.shell.pinned && w.shell.workspace == n
@@ -4304,6 +4325,7 @@ impl Ext for State {
             }
         }
         views::activate(self,n);
+        self.docks_settle();
         self.desk_hide();
         self.desk_focus_top();
     }

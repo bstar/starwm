@@ -521,7 +521,7 @@ old is marked **CACHED** and retried every two minutes.
 Each workspace starts in floating mode. Click the mode label in the bar or
 press **Super + M** to cycle. Each monitor arranges its own windows. Tiling and scrolling leave 16 logical
 pixels between windows and 8 around the layout. On Playtronics, Super + H/L wraps between the left panel,
-center and right panel on the panel monitor. Entering a collapsed panel
+center and right panel on the panel monitor. Entering a collapsed pinned panel
 reopens its last running app. Returning to the center restores the most
 recently focused visible window. Super + J/K cycles running apps on that
 side in rail order, or floating windows on this monitor in stable slot order.
@@ -740,9 +740,18 @@ restores the panels that were open. Changing another display has no effect.
 A program can be kept at the left or right edge of the screen, from under
 the bar to the bottom. It has no title strip, is not marked when it has
 the focus, cannot be moved, closed from the frame or maximized, is there
-on every Playtronics workspace, and stays above windows on its configured monitor.
+on every Playtronics workspace by default, and stays above windows on its configured monitor.
 Side panels overlay the layout in all three modes, including fullscreen.
-Showing, hiding or resizing a panel leaves window geometry unchanged.
+Maximized floating windows follow the space between visible panels.
+
+Right-click an app icon in the bottom-left or bottom-right panel rail and
+toggle **Pin panel to all workspaces**. Each side is independent. Unpinning
+keeps the current selection here and starts that side hidden on other workspaces.
+Use the rail or the reveal shortcuts to open it elsewhere. Each workspace
+remembers its selected app and visibility without closing the app. Super + H/L
+skips hidden unpinned panels. Pinning again shares the current selection and
+visibility across workspaces. The equivalent commands are
+`starwm dock pin left off` and `starwm dock pin left on` (or substitute `right`).
 
 | Playtronics panels | Toggle | Reveal | Hide |
 | --- | --- | --- | --- |
