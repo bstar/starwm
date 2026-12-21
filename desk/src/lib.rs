@@ -1087,25 +1087,27 @@ fn focus_corner(w: i32, h: i32, scale: f32, color: u32, right: bool, bottom: boo
 }
 
 fn playtronics_glyph(cv: &mut Cv, act: Act, x: f32, y: f32, c: u32, engaged: bool) {
-    // Micro Grid uses single-pixel dots. Keep the anchor on its original grid.
-    let rows: &[u8] = match act {
-        Act::Pin if engaged => &[0b01110, 0b00100, 0b10101, 0b11111, 0b00100],
-        Act::Pin => &[0b00100, 0b01110, 0b00100, 0b10101, 0b01110],
-        Act::Minimize => &[0, 0, 0, 0b1111111, 0, 0, 0],
-        Act::Maximize if engaged => &[0, 0b0111110, 0b0100010, 0b0100010, 0b0100010, 0b0111110, 0],
-        Act::Maximize => &[0b1110111, 0b1000001, 0b1000001, 0, 0b1000001, 0b1000001, 0b1110111],
-        Act::Close => &[0b1000001, 0b0100010, 0b0010100, 0b0001000, 0b0010100, 0b0100010, 0b1000001],
+    // Lift, outlined at 1.8 units with flat ends and mitered corners.
+    // The pin's inner contour winds backwards to leave the center open.
+    let contours: &[&[(f32, f32)]] = match act {
+        Act::Pin => &[
+            &[(5.,1.1),(11.,1.1),(11.,2.9),(10.9,2.9),(10.9,6.63),(15.17,10.9),
+              (8.9,10.9),(8.9,15.),(7.1,15.),(7.1,10.9),(0.83,10.9),(5.1,6.63),(5.1,2.9),(5.,2.9)],
+            &[(6.9,2.9),(6.9,7.37),(5.17,9.1),(10.83,9.1),(9.1,7.37),(9.1,2.9)],
+        ],
+        Act::Minimize => &[&[(2.36,6.64),(3.64,5.36),(8.,9.73),(12.36,5.36),(13.64,6.64),(8.,12.27)]],
+        Act::Maximize if engaged => &[
+            &[(2.44,4.70),(3.56,3.30),(8.,6.85),(12.44,3.30),(13.56,4.70),(8.,9.15)],
+            &[(2.44,9.70),(3.56,8.30),(8.,11.85),(12.44,8.30),(13.56,9.70),(8.,14.15)],
+        ],
+        Act::Maximize => &[&[(2.36,9.36),(8.,3.73),(13.64,9.36),(12.36,10.64),(8.,6.27),(3.64,10.64)]],
+        Act::Close => &[
+            &[(3.36,4.64),(4.64,3.36),(12.64,11.36),(11.36,12.64)],
+            &[(3.36,11.36),(11.36,3.36),(12.64,4.64),(4.64,12.64)],
+        ],
         _ => return,
     };
-    let dot = if act == Act::Pin { 2.0 } else { 1.0 };
-    let pitch = dot + 1.0;
-    for (row, &bits) in rows.iter().enumerate() {
-        for col in 0..rows.len() {
-            if bits & (1 << (rows.len() - col - 1)) != 0 {
-                cv.fill(x + 1.0 + pitch * col as f32, y + 1.0 + pitch * row as f32, dot, dot, c);
-            }
-        }
-    }
+    cv.glyph_outline(x, y, contours, c);
 }
 
 /// A title strip `w` wide, and where its buttons are.
@@ -4708,22 +4710,26 @@ mod tests {
     }
 
     #[test]
-    fn playtronics_dot_matrix_coverage() {
-        for scale in [1, 2] {
-            for (act, engaged, area) in [
-                (Act::Minimize, false, 7), (Act::Maximize, false, 20),
-                (Act::Close, false, 13), (Act::Pin, false, 44), (Act::Pin, true, 52), (Act::Maximize, true, 16),
-            ] {
-                let mut cv = Cv::new(16, 16, scale as f32);
-                playtronics_glyph(&mut cv, act, 0.0, 0.0, u32::MAX, engaged);
-                assert_eq!(cv.px.iter().filter(|&&px| px != 0).count(), area * scale * scale);
-                if act == Act::Maximize {
-                    let lit = |i: usize| cv.px[scale * (i * cv.w as usize + 7)] != 0;
-                    assert_eq!(cv.px[scale * (cv.w as usize + 1)] != 0, !engaged);
-                    assert_eq!(lit(3), engaged);
-                    assert!(!lit(7));
-                }
-            }
+    fn lift_controls_keep_their_silhouettes_at_each_scale() {
+        for scale in [1., 1.5, 2.] {
+            let draw = |act, engaged| {
+                let mut cv = Cv::new(16, 16, scale);
+                playtronics_glyph(&mut cv, act, 0., 0., u32::MAX, engaged);
+                cv
+            };
+            let lit = |cv: &Cv, x: f32, y: f32| {
+                cv.px[(y * scale) as usize * cv.w as usize + (x * scale) as usize] >> 24 > 100
+            };
+            let pin = draw(Act::Pin, false);
+            assert!(!lit(&pin, 8., 5.) && lit(&pin, 8., 13.));
+            let up = draw(Act::Maximize, false);
+            let down = draw(Act::Minimize, false);
+            assert!(lit(&up, 8., 5.) && !lit(&down, 8., 5.));
+            assert!(lit(&down, 8., 10.) && !lit(&up, 8., 10.));
+            let restore = draw(Act::Maximize, true);
+            assert!(lit(&restore, 8., 7.) && lit(&restore, 8., 12.));
+            let close = draw(Act::Close, false);
+            assert!(lit(&close, 8., 8.) && !lit(&close, 8., 4.));
         }
     }
 

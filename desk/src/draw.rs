@@ -332,6 +332,25 @@ impl Cv {
         }
     }
 
+    /// Fill a 16-unit title glyph from closed contours with subpixel coverage.
+    pub fn glyph_outline(&mut self, x: f32, y: f32, contours: &[&[(f32, f32)]], color: u32) {
+        let n = self.dev(16.);
+        let (left, top) = (self.dev(x), self.dev(y));
+        let scaled: Vec<Vec<_>> = contours.iter().map(|points| {
+            points.iter().map(|&(u, v)| (u * self.s, v * self.s)).collect()
+        }).collect();
+        let mask = fill(&scaled, 0., 0., 1., n, n);
+        for dy in 0..n {
+            for dx in 0..n {
+                let (px, py) = (left + dx, top + dy);
+                if (0..self.w).contains(&px) && (0..self.h).contains(&py) {
+                    let coverage = mask[(dy * n + dx) as usize];
+                    self.blend((py * self.w + px) as usize, color, (coverage * 255. + 0.5) as u32);
+                }
+            }
+        }
+    }
+
     /// Text with its baseline at `base`: how far it ran.
     pub fn text(&mut self, f: Font, size: f32, x: f32, base: f32, s: &str, c: u32) -> f32 {
         let px = size * self.s;
