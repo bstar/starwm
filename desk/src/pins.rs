@@ -45,7 +45,14 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
         }
     }
     if let Some(k) = panel {
-        rows.insert(0, ("Pin panel to all workspaces".into(), d.panel_scope.pinned(k.edge), Act::PinPanel(k.edge)));
+        let mode = d.panel_scope.mode(k.edge);
+        for (i, (value, label)) in [
+            (ctl::Pin::All, "Pin panel to all workspaces"),
+            (ctl::Pin::Here, "Pin to this workspace"),
+            (ctl::Pin::Local, "Unpinned"),
+        ].into_iter().enumerate() {
+            rows.insert(i, (label.into(), mode == value, Act::PinPanel(k.edge, value)));
+        }
         rows.push(("Return to dock".into(), false, Act::MovePanel(None)));
     }
     draw_menu(palette, scale, &[("PANEL PLACEMENT", rows)], hover, None)

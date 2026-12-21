@@ -71,6 +71,16 @@ def run(root):
             return json.loads(call(STAR, "dock", "list", "--json"))[0]
 
         assert panel()["pinned"]
+        call(STAR, "dock", "pin", "left", "here")
+        assert panel()["pinned_workspace"] == 1
+        call(STAR, "ws", "2")
+        until(lambda: not panel()["shown"] and not status()["windows"][0]["visible"])
+        result = subprocess.run([STAR, "dock", "toggle", panel()["app"]], env=env, capture_output=True)
+        assert result.returncode and b"another workspace" in result.stderr
+        call(STAR, "restart")
+        assert not panel()["shown"] and panel()["pinned_workspace"] == 1
+        call(STAR, "ws", "1")
+        until(lambda: panel()["shown"] and status()["windows"][0]["visible"])
         call(STAR, "dock", "pin", "left", "off")
         assert not panel()["pinned"] and panel()["shown"]
         call(STAR, "ws", "2")

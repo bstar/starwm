@@ -744,14 +744,17 @@ on every Playtronics workspace by default, and stays above windows on its config
 Side panels overlay the layout in all three modes, including fullscreen.
 Maximized floating windows follow the space between visible panels.
 
-Right-click an app icon in the bottom-left or bottom-right panel rail and
-toggle **Pin panel to all workspaces**. Each side is independent. Unpinning
-keeps the current selection here and starts that side hidden on other workspaces.
-Use the rail or the reveal shortcuts to open it elsewhere. Each workspace
-remembers its selected app and visibility without closing the app. Super + H/L
-skips hidden unpinned panels. Pinning again shares the current selection and
-visibility across workspaces. The equivalent commands are
-`starwm dock pin left off` and `starwm dock pin left on` (or substitute `right`).
+Right-click an app icon in either panel rail to choose how that side
+behaves. The two sides are independent. Substitute `right` for `left` below.
+
+| Panel setting | Behavior | Command |
+| --- | --- | --- |
+| Pin panel to all workspaces | Share the selection and visibility everywhere. | `starwm dock pin left on` |
+| Pin to this workspace | Keep the panel, rail and tab on this workspace only. Reveal shortcuts skip it elsewhere. Return here to change the pin. | `starwm dock pin left here` |
+| Unpinned | Remember the app and visibility separately on each workspace. Use the rail or shortcuts to reveal it elsewhere. | `starwm dock pin left off` |
+
+Switching workspaces keeps the panel apps running. Super + H/L skips hidden
+panels unless they are pinned to all workspaces.
 
 | Playtronics panels | Toggle | Reveal | Hide |
 | --- | --- | --- | --- |

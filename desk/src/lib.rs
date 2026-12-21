@@ -80,7 +80,7 @@ type Zone = ((f32, f32, f32, f32), Act);
 enum Act {
     PanelMenu(pins::Source),
     MovePanel(Option<ctl::Edge>),
-    PinPanel(ctl::Edge),
+    PinPanel(ctl::Edge, ctl::Pin),
     DesktopMenu,
     Disabled,
     Category(usize),
@@ -1931,12 +1931,13 @@ impl Ext for State {
             .map(|(k, label)| {
                 let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
                 format!(
-                    "{{\"label\":\"{label}\",\"app\":{},\"edge\":\"{}\",\"size\":{},\"span\":{},\"shown\":{},\"running\":{running},\"pinned\":{}}}",
+                    "{{\"label\":\"{label}\",\"app\":{},\"edge\":\"{}\",\"size\":{},\"span\":{},\"shown\":{},\"running\":{running},\"pinned\":{},\"pinned_workspace\":{}}}",
                     ctl::quote(&k.app),
                     k.edge.name(),
                     k.size,
                     k.span.map_or("null".to_string(), |s| s.to_string()),
-                    k.shown && d.panel_apps(&self.screens), d.panel_scope.pinned(k.edge)
+                    k.shown && d.panel_apps(&self.screens), d.panel_scope.mode(k.edge) != ctl::Pin::Local,
+                    d.panel_scope.owner(k.edge).map_or("null".into(), |ws| (local(ws)+1).to_string())
                 )
             })
             .collect();
@@ -2066,12 +2067,15 @@ impl Ext for State {
                     None => app.clone(),
                 };
                 let d = desk!(self).as_mut().ok_or("no desktop")?;
-                let old = d.docks.iter().position(|k| k.app == name).map(|i| d.docks.remove(i));
+                let old = d.docks.iter().find(|k| k.app == name).cloned();
                 let after = match &below {
                     Some(b) => Some(d.docks.iter().position(|k| &k.app == b).ok_or(format!("`{b}` is not docked"))?),
                     None => None,
                 };
                 let edge = edge.or(after.map(|i| d.docks[i].edge)).or(old.as_ref().map(|k| k.edge)).ok_or("left or right?")?;
+                if !d.panel_allowed(&self.screens, edge) || old.as_ref().is_some_and(|k| !d.panel_allowed(&self.screens, k.edge)) {
+                    return Err("Panel pinned to another workspace".into());
+                }
                 let run = match (run, &old, &found) {
                     (Some(r), ..) => r.replace("{class}", &ctl::class(&name)),
                     (None, Some(k), None) if !k.run.is_empty() => k.run.clone(),
@@ -2080,6 +2084,12 @@ impl Ext for State {
                     (None, _, None) => return Err(format!("no program `{name}` to run, and no window by that letter")),
                 };
                 let k = ctl::Dock { app: name.clone(), edge, size: size.or(old.as_ref().map(|k| k.size)).unwrap_or(ctl::SIZE), span: span.or(old.as_ref().and_then(|k| k.span)), shown: true, run: run.clone() };
+                let mut after = after;
+                if let Some(index) = d.docks.iter().position(|k| k.app == name) {
+                    if after == Some(index) { return Err("Cannot dock below itself".into()); }
+                    d.docks.remove(index);
+                    after = after.map(|i| i - usize::from(index < i));
+                }
                 let said = format!("{name} docked {}, {} wide", edge.name(), k.size);
                 match after {
                     Some(i) => d.docks.insert(i + 1, k),
@@ -2098,11 +2108,12 @@ impl Ext for State {
                 }
                 Ok(said)
             }
-            Ask::DockPin(edge, pinned) => {
+            Ask::DockPin(edge, mode) => {
                 let d = desk!(self).as_mut().ok_or("no desktop")?;
                 if !d.docks.iter().any(|k| k.edge == edge) { return Err("No panel on that side".into()); }
-                d.pin_panel(&self.screens, edge, pinned);
-                Ok(format!("{} panel {}", edge.name(), if pinned { "pinned" } else { "workspace-specific" }))
+                if !d.panel_allowed(&self.screens, edge) { return Err("Change the pin on its owning workspace".into()); }
+                d.pin_panel(&self.screens, edge, mode);
+                Ok(format!("{} panel {}", edge.name(), match mode { ctl::Pin::All => "pinned", ctl::Pin::Here => "pinned here", ctl::Pin::Local => "workspace-specific" }))
             }
             Ask::DockToggle(app) => {
                 if !desk_ref!(self).as_ref().is_some_and(|d|d.panel_apps(&self.screens)) {
@@ -2111,6 +2122,7 @@ impl Ext for State {
                 let d = desk!(self).as_mut().ok_or("no desktop")?;
                 let labels = ctl::labels(&d.docks);
                 let i = d.docks.iter().zip(&labels).position(|(k, l)| k.app == app || l.eq_ignore_ascii_case(&app)).ok_or(format!("`{app}` is not docked"))?;
+                if !d.panel_allowed(&self.screens, d.docks[i].edge) { return Err("Panel pinned to another workspace".into()); }
                 d.docks[i].shown = !d.docks[i].shown;
                 // Brought out, it takes the place of the one that was.
                 let swapped = ctl::only(&mut d.docks, Some(i));
@@ -3094,8 +3106,9 @@ impl Ext for State {
         // Anchor the overlay to the outer corner, independent of panel resizing.
         for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
             let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
+            let allowed = d.panel_allowed(&self.screens, edge);
             let (layer, was, zones) = &mut d.rails[side];
-            if !panels_enabled || items.is_empty() {
+            if !panels_enabled || !allowed || items.is_empty() {
                 d.rail_fades[side] = TabFade::default();
                 if d.rail_over == Some(side) { d.rail_over = None; }
                 layer.hide();
@@ -3120,7 +3133,7 @@ impl Ext for State {
         d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
         let mut edged = HashSet::new();
         for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
-            let Some(i) = ctl::tab_target(&d.docks, edge, &d.last_panel[side], running).filter(|_|panels_enabled &&
+            let Some(i) = ctl::tab_target(&d.docks, edge, &d.last_panel[side], running).filter(|_|panels_enabled && d.panel_allowed(&self.screens, edge) &&
                 (d.panel_scope.pinned(edge) || !d.last_panel[side].is_empty() || d.docks.iter().any(|k| k.edge == edge && k.shown))) else {
                 d.handles[side] = None;
                 continue;
@@ -3837,9 +3850,9 @@ impl Ext for State {
                 self.desk_hide();self.desk_focus_top();
             }
             (Act::Pick(i), _) => self.launcher_go(i),
-            (Act::PinPanel(edge), _) => {
+            (Act::PinPanel(edge, mode), _) => {
                 if let Some(d) = desk!(self).as_mut() {
-                    d.pin_panel(&self.screens, edge, !d.panel_scope.pinned(edge));
+                    d.pin_panel(&self.screens, edge, mode);
                     d.menu_open = false;
                     d.menu.hide();
                 }
@@ -4037,7 +4050,7 @@ impl Ext for State {
                         KEY_PANELS => {
                             let Some(d) = desk!(self).as_mut() else { continue };
                             let Some(cmd) = d.panel_key.take() else { continue };
-                            let apps = cmd.changes(&d.docks, &d.last_panel, |app| {
+                            let apps = cmd.changes(&d.docks, &d.last_panel, |edge| d.panel_allowed(&self.screens, edge), |app| {
                                 self.windows.iter().any(|w| docked(&w.shell) == Some(app))
                             });
                             for app in apps {

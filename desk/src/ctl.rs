@@ -8,6 +8,9 @@ use std::path::PathBuf;
 pub const SIZE: i32 = 380;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pin { All, Here, Local }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Edge {
     Left,
     Right,
@@ -114,9 +117,9 @@ impl Panels {
 
     // Resolve both tabs before changing either. A mixed selection opens
     // together, and an empty edge does not prevent the other from closing.
-    pub fn changes(self, docks: &[Dock], last: &[String; 2], running: impl Fn(&str) -> bool) -> Vec<String> {
+    pub fn changes(self, docks: &[Dock], last: &[String; 2], allowed: impl Fn(Edge) -> bool, running: impl Fn(&str) -> bool) -> Vec<String> {
         let targets: Vec<_> = [Edge::Left, Edge::Right].into_iter().enumerate()
-            .filter(|(_, edge)| self.edge.is_none_or(|e| e == *edge))
+            .filter(|(_, edge)| allowed(*edge) && self.edge.is_none_or(|e| e == *edge))
             .filter_map(|(side, edge)| tab_target(docks, edge, &last[side], &running))
             .map(|i| &docks[i])
             .collect();
@@ -223,7 +226,7 @@ pub enum Ask {
     DockList { json: bool },
     Dock { app: String, edge: Option<Edge>, size: Option<i32>, span: Option<i32>, below: Option<String>, run: Option<String> },
     DockToggle(String),
-    DockPin(Edge, bool),
+    DockPin(Edge, Pin),
     Undock(String),
     Outputs {
         json: bool,
@@ -267,7 +270,7 @@ pub const HELP: &str = "\
 dock APP left|right [--size N] [--span N] [--below APP] [--run COMMAND]
                              keep a program at an edge (staramp, starmessages,
                              starcord, or an open window by its letter)
-dock pin left|right on|off   share a side panel across workspaces
+dock pin left|right on|here|off   pin globally, here, or remember per workspace
 dock toggle APP              put it away, or back where it was
 dock list [--json]           what is docked, where, how big
 undock APP                   back to a window among the others
@@ -397,8 +400,8 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         ["win", "output", who, name] => Ok(Ask::WinOutput { who: who.to_string(), name: name.to_string() }),
         ["win", "output", ..] => Err("win output WHO NAME".into()),
         ["dock"] | ["dock", "list"] => Ok(Ask::DockList { json }),
-        ["dock", "pin", side, on @ ("on" | "off")] => Ok(Ask::DockPin(
-            Edge::named(side).ok_or("expected left or right")?, *on == "on")),
+        ["dock", "pin", side, mode @ ("on" | "here" | "off")] => Ok(Ask::DockPin(
+            Edge::named(side).ok_or("expected left or right")?, match *mode { "on" => Pin::All, "here" => Pin::Here, _ => Pin::Local })),
         ["dock", "toggle", app] => Ok(Ask::DockToggle(app.to_string())),
         ["dock", app] | ["dock", app, _] => {
             let edge = match rest.get(2) {
@@ -527,7 +530,7 @@ mod tests {
         docks[0].shown = false;
         let last = ["flux".into(), "cord".into()];
         let changes = |ds: &[Dock], key: char, ctrl, shift| {
-            Panels::shortcut(key as u32, ctrl, shift).unwrap().changes(ds, &last, |_| true)
+            Panels::shortcut(key as u32, ctrl, shift).unwrap().changes(ds, &last, |_| true, |_| true)
         };
         assert_eq!(changes(&docks, '\\', false, false), ["flux", "cord"]);
         assert!(changes(&docks, '\\', true, false).is_empty());

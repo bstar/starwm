@@ -9,6 +9,7 @@ type Choices = BTreeMap<usize, (String, bool)>;
 #[derive(Default)]
 pub(super) struct PanelScope {
     local: [Option<Choices>; 2],
+    owner: [Option<usize>; 2],
 }
 
 impl PanelScope {
@@ -17,11 +18,25 @@ impl PanelScope {
     }
 
     pub fn load() -> Self {
-        let local = std::fs::read(Self::path())
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
-        Self { local }
+        let data = std::fs::read(Self::path()).unwrap_or_default();
+        // The original file was just the two local selection maps.
+        let (local, owner) = serde_json::from_slice(&data)
+            .unwrap_or_else(|_| (serde_json::from_slice(&data).unwrap_or_default(), [None; 2]));
+        Self { local, owner }
+    }
+
+    pub fn owner(&self, edge: Edge) -> Option<usize> {
+        self.owner[usize::from(edge == Edge::Right)]
+    }
+
+    pub fn mode(&self, edge: Edge) -> ctl::Pin {
+        if self.owner(edge).is_some() {
+            ctl::Pin::Here
+        } else if self.pinned(edge) {
+            ctl::Pin::All
+        } else {
+            ctl::Pin::Local
+        }
     }
 
     pub fn pinned(&self, edge: Edge) -> bool {
@@ -30,10 +45,18 @@ impl PanelScope {
 
     fn remember(&mut self, ws: usize, docks: &[Dock], last: &[String; 2]) {
         for (side, edge) in EDGES.into_iter().enumerate() {
+            if !docks.iter().any(|k| k.edge == edge) {
+                self.owner[side] = None;
+                self.local[side] = None;
+                continue;
+            }
             let Some(map) = &mut self.local[side] else {
                 continue;
             };
             map.retain(|_, (app, _)| docks.iter().any(|k| k.edge == edge && k.app == *app));
+            if self.owner[side].is_some_and(|n| n != ws) {
+                continue;
+            }
             if let Some(k) = docks.iter().find(|k| k.edge == edge && k.shown) {
                 map.insert(ws, (k.app.clone(), true));
             } else if docks.iter().any(|k| k.edge == edge && k.app == last[side]) {
@@ -48,7 +71,9 @@ impl PanelScope {
             let Some(map) = &self.local[side] else {
                 continue;
             };
-            let choice = map.get(&ws);
+            let choice = map
+                .get(&ws)
+                .filter(|_| self.owner[side].is_none_or(|n| n == ws));
             last[side] = choice.map(|(app, _)| app.clone()).unwrap_or_default();
             for k in docks.iter_mut().filter(|k| k.edge == edge) {
                 let show = choice.is_some_and(|(app, shown)| *shown && *app == k.app);
@@ -70,19 +95,30 @@ impl Desk {
             return;
         }
         let tmp = path.with_extension("tmp");
-        if let Err(e) = std::fs::write(&tmp, serde_json::to_vec(&self.panel_scope.local).unwrap())
-            .and_then(|_| std::fs::rename(&tmp, &path))
+        if let Err(e) = std::fs::write(
+            &tmp,
+            serde_json::to_vec(&(&self.panel_scope.local, self.panel_scope.owner)).unwrap(),
+        )
+        .and_then(|_| std::fs::rename(&tmp, &path))
         {
             eprintln!("starwm: cannot save panel workspace choices: {e}");
         }
     }
 
-    pub(super) fn pin_panel(&mut self, screens: &[Monitor], edge: Edge, pinned: bool) {
-        if self.panel_scope.pinned(edge) == pinned {
+    pub(super) fn panel_allowed(&self, screens: &[Monitor], edge: Edge) -> bool {
+        self.panel_scope
+            .owner(edge)
+            .is_none_or(|ws| ws == self.views.on(dock_output(screens, &self.dock_output)))
+    }
+
+    pub(super) fn pin_panel(&mut self, screens: &[Monitor], edge: Edge, mode: ctl::Pin) {
+        if self.panel_scope.mode(edge) == mode {
             return;
         }
         let side = usize::from(edge == Edge::Right);
-        self.panel_scope.local[side] = (!pinned).then(Choices::new);
+        let ws = self.views.on(dock_output(screens, &self.dock_output));
+        self.panel_scope.owner[side] = (mode == ctl::Pin::Here).then_some(ws);
+        self.panel_scope.local[side] = (mode != ctl::Pin::All).then(Choices::new);
         self.save_panels(screens);
         self.menu_key.clear();
         self.dirty = true;
