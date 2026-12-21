@@ -14,6 +14,31 @@ pub const NAMES: &[&str] = &[
     "Constellation",
 ];
 
+// Scale the accent in linear light, keeping the Graphite stroke's luminance.
+fn linear(rgb: u32) -> [f64; 3] {
+    [16, 8, 0].map(|shift| {
+        let v = ((rgb >> shift) & 255u32) as f64 / 255.;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    })
+}
+
+fn luminance([r, g, b]: [f64; 3]) -> f64 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+pub fn accent_ink(line: u32, accent: u32) -> u32 {
+    let rgb = linear(accent);
+    let source = luminance(rgb);
+    if source == 0. { return line; }
+    let gain = luminance(linear(line)) / source;
+    let [r, g, b] = rgb.map(|v| {
+        let v = (v * gain).min(1.);
+        let srgb = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
+        (srgb * 255.).round() as u32
+    });
+    0xff00_0000 | r << 16 | g << 8 | b
+}
+
 type Point = (i32, i32);
 
 pub fn parse(name: &str) -> Option<usize> {
@@ -296,6 +321,15 @@ impl Tile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn colored_patterns_keep_graphite_luminance() {
+        for p in crate::palette::PALETTES {
+            let ink = accent_ink(p.line, p.acc);
+            assert!((luminance(linear(ink)) - luminance(linear(p.line))).abs() < 0.001);
+            assert_eq!(ink >> 24, 255);
+        }
+    }
+
     #[test]
     fn tiles_are_sparse_unique_and_wrap_inside_their_period() {
         let mut seen = std::collections::HashSet::new();

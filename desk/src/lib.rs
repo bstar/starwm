@@ -65,7 +65,7 @@ const SLOTS: usize = WORKSPACES * 16;
 fn local(ws: usize) -> usize { ws % WORKSPACES }
 fn bank(ws: usize) -> usize { ws - local(ws) }
 const MENU_W: i32 = 232;
-const DESK_MENU_W: i32 = 624;
+const DESK_MENU_W: i32 = 780;
 const RETRO_MENU_W: i32 = 284;
 const SCOPE_H: i32 = 36;
 const MENU_ROW: i32 = 28;
@@ -126,6 +126,9 @@ enum Act {
     Scheme(usize),
     Palette(usize),
     Pattern(usize),
+    PatternColor(Option<bool>),
+    ChooseImage,
+    ImageMode(Placement),
     /// The clock, whose menu sets how it reads, and what is on that.
     Clock,
     Hours12(bool),
@@ -628,6 +631,7 @@ pub struct Desk {
     /// Keys whose press was ours.
     keys: HashSet<u32>,
     /// What the ground was painted from.
+    pictures: background::Pictures,
     ground: Option<(i32, i32, u32, u32, u32)>,
     clock: (String, String),
     ticked: Instant,
@@ -728,6 +732,7 @@ impl Desk {
             swallow: false,
             clicked: None,
             keys: HashSet::new(),
+            pictures: Default::default(),
             ground: None,
             clock: shown,
             ticked: Instant::now(),
@@ -1367,13 +1372,13 @@ fn draw_menu(p: &Palette, s: f32, sections: &[(&str, Vec<(String, bool, Act)>)],
     let offset = if scope.is_some() { SCOPE_H } else { 0 };
     let h = offset + if desktop {
         let rows = sections[0].1.len().max(sections[1].1.len().div_ceil(2));
-        38 + MENU_ROW * rows as i32
+        38 + MENU_ROW * sections.iter().skip(2).fold(rows, |n, section| n.max(section.1.len())) as i32
     } else {
         16 + sections.iter().map(|(_, rows)| 22 + MENU_ROW * rows.len() as i32).sum::<i32>() + 9 * (sections.len() as i32 - 1).max(0)
     };
     let mut cv = Cv::new(width, h, s);
     let (wf, row) = (width as f32, MENU_ROW as f32);
-    let col = if desktop { wf / if sections.len() > 2 { 4. } else { 3. } } else { wf };
+    let col = if desktop { wf / (sections.len()+1) as f32 } else { wf };
     cv.rrect(0., 0., wf, h as f32, 6., p.panel);
     cv.ring(0., 0., wf, h as f32, 6., p.line);
     let mut zones = Vec::new();
@@ -1397,7 +1402,7 @@ fn draw_menu(p: &Palette, s: f32, sections: &[(&str, Vec<(String, bool, Act)>)],
         let palettes = desktop && k == 1;
         let mut x = 0.;
         if desktop && k > 0 {
-            x = if palettes { col } else { 3. * col };
+            x = if palettes { col } else { (k+1) as f32 * col };
             y = 8. + offset as f32;
             cv.vline(x, y, h as f32 - 16. - offset as f32, p.line);
         } else if k > 0 {
@@ -1413,6 +1418,16 @@ fn draw_menu(p: &Palette, s: f32, sections: &[(&str, Vec<(String, bool, Act)>)],
             }
             if hover == Some(*act) {
                 cv.rrect(x + 6., y, col - 12., row, 4., p.raise);
+            }
+            if let Act::PatternColor(value) = *act {
+                let track = x + col - 43.;
+                cv.text(Font::SansMedium, 13., x + 14., y + 18.5, "Color mode", p.fg);
+                cv.rrect(track, y + 7., 30., 14., 7., if value == Some(true) { p.acc } else { p.line });
+                let pos = match value { Some(false) => 2., None => 10., Some(true) => 18. };
+                cv.rrect(track + pos, y + 9., 10., 10., 5., if value == Some(true) { p.on } else { p.fg });
+                zones.push(((x, y, col, row), *act));
+                y += row;
+                continue;
             }
             if *on {
                 cv.rrect(x + 15., y + 11., 6., 6., 1., p.acc);
@@ -1434,7 +1449,7 @@ fn draw_menu(p: &Palette, s: f32, sections: &[(&str, Vec<(String, bool, Act)>)],
 
 /// What the menu under the desktop's name has: the desktops there are,
 /// then the palettes.
-fn desk_menu(pal_name: &str, scheme: &str, pattern: usize) -> Vec<(&'static str, Vec<(String, bool, Act)>)> {
+fn desk_menu(pal_name: &str, scheme: &str, pattern: usize, color: Option<bool>, image: Option<Placement>) -> Vec<(&'static str, Vec<(String, bool, Act)>)> {
     let mut sections = vec![
         (
             "DESKTOP",
@@ -1444,7 +1459,13 @@ fn desk_menu(pal_name: &str, scheme: &str, pattern: usize) -> Vec<(&'static str,
     if scheme == settings::ID {
         sections.push(("ACCENT", palette::NAMES.iter().enumerate().map(|(i, n)| (capital(n), *n == pal_name, Act::Palette(i))).collect()));
         sections.push(("PATTERN", pattern::NAMES.iter().enumerate()
-            .map(|(i, n)| (n.to_string(), i == pattern, Act::Pattern(i))).collect()));
+            .map(|(i, n)| (n.to_string(), image.is_none() && i == pattern, Act::Pattern(i))).chain(std::iter::once(("Color mode".into(), false, Act::PatternColor(color)))).collect()));
+        use Placement::*;
+        let mut rows = vec![("Choose image…".into(), false, Act::ChooseImage)];
+        for mode in [Fill, Fit, Center, Tile, Stretch] {
+            rows.push((capital(mode.key()), image == Some(mode), Act::ImageMode(mode)));
+        }
+        sections.push(("IMAGE", rows));
     }
     sections
 }
@@ -1509,6 +1530,8 @@ mod placement;
 mod drag_layers;
 mod workspaces;
 mod pattern;
+mod background;
+use starwm::wallpaper::Fit as Placement;
 mod views;
 mod recovery;
 
@@ -2450,7 +2473,7 @@ impl Ext for State {
         let Some(buf) = ShmBuf::new(&self.host.shm, &self.host.qh, bw, bh, stride, wl_shm::Format::Xrgb8888 as u32) else { return };
         let px = unsafe { std::slice::from_raw_parts_mut(buf.ptr.cast::<u32>(), (bw * bh) as usize) };
         px.fill(0);
-        for &((sx,sy,sw,sh),desk,line,id,pattern) in &colors {
+        for &((sx,sy,sw,sh),desk,line,id,pattern,ref image) in &colors {
             let scale = |n:i32| (n as f32*s).round() as i32;
             let (x0,y0) = (scale(sx).clamp(0,bw),scale(sy).clamp(0,bh));
             let (x1,y1) = (scale(sx+sw).clamp(x0,bw),scale(sy+sh).clamp(y0,bh));
@@ -2464,6 +2487,16 @@ impl Ext for State {
                     }
                 }
                 continue;
+            }
+            if let Some(image) = image {
+                if x1>x0 && y1>y0 {
+                    if let Some(pic) = d.pictures.get(image,x1-x0,y1-y0,desk) {
+                        for (y,row) in (y0..y1).zip(pic.px.chunks_exact((x1-x0) as usize)) {
+                            px[(y*bw+x0) as usize..(y*bw+x1) as usize].copy_from_slice(row);
+                        }
+                        continue;
+                    }
+                }
             }
             let hair = (s.round() as i32).max(1);
             let mut dot = |x: i32, y: i32, wide: i32, tall: i32| {
@@ -2501,6 +2534,7 @@ impl Ext for State {
                 }
             }
         }
+        d.pictures.finish();
         d.views.ground = colors;
         let root = &self.host.root;
         root.attach(Some(&buf.buffer), 0, 0);
@@ -2521,6 +2555,12 @@ impl Ext for State {
         shot::tick(self);
         notifications::tick(self);
         let Some(d) = &mut desk!(self) else { return };
+        if d.pictures.poll(&mut d.themes) {
+            d.views.ground.clear();
+            d.ground = None;
+            d.menu_key.clear();
+            d.dirty = true;
+        }
         if d.audio.poll(d.menu_open && matches!(d.menu_kind, Act::Audio(_))) {d.dirty=true;}
         if d.ticked.elapsed() < Duration::from_millis(500) {
             return;
@@ -3139,14 +3179,18 @@ impl Ext for State {
                         clock_menu(&d.cfg, &clock::At::now())
                     } else {
                         let selected = d.themes.rows[d.workspace].pattern;
-                        let mut sections = desk_menu(&d.pal_name, d.scheme, selected);
+                        let color = d.themes.rows[d.workspace].color_pattern;
+                        let mixed = d.menu_scope == workspaces::Scope::All && d.themes.rows.iter().any(|t| t.color_pattern != color);
+                        let mut sections = desk_menu(&d.pal_name, d.scheme, selected, (!mixed).then_some(color), d.themes.rows[d.workspace].picture.as_ref().map(|p|p.1));
                         if d.menu_scope == workspaces::Scope::All {
                             let mixed_scheme = d.themes.rows.iter().any(|t| t.scheme != d.scheme);
                             let mixed_accent = d.themes.rows.iter().any(|t| t.accent.as_deref().unwrap_or(&d.cfg.palette) != d.pal_name);
-                            let mixed_pattern = d.themes.rows.iter().any(|t| t.pattern != selected);
-                            for ((head, rows), mixed) in sections.iter_mut().zip([mixed_scheme, mixed_accent, mixed_pattern]) {
+                            let image = &d.themes.rows[d.workspace].picture;
+                            let mixed_image = d.themes.rows.iter().any(|t| t.picture.as_ref().map(|p| p.1) != image.as_ref().map(|p| p.1));
+                            let mixed_pattern = d.themes.rows.iter().any(|t| t.pattern != selected || t.picture.is_some()!=image.is_some());
+                            for ((head, rows), mixed) in sections.iter_mut().zip([mixed_scheme, mixed_accent, mixed_pattern, mixed_image]) {
                                 if mixed {
-                                    *head = match *head { "DESKTOP" => "DESKTOP · MIXED", "PATTERN" => "PATTERN · MIXED", _ => "ACCENT · MIXED" };
+                                    *head = match *head { "DESKTOP" => "DESKTOP · MIXED", "PATTERN" => "PATTERN · MIXED", "IMAGE" => "IMAGE · MIXED", _ => "ACCENT · MIXED" };
                                     for (_, on, _) in rows { *on = false; }
                                 }
                             }
@@ -3846,6 +3890,37 @@ impl Ext for State {
                 if starwm::scheme::switch(scheme.id) {
                     self.choice = scheme.id.into();
                     d.apply_scheme(scheme.id, scope);
+                }
+            }
+            (Act::ChooseImage | Act::ImageMode(_), _) => {
+                let display = self.display_name.clone();
+                let Some(d) = desk!(self).as_mut() else { return };
+                let scope = d.take_scope(layer);
+                let ws = d.workspace;
+                let current = d.themes.rows[ws].picture.clone();
+                match (act, current) {
+                    (Act::ImageMode(mode), Some((path,_))) => {
+                        d.themes.update(ws, scope, |t| {
+                            t.picture.get_or_insert_with(|| (path.clone(), mode)).1 = mode;
+                        });
+                        d.themes.save();
+                    }
+                    (Act::ImageMode(mode), None) => d.pictures.choose(&display,ws,scope,mode),
+                    (_, pic) => d.pictures.choose(&display,ws,scope,pic.map_or(Placement::Fill, |p| p.1)),
+                }
+                d.menu_key.clear();
+                d.menu.hide();
+                d.menu_open = false;
+                d.dirty = true;
+            }
+            (Act::PatternColor(value), _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    let scope = d.take_scope(layer);
+                    d.themes.update(d.workspace, scope, |t| t.color_pattern = value != Some(true));
+                    d.themes.save();
+                    d.menu_key.clear();
+                    d.menu_open = false;
+                    d.dirty = true;
                 }
             }
             (Act::Pattern(i), _) => {
@@ -4846,16 +4921,16 @@ mod tests {
         assert!(lit(&cv, p.acc) > 100);
         assert!(lit(&cv, p.raise) > 1000);
         assert_eq!(capital("cobalt"), "Cobalt");
-        let retro = desk_menu("graphite", "winxp", 0);
+        let retro = desk_menu("graphite", "winxp", 0, Some(false), None);
         let (retro_cv, _, retro_zones) = draw_menu(&p, 1., &retro, None, Some((0, workspaces::Scope::All)));
         assert_eq!(retro_cv.w, RETRO_MENU_W);
         assert_eq!(retro_zones[0].1, Act::ThemeScope(workspaces::Scope::Current));
         assert_eq!(retro_zones[1].1, Act::ThemeScope(workspaces::Scope::All));
         assert!(retro_zones.iter().skip(2).all(|z| z.0.1 >= SCOPE_H as f32 && matches!(z.1, Act::Scheme(_))));
-        let menu = desk_menu("graphite", settings::ID, 0);
+        let menu = desk_menu("graphite", settings::ID, 0, Some(false), None);
         let (_, h, zones) = draw_menu(&p, 1., &menu, None, Some((1, workspaces::Scope::Current)));
         assert!(h + BAR + 4 <= 480);
-        assert_eq!(zones.len(), 2 + starwm::scheme::SCHEMES.len() + palette::NAMES.len() + pattern::NAMES.len());
+        assert_eq!(zones.len(), 2 + starwm::scheme::SCHEMES.len() + palette::NAMES.len() + pattern::NAMES.len() + 7);
         for ((x, y, w, height), act) in &zones {
             assert!(x + w <= DESK_MENU_W as f32 && y + height <= h as f32);
             assert_eq!(zones.iter().filter(|z| z.0 == (*x, *y, *w, *height)).count(), 1, "{act:?}");

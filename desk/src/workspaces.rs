@@ -22,6 +22,8 @@ pub(super) struct Theme {
     pub accent: Option<String>,
     pub playtronics: Style,
     pub pattern: usize,
+    pub color_pattern: bool,
+    pub picture: Option<background::Picture>,
 }
 
 impl Theme {
@@ -55,6 +57,8 @@ impl Themes {
         let mut rows = std::array::from_fn(|_| Theme {
             scheme,
             accent: None,
+            color_pattern: false,
+            picture: None,
             pattern: if starwm::config::port() { pattern::parse("Arcade").unwrap_or_default() } else { 0 },
             playtronics: Style::Floating,
         });
@@ -65,6 +69,9 @@ impl Themes {
             .filter(|&n: &usize| n < SLOTS)
             .unwrap_or(0);
         for (entry, line) in rows.iter_mut().zip(lines) {
+            let (line, image) = line.split_once('\t').unwrap_or((line, ""));
+            entry.picture = serde_json::from_str::<(String,String)>(image).ok()
+                .and_then(|(path,mode)| Some((path.into(), starwm::wallpaper::Fit::parse(&mode)?)));
             let mut words = line.split_whitespace();
             if let Some(s) = words.next().and_then(starwm::scheme::find) {
                 entry.scheme = s.id;
@@ -75,6 +82,7 @@ impl Themes {
                 .map(str::to_owned);
             entry.playtronics = words.next().and_then(Style::parse).unwrap_or_default();
             entry.pattern = words.next().and_then(pattern::parse).unwrap_or_default();
+            entry.color_pattern = words.next() == Some("color");
         }
         Self { active, rows }
     }
@@ -83,12 +91,18 @@ impl Themes {
         let mut text = format!("{}\n", self.active);
         for t in &self.rows {
             text.push_str(&format!(
-                "{} {} {} {}\n",
+                "{} {} {} {} {}",
                 t.scheme,
                 t.accent.as_deref().unwrap_or("-"),
                 t.playtronics.name(),
-                pattern::NAMES[t.pattern]
+                pattern::NAMES[t.pattern],
+                if t.color_pattern { "color" } else { "neutral" }
             ));
+            if let Some((path,fit)) = &t.picture {
+                text.push('\t');
+                text.push_str(&serde_json::to_string(&(path.as_ref(),fit.key())).unwrap());
+            }
+            text.push('\n');
         }
         text
     }
@@ -174,10 +188,19 @@ impl Themes {
         changed
     }
 
+    pub fn update(&mut self, active: usize, scope: Scope, mut edit: impl FnMut(&mut Theme)) {
+        for (i, row) in self.rows.iter_mut().enumerate() {
+            if scope.includes(active, i) {
+                edit(row);
+            }
+        }
+    }
+
     pub fn set_pattern(&mut self, active: usize, pattern: usize, scope: Scope) {
         for (i, t) in self.rows.iter_mut().enumerate() {
             if scope.includes(active, i) {
                 t.pattern = pattern;
+                t.picture = None;
             }
         }
     }
@@ -201,7 +224,9 @@ mod tests {
             let mut t = Theme {
                 scheme: s.id,
                 accent: None,
-            pattern: 0,
+                pattern: 0,
+                color_pattern: false,
+                picture: None,
                 playtronics: Style::Tiling,
             };
             assert_eq!(
@@ -245,8 +270,14 @@ mod tests {
     fn patterns_keep_the_old_default_and_follow_scope() {
         let mut themes = Themes::parse("0\nplaytronics - floating\nwarp - tiling unknown\n",settings::ID);
         assert!(themes.rows.iter().all(|r| r.pattern == 0));
+        assert!(themes.rows.iter().all(|r| !r.color_pattern));
+        themes.update(0, Scope::All, |t| t.color_pattern = true);
+        themes.update(1, Scope::Current, |t| t.color_pattern = false);
+        assert!(themes.rows[0].color_pattern && !themes.rows[1].color_pattern);
         themes.set_pattern(0, 1, Scope::All);
+        themes.update(0, Scope::All, |t| t.picture = Some(("/a b/é.png".into(), starwm::wallpaper::Fit::Center)));
         themes.set_pattern(1, 2, Scope::Current);
+        assert!(themes.rows[0].picture.is_some() && themes.rows[1].picture.is_none());
         assert_eq!(themes.rows[0].pattern, 1);
         assert_eq!(themes.rows[1].pattern, 2);
         assert_eq!(themes.rows[1].scheme, "warp");

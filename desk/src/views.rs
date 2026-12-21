@@ -7,7 +7,7 @@ pub(super) struct Views {
     names: Vec<String>,
     pub shown: Vec<usize>,
     saved: BTreeMap<String, usize>,
-    pub ground: Vec<(ctl::Rect, u32, u32, &'static str, usize)>,
+    pub ground: Vec<(ctl::Rect, u32, u32, &'static str, usize, Option<background::Picture>)>,
 }
 
 impl Views {
@@ -70,13 +70,18 @@ impl Desk {
         let dock = dock_output(screens, &self.dock_output);
         self.themes.rows[self.views.on(dock)].scheme == settings::ID
     }
-    pub fn background_colors(&self, screens: &[Monitor]) -> Vec<(ctl::Rect, u32, u32, &'static str, usize)> {
+    pub fn background_colors(&self, screens: &[Monitor]) -> Vec<(ctl::Rect, u32, u32, &'static str, usize, Option<background::Picture>)> {
         screens
             .iter()
             .enumerate()
             .map(|(i, m)| {
-                let (period, pal) = self.look(self.views.on(i));
-                (m.rect, pal.desk, pal.line, period.map_or(settings::ID, |s| s.id), self.themes.rows[self.views.on(i)].pattern)
+                let ws = self.views.on(i);
+                let theme = &self.themes.rows[ws];
+                let (period, pal) = self.look(ws);
+                let ink = if period.is_none() && theme.color_pattern {
+                    pattern::accent_ink(pal.line, pal.acc)
+                } else { pal.line };
+                (m.rect, pal.desk, ink, period.map_or(settings::ID, |s| s.id), theme.pattern, if period.is_none() { theme.picture.clone() } else { None })
             })
             .collect()
     }

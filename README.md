@@ -439,7 +439,19 @@ that need raw relative motion or direct buffer forwarding, use single-window mod
 
 Select `starwm scheme playtronics` or pick it from the desktop menu.
 The desktop's name in the bar opens the menu of schemes and palettes.
-Playtronics changes only the accent. The wallpaper pattern, panels and text keep their Graphite colors.
+Choose **Workspace** or **All workspaces** before changing the background.
+**Pattern → Color mode** tints the strokes with the current accent at their original
+brightness. It starts off, and the background and panel colors stay unchanged.
+
+**Image → Choose image…** opens a Wayland file picker for PNG, JPEG or WebP
+on the machine running the desktop. **Fill** crops to cover the screen, **Fit**
+keeps the entire image visible, **Center** uses its original size, **Tile**
+repeats it, and **Stretch** matches the screen dimensions. Each output is
+composed separately. Select any pattern to return to it. STAR/WM saves the
+file path, so keep the original available. A missing or unreadable image falls
+back to the workspace pattern. Image selection requires Zenity and decoding
+requires ImageMagick 7 (`magick`).
+
 Use `starwm palette NAME` or set `palette` in the configuration.
 
 - Available accents include graphite, paper, phosphor, cobalt, midnight, obsidian, ember, cherry, orchid, indigo, lagoon, pine, citron, amber, copper, petrol, plum, carbon, ivory, porcelain, mint, rose, lavender.
