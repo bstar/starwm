@@ -4218,11 +4218,14 @@ impl Ext for State {
             placement::prepare(self, i);
             let toplevel = &self.windows[i].toplevel;
             let sizes = desk_ref!(self).as_ref().map(|d| d.cfg.sizes.clone()).unwrap_or_default();
-            let (_, _, ww, wh) = self.room_for(self.monitor_for(surface));
-            if let Some((w, h)) = opening_size(&sizes, &app) {
-                let size = (w.min(ww - 96).max(160), h.min(wh - TITLE - 48).max(120));
-                toplevel.with_pending_state(|s| s.size = s.size.or(Some(size.into())));
-            }
+            let (_, _, ww, wh) = placement::opening_room(self, self.monitor_for(surface), self.windows[i].shell.framed);
+            toplevel.with_pending_state(|s| {
+                s.bounds = Some((ww, wh).into());
+                if let Some((w, h)) = opening_size(&sizes, &app) {
+                    let size = (w.min((ww - 96).max(160)).min(ww), h.min((wh - 48).max(120)).min(wh));
+                    s.size = s.size.or(Some(size.into()));
+                }
+            });
         }
         let mapped = self.mirrors.get(&surface.id()).is_some_and(|m| m.dims.0 > 0 && m.dims.1 > 0);
         let seen = self.bounds(surface).filter(|_| mapped).map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h));

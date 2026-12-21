@@ -149,6 +149,12 @@ def run(root):
         until(lambda: terminal().get("y") == 420)
         w = terminal()
         assert (w["w"], w["h"]) == (initial["w"], initial["h"]), w
+        # A new window must fit the smaller viewer, even when its saved
+        # geometry is larger. The existing, manually moved window stays put.
+        inside("run", "foot", "--app-id=oversize", "--window-size-pixels=1337x2080", "sleep", "60")
+        until(lambda: (w := terminal("oversize")) and w["x"] >= 1 and w["x"] + w["w"] <= 599
+              and w["y"] >= 73 and w["y"] + w["h"] <= 420 - 60 - 6)
+        assert terminal()["y"] == 420
         assert len(status()["windows"]) == 1
         call(STAR, "win", "close", slot)
         assert framed.wait(timeout=5) == 0

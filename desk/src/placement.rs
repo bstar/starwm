@@ -109,10 +109,24 @@ pub(super) fn frame_y(screen: Rect, work_y: i32, content_y: i32, trim: i32, fram
     below_panel(screen.1, work_y, y, trim)
 }
 
-fn center((x, y, w, h): Rect, (width, height): (i32, i32), framed: bool) -> (i32, i32) {
-    let (top, bottom) = if framed { (TITLE, FOOT) } else { (0, 0) };
-    let dy = ((h - height - top - bottom) / 2).max(BAR);
-    (x + ((w - width) / 2).max(0), y + dy + top)
+/// A new floating window must fit above the dock, even though a
+/// deliberately maximized window can extend underneath it.
+pub(super) fn opening_room(state: &State, output: usize, framed: bool) -> Rect {
+    let (mut x, y, mut width, height) = state.room_for(output);
+    if output == state.dock_screen() {
+        let free = state.dock_cells().0;
+        (x, width) = (free.0, free.2);
+    }
+    client_room((x, y, width, height), framed)
+}
+
+fn client_room((x, y, w, h): Rect, framed: bool) -> Rect {
+    let (top, bottom) = if framed { (TITLE + 1, FOOT) } else { (1, 1) };
+    (x + 1, y + top, (w - 2).max(1), (h - top - bottom).max(1))
+}
+
+fn center((x, y, w, h): Rect, (width, height): (i32, i32)) -> (i32, i32) {
+    (x + ((w - width) / 2).max(0), y + ((h - height) / 2).max(0))
 }
 
 pub(super) fn mapped(state: &mut State, i: usize) {
@@ -143,7 +157,18 @@ pub(super) fn place(state: &mut State, surface: &WlSurface, output: usize) {
         return;
     }
     let Some(g) = state.bounds(surface) else { return };
-    let (x, y) = center(state.screens[output].rect, (g.size.w, g.size.h), w.shell.framed);
+    let room = opening_room(state, output, w.shell.framed);
+    // configure_bounds is a hint. Some clients restore a saved size from
+    // another monitor anyway. Correct it once, never during a user drag.
+    let min = compositor::with_states(surface, |s| {
+        s.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>().current().min_size
+    });
+    let size = (g.size.w.min(room.2.max(min.w)), g.size.h.min(room.3.max(min.h)));
+    if size != (g.size.w, g.size.h) {
+        w.toplevel.with_pending_state(|s| s.size = Some(size.into()));
+        w.toplevel.send_pending_configure();
+    }
+    let (x, y) = center(room, size);
     state.place(surface, x - g.loc.x, y - g.loc.y);
 }
 
@@ -174,10 +199,12 @@ mod tests {
 
     #[test]
     fn centers_on_each_head_in_logical_coordinates() {
-        assert_eq!(center((2560, 0, 3840, 2160), (400, 370), false), (4280, 895));
-        assert_eq!(center((0, 0, 2560, 2880), (400, 370), false), (1080, 1255));
-        assert_eq!(center((-1200, 100, 1200, 900), (400, 300), true), (-800, 415));
-        assert_eq!(center((1200, 0, 800, 600), (1100, 900), false), (1200, BAR));
+        assert_eq!(center((2560, 0, 3840, 2160), (400, 370)), (4280, 895));
+        assert_eq!(center((-1200, 100, 1200, 900), (400, 300)), (-800, 400));
+        let room = client_room(area((0, 0, 2560, 1440)), true);
+        assert_eq!(room, (1, 73, 2558, 1301));
+        assert_eq!(center(room, (1337, 2080)), (611, 73));
+        assert_eq!(client_room((900, 36, 930, 1344), false), (901, 37, 928, 1342));
     }
     #[test]
     fn names_survive_reorder_and_independent_launches() {
