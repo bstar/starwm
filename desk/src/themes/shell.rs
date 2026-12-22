@@ -665,6 +665,7 @@ mod tests {
             workspace: 1,
             occupied: [false; WORKSPACES],
             focus: Some("Editor"),
+            vpn: "Off",
             stats: &stats,
             monitor_open: false,
             clock: &clock,

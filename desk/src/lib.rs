@@ -109,6 +109,8 @@ enum Act {
     Shortcut(usize),
     Group(usize),
     Monitor,
+    Vpn,
+    VpnCommand(&'static str),
     Network,
     Connection(network::Control),
     Audio(u32),
@@ -613,6 +615,7 @@ pub struct Desk {
     panel_target: Option<pins::Target>,
     menu_scope: workspaces::Scope,
     stats: monitor::Stats,
+    vpn: vpn::Vpn,
     network: network::Network,
     audio: audio::Audio,
     cfg: Config,
@@ -725,6 +728,7 @@ impl Desk {
             panel_target: None,
             menu_scope: workspaces::Scope::Current,
             stats: monitor::Stats::start(),
+            vpn: Default::default(),
             network: Default::default(),
             audio: audio::Audio::default(),
             cfg,
@@ -1227,6 +1231,7 @@ struct Bar<'a> {
     occupied: [bool; WORKSPACES],
     /// Title of the focused window.
     focus: Option<&'a str>,
+    vpn: &'a str,
     stats: &'a monitor::Stats,
     monitor_open: bool,
     clock: &'a (String, String),
@@ -1326,7 +1331,7 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
     right -= 4.0;
     cv.vline(right, 10.0, 16.0, p.line);
     right -= 14.0;
-    right = monitor::bar(&mut cv, p, b, right, right - x - 124., &mut zones);
+    right = monitor::bar(&mut cv, p, b, right, right - x - 182., &mut zones);
     if right - x >= 48. {
         let act = Act::Audio(p.acc & 0xffffff);
         cv.vline(right, 10., 16., p.line);
@@ -1342,6 +1347,9 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
 
     if right - x >= 48. {
         right = network::bar(&mut cv, p, right, b.hover == Some(Act::Network), &mut zones);
+    }
+    if right - x >= 62. {
+        right = vpn::bar(&mut cv, p, right, b.vpn, b.hover == Some(Act::Vpn), &mut zones);
     }
     if let Some(title) = b.focus {
         let room = (right - x).min(wf * 0.4);
@@ -1576,6 +1584,7 @@ mod notifications;
 mod monitor;
 mod audio;
 mod network;
+mod vpn;
 mod motion;
 
 mod placement;
@@ -2639,6 +2648,7 @@ impl Ext for State {
             d.menu_key.clear();
             d.dirty = true;
         }
+        if d.vpn.poll() { d.dirty = true; }
         if d.network.poll(d.menu_open && d.menu_kind == Act::Network) { d.dirty = true; }
         if d.audio.poll(d.menu_open && matches!(d.menu_kind, Act::Audio(_))) {d.dirty=true;}
         if d.ticked.elapsed() < Duration::from_millis(500) {
@@ -3079,7 +3089,7 @@ impl Ext for State {
                 "{sw}|{s}|{:?}|{}|{occupied:?}|{focused:?}|{:?}|{:?}|{hover:?}|{:?}|{}",
                 mode_label,
                 workspace,
-                d.stats.revision,
+                (d.stats.revision, d.vpn.state()),
                 d.clock,
                 (d.menu_open, d.menu_kind, d.menu_output),
                 pal.acc ^ pal.panel ^ pal.fg
@@ -3089,6 +3099,7 @@ impl Ext for State {
                 workspace,
                 occupied,
                 focus: focused.as_deref(),
+                vpn: d.vpn.state(),
                 stats: &d.stats,
                 monitor_open: d.menu_open && d.menu_kind == Act::Monitor && self.screens.get(d.menu_output) == Some(screen),
                 clock: &d.clock,
@@ -3234,18 +3245,21 @@ impl Ext for State {
             let s = self.screens[i].scale as f32;
             let hover = on(&d.hover, &d.menu);
             let system = d.menu_kind == Act::Monitor;
+            let vpn = d.menu_kind == Act::Vpn;
             let network = d.menu_kind == Act::Network;
             let sound = matches!(d.menu_kind, Act::Audio(_));
-            let pal = if network || sound || matches!(d.menu_kind, Act::PanelMenu(_)) { looks[i].1 } else { pal };
+            let pal = if vpn || network || sound || matches!(d.menu_kind, Act::PanelMenu(_)) { looks[i].1 } else { pal };
             let scope = (d.menu_kind == Act::Menu).then_some((d.workspace, d.menu_scope));
-            let mut width = if network { network::WIDTH } else if sound { audio::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
+            let mut width = if vpn || network { network::WIDTH } else if sound { audio::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
                 else if d.scheme == settings::ID { DESK_MENU_W } else { RETRO_MENU_W };
             let key = format!("{s}|{hover:?}|{pal:?}|{scope:?}|{:?}|{:?}|{:?}|{}", d.menu_kind, d.clock,
-                (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if network { d.network.revision } else if sound { d.audio.revision } else if system { d.stats.revision } else { 0 });
+                (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if vpn { d.vpn.revision } else if network { d.network.revision } else if sound { d.audio.revision } else if system { d.stats.revision } else { 0 });
             let key=if d.menu_kind==Act::Tasks {format!("{key}{:?}",d.panels[i].shell.as_ref().map(|s|&s.windows))} else {key};
             if key != d.menu_key {
                 let (cv, h, zones) = if let Act::PanelMenu(source) = d.menu_kind {
                     pins::menu(d, &pal, source, s, hover)
+                } else if vpn {
+                    vpn::details(&d.vpn, &pal, s, hover)
                 } else if network {
                     network::details(&d.network, &pal, s, hover)
                 } else if sound {
@@ -3302,7 +3316,7 @@ impl Ext for State {
                 sw - width - 5
             } else {
                 d.panels[i].bar_zones.iter().find(|z| z.1 == d.menu_kind).map_or(8, |z| {
-                    z.0.0 as i32 + if system || network || sound { (z.0.2 as i32 - width) / 2 } else { 0 }
+                    z.0.0 as i32 + if system || vpn || network || sound { (z.0.2 as i32 - width) / 2 } else { 0 }
                 })
             };
             if matches!(d.menu_kind, Act::PanelMenu(_)) {
@@ -3530,7 +3544,7 @@ impl Ext for State {
                 Some(Hit::Bar(i)) => {
                     self.active = *i;
                     hover = zone_at(&d.panels[*i].bar_zones, px, py).map(|a| (id, a));
-                    shape = Some(if matches!(hover, Some((_, Act::Monitor | Act::Network | Act::Audio(_)))) { Shape::Pointer } else { Shape::Default });
+                    shape = Some(if matches!(hover, Some((_, Act::Monitor | Act::Vpn | Act::Network | Act::Audio(_)))) { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Dock(i)) => {
                     self.active = *i;
@@ -3543,7 +3557,7 @@ impl Ext for State {
                     if d.menu_kind==Act::Programs && d.panels[self.active].shell.as_ref().is_some_and(|shell|shell.track_menu(px,hover.as_ref().map(|v|v.1))){
                         d.menu_key.clear();d.dirty=true;
                     }
-                    shape = Some(if matches!(d.menu_kind,Act::Network|Act::Audio(_)|Act::PanelMenu(_)) && hover.is_some() { Shape::Pointer } else { Shape::Default });
+                    shape = Some(if matches!(d.menu_kind,Act::Vpn|Act::Network|Act::Audio(_)|Act::PanelMenu(_)) && hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Launcher) => {
                     hover = zone_at(&d.launch_zones, px, py).map(|a| (id, a));
@@ -3692,7 +3706,7 @@ impl Ext for State {
             // A press anywhere but on the menu or its name puts it away.
             let stays = match over.as_ref().and_then(|id| d.hits.get(id)) {
                 Some(Hit::Menu) => true,
-                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Network | Act::Audio(_) | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
+                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Vpn | Act::Network | Act::Audio(_) | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
                 _ => false,
             };
             if !stays {
@@ -3847,6 +3861,12 @@ impl Ext for State {
             if d.menu.id()==*layer && matches!(act,Act::Window(_)|Act::Workspace(_)|Act::Help|Act::QuitFront|Act::HideFront|Act::ShowDesktop|Act::Trash) {d.menu_open=false;d.dirty=true;}
         }
         match (act, window) {
+            (Act::VpnCommand(command), _) => {
+                if desk!(self).as_ref().is_some_and(|d| d.menu_kind == Act::Vpn) {
+                    let prefix = if matches!(command, "on" | "off") { "" } else { "region " };
+                    self.desk_run(&format!("starvpn {prefix}{command}"));
+                }
+            }
             (Act::Connection(control), _) => {
                 if let Some(d) = desk!(self).as_mut() {
                     if d.menu_kind != Act::Network { return; }
@@ -4012,7 +4032,7 @@ impl Ext for State {
                     _=>self.desk_run(&cmd)
                 }
             }
-            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Network | Act::Audio(_) | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
+            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Vpn | Act::Network | Act::Audio(_) | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
                 // A press on the one whose menu is open puts it away.
                 if let Some(d) = &mut desk!(self) {
                     d.menu_open = !(d.menu_open && d.menu_kind == act && d.menu_output == self.active);
@@ -5105,9 +5125,10 @@ mod tests {
         let p = palette::PALETTES[3];
         let clock = ("17:42".to_string(), "FRI 18 DEC".to_string());
         assert_eq!((dock_label("staramp"), dock_label("btop"), dock_label("star")), ("AMP".into(), "BTOP".into(), "STAR".into()));
-        let bar = Bar { mode: "FLOAT", workspace: 4, occupied: std::array::from_fn(|n| matches!(n, 0 | 9)), focus: Some("Notes"), stats: &monitor::Stats::default(), monitor_open: false, clock: &clock, hover: None, menu: false, clock_menu: false };
+        let bar = Bar { mode: "FLOAT", workspace: 4, occupied: std::array::from_fn(|n| matches!(n, 0 | 9)), focus: Some("Notes"), vpn: "Off", stats: &monitor::Stats::default(), monitor_open: false, clock: &clock, hover: None, menu: false, clock_menu: false };
         let (cv, zones) = draw_bar(&p, 2.0, 1280, &bar);
         assert_eq!((cv.w, cv.h), (2560, 72));
+        assert!(zones.iter().any(|z| z.1 == Act::Vpn));
         assert!(zones.iter().any(|z| z.1 == Act::Network));
         // Workspace 05 is empty but current. Keep the real numbers and
         // collapse both the drawing and the hit targets for empty neighbors.
