@@ -489,8 +489,8 @@ at 1200x760, and other programs at the size they ask for.
 
 ### System monitor
 
-The Playtronics top bar shows CPU, RAM, GPU utilization where available,
-and download (↓) and upload (↑) rates for the default network interface.
+The Playtronics top bar shows CPU and RAM use, plus GPU use where available.
+Download and upload rates for the default interface appear in the dropdown.
 Both monitors share one sample per second. CPU and GPU temperatures appear when sensors and space are available.
 Click the readings for 60 seconds of history, memory use in GiB, separate
 network rates and CPU and GPU temperatures when available. Click again,
@@ -512,23 +512,31 @@ nmcli and bluetoothctl. Controls affect the machine running STAR/WM.
 
 ### Playtronics weather
 
-Click **Set weather city** in the center of the top bar. Type a city or a
-city and full region name (for example, `Portland, Oregon`) and press Enter.
-Use **Location** to change it, **°C / °F** to switch units, or **Refresh** to
-request a new forecast. The bar shows the current temperature, this hour's
-precipitation probability, sunrise and sunset. Compact displays show fewer
-fields. Click again or press Escape to dismiss the forecast.
+STAR/WEATHER lives in the right panel. Select its sun icon in the tray or
+run `starwm dock toggle starweather`. On a new installation, run this once
+from the checkout with Python 3, GTK 4, PyGObject and Pycairo available.
 
-The eight hourly readings and seven daily ranges use local time at the
-selected location and the desktop's 12/24-hour convention. The moon phase,
-illumination and upcoming dates are estimates from the mean lunar cycle.
-One Python 3 worker serves all outputs. It sends the chosen city to
-[Open-Meteo](https://open-meteo.com/) for geocoding and uses the resulting
-coordinates for forecasts. No location is requested until you choose one.
-Settings and the last successful response are stored under
-`$XDG_STATE_HOME/starwm/playtronics/` (normally `~/.local/state/starwm/playtronics/`).
-Forecasts refresh every 15 minutes. If offline, cached data up to six hours
-old is marked **CACHED** and retried every two minutes.
+    starwm dock starweather right --size 658 --run "$PWD/bin/starweather"
+
+Choose **Location**, type a city and full region (for example,
+`Gainesville, Georgia`) and press Enter. The unit button switches between
+Fahrenheit and Celsius. **Refresh** requests new data. Select any section
+header to fold or expand it. The hourly arrows page through 24 hours.
+Selecting a day changes the hourly forecast, daylight and moon sections.
+Conditions and radar always show the latest available observations.
+
+[Open-Meteo](https://open-meteo.com/) receives the city query and forecast
+coordinates. Forecasts refresh every 15 minutes and a cached forecast can
+be used for six hours offline. The map requests area tiles from
+[OpenStreetMap](https://www.openstreetmap.org/copyright) and
+[RainViewer](https://www.rainviewer.com/api.html) for personal use.
+The radar time is the local frame generation time. A frame older than
+30 minutes is marked stale. A missing radar layer does not imply clear skies.
+
+[Moon images and phase estimates](share/starweather/README.md) use local
+dates. Preferences and cached forecast data live in
+`$XDG_STATE_HOME/starwm/playtronics/`. Map tiles are cached separately
+under `$XDG_CACHE_HOME/starweather/`.
 
 ### Wayland window layouts
 
