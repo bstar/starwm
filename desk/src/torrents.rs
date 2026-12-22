@@ -100,29 +100,27 @@ pub fn bar(
     if hover {
         cv.rrect(x, 5., 34., 26., 5., p.raise);
     }
-    // Signal, drawn in the same 24-unit view box as the icon picker.
-    let unit = cv.s * 0.75;
-    let left = (x + 8.) * cv.s;
-    let top = 9. * cv.s;
+    // Magnet, drawn in the same 24-unit view box as the icon picker.
+    let unit = cv.s * 16. / 24.;
+    let left = (x + 9.) * cv.s;
+    let top = 10. * cv.s;
     let accent = completed(p.acc);
     let level = 23. - 20. * progress(items).unwrap_or_default();
-    // Sample both the angled edges and the moving fill at fractional scales.
+    // Sample both the curved edges and the moving fill at fractional scales.
     for row in (top.floor() as i32).max(0)..((top + 24. * unit).ceil() as i32).min(cv.h) {
         for col in (left.floor() as i32).max(0)..((left + 24. * unit).ceil() as i32).min(cv.w) {
             let mut covered = 0;
             let mut colored = 0;
             for sy in 0..4 {
                 let y = (row as f32 + (sy as f32 + 0.5) / 4. - top) / unit;
-                let (inner, outer) = if (3.0..18.0).contains(&y) {
-                    ((5. - (y - 3.) / 2.).max(0.), 10. - (y - 3.) * 8. / 15.)
-                } else if (20.0..23.0).contains(&y) {
-                    (0., 3.)
-                } else {
+                if !(3.0..8.0).contains(&y) && !(10.0..23.0).contains(&y) {
                     continue;
-                };
+                }
+                // Parallel poles join a semicircular base at y = 13.
+                let dy = (y - 13.).max(0.);
                 for sx in 0..4 {
                     let dx = ((col as f32 + (sx as f32 + 0.5) / 4. - left) / unit - 12.).abs();
-                    if dx >= inner && dx < outer {
+                    if (16.0..100.0).contains(&(dx * dx + dy * dy)) {
                         covered += 1;
                         colored += u32::from(y >= level);
                     }
@@ -155,9 +153,9 @@ fn progress_fills_from_bottom() {
             let data = [serde_json::json!({"percentDone":fraction})];
             bar(&mut cv, &p, 42., &data, false, &mut vec![]);
             for (x, y, filled) in [
-                (12., 14., fraction == 1.),
-                (17., 21., fraction > 0.),
-                (17., 25., fraction > 0.),
+                (12., 13., fraction == 1.),
+                (12., 20., fraction > 0.),
+                (17., 23., fraction > 0.),
             ] {
                 let idx = (y * scale) as usize * cv.w as usize + (x * scale) as usize;
                 assert_eq!(
