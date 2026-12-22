@@ -417,8 +417,8 @@ def tile(z, x, y):
 
 
 TEMPERATURE = ["535ab7", "2289bf", "159e9a", "a4913b", "da763b", "cf3c50"]
-CLOUDS = ["19283a", "324965", "526f8b", "7b99b5", "aabdd2", "e3ebf5"]
-RAIN = ["00a3e0", "005588", "ffaa00", "c10000", "ff77ff"]
+CLOUDS = ["000000", "391278", "651abe", "902cff", "b14aff", "d68aff"]
+RAIN = ["639fcc", "00eaff", "2085ff", "ffdd36", "ff5631", "ff68ea"]
 
 
 @lru_cache(maxsize=8)
@@ -447,7 +447,7 @@ def observations(lat, lon, z, quarter):
     return [r["current"] for r in rows]
 
 
-def overlay(cr, rows, mode, unit):
+def overlay(cr, rows, mode, unit, underlay=False):
     temp = mode == "Temperature"
     values = [r["temperature_2m" if temp else "cloud_cover"] for r in rows]
     if temp and unit == "F":
@@ -485,8 +485,10 @@ def overlay(cr, rows, mode, unit):
     cr.get_source().set_extend(cairo.EXTEND_PAD)
     cr.get_source().set_filter(cairo.FILTER_BILINEAR)
     cr.set_operator(cairo.OPERATOR_SCREEN)
-    cr.paint_with_alpha(0.66)
+    cr.paint_with_alpha(0.68 if underlay else 0.78 if not temp else 0.66)
     cr.restore()
+    if underlay:
+        return
     # Keep the center label clear of the location reticle and city name.
     cr.select_font_face(
         "IBM Plex Mono", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD
@@ -505,6 +507,65 @@ def overlay(cr, rows, mode, unit):
             cr.show_text(text)
     suffix = "°" + unit if temp else "%"
     return min(r["time"] for r in rows), (str(lo) + suffix, str(hi) + suffix, inks)
+
+
+def radar_colors(surface, lat, z, unit):
+    """Recolor Universal Blue without mistaking faint clutter for rain."""
+    surface.flush()
+    pixels = surface.get_data().cast("I")
+    colors = [0xFF000000 | int(s, 16) for s in RAIN]
+    nearest = None
+    trace = None
+    for idx, argb in enumerate(pixels):
+        alpha = argb >> 24
+        if not alpha:
+            continue
+        r, g, b = (argb >> 16) & 255, (argb >> 8) & 255, argb & 255
+        if alpha < 30:
+            pixels[idx] = 0
+            continue
+        if alpha < 210:
+            dx, dy = idx % 512 - 256, idx // 512 - 144
+            dist = math.hypot(dx, dy)
+            if trace is None or dist < trace[0]:
+                trace = (dist, dx, dy)
+            pixels[idx] = colors[0]
+            continue
+        if b > r and b >= g and r < 180:
+            level = 1 if g > 147 else 2
+        elif r > 200 and b > 100:
+            level = 5
+        elif r > g and g < 100:
+            level = 4
+        else:
+            level = 3
+        pixels[idx] = colors[level]
+        dx, dy = idx % 512 - 256, idx // 512 - 144
+        dist = math.hypot(dx, dy)
+        if nearest is None or dist < nearest[0]:
+            nearest = (dist, dx, dy)
+    surface.mark_dirty()
+    if nearest is None and trace is None:
+        return "No radar echoes in view"
+    dist, dx, dy = nearest or trace
+    kind = "Nearest echo" if nearest else "Faint trace"
+    km = dist * 40075 * math.cos(math.radians(lat)) / (256 * (1 << z))
+    if dist < 5:
+        return f"{kind} near center"
+    if dist > 20:
+        # Locate even a single radar pixel without enlarging its footprint.
+        marker = cairo.Context(surface)
+        marker.arc(256 + dx, 144 + dy, 8, 0, 2 * math.pi)
+        marker.set_line_width(3)
+        marker.set_source_rgba(0, 0, 0, 0.7)
+        marker.stroke_preserve()
+        marker.set_line_width(1.5)
+        color(marker, "91d7ff" if nearest is None else "00eaff")
+        marker.stroke()
+    bearing = round(math.atan2(dx, -dy) * 4 / math.pi) % 8
+    direction = "N NE E SE S SW W NW".split()[bearing]
+    distance = number(km / 1.609344, " mi") if unit == "F" else number(km, " km")
+    return f"{kind}  ~{distance} {direction}"
 
 
 def mapped(lat, lon, z, mode, unit):
@@ -549,7 +610,21 @@ def mapped(lat, lon, z, mode, unit):
     if mode != "Rain":
         rows = observations(lat, lon, z, int(time.time() / 900))
         stamp, legend = overlay(cr, rows, mode, unit)
-        return canvas, stamp, legend
+        summary = ""
+        if mode == "Clouds":
+            cover = [r["cloud_cover"] for r in rows]
+            summary = (
+                f"Center {cover[22]}%   ·   Regional range {min(cover)}–{max(cover)}%"
+            )
+        return canvas, stamp, legend, summary
+    try:
+        rows = observations(lat, lon, z, int(time.time() / 900))
+        if time.time() - min(r["time"] for r in rows) > 1800:
+            raise ValueError("Stale clouds")
+        overlay(cr, rows, "Clouds", unit, True)
+        clouds = f"Clouds {rows[22]['cloud_cover']}% here"
+    except Exception:
+        clouds = "Clouds unavailable"
     try:
         frames = json.loads(
             download("https://api.rainviewer.com/public/weather-maps.json")
@@ -563,16 +638,16 @@ def mapped(lat, lon, z, mode, unit):
             return cairo.ImageSurface.create_from_png(io.BytesIO(raw))
 
         cr.push_group()
-        layer(7, radar)
+        layer(min(7, z), radar)
         radar_image = cr.get_group_target()
-        radar_image.flush()
-        has_echo = any(radar_image.get_data())
+        summary = radar_colors(radar_image, lat, z, unit)
         cr.pop_group_to_source()
-        cr.paint_with_alpha(0.8)
+        cr.paint()
         stamp = frame["time"]
     except Exception:
         stamp = None
-    return canvas, stamp, ("Light", "Heavy", RAIN) if stamp and has_echo else None
+        summary = "Radar unavailable"
+    return canvas, stamp, ("Trace", "Heavy", RAIN), summary + "    ·    " + clouds
 
 
 class Radar:
@@ -588,7 +663,7 @@ class Radar:
             top.append(button)
             self.tabs[name] = button
         self.title = label(top, "Loading…", "micro", True, 1)
-        self.zoom = 8
+        self.zoom = 6
         self.point = None
         self.generation = 0
         self.image = None
@@ -598,8 +673,12 @@ class Radar:
             b.connect("clicked", self.change, delta)
             self.buttons.append(b)
             top.append(b)
-        self.area = art(1, 274, self.paint)
-        self.widget.append(self.area)
+        self.summary = label(self.widget, "", "value", True)
+        self.area = art(1, 1, self.paint)
+        frame = Gtk.AspectFrame(ratio=512 / 288, obey_child=False)
+        frame.set_child(self.area)
+        frame.set_size_request(-1, 310)
+        self.widget.append(frame)
         self.legend = box(False, 5)
         self.widget.append(self.legend)
         self.source = label(self.widget, "", "micro", True)
@@ -626,7 +705,7 @@ class Radar:
         label(self.legend, high, "micro")
 
     def change(self, _, delta):
-        self.zoom = max(7, min(10, self.zoom + delta))
+        self.zoom = max(5, min(10, self.zoom + delta))
         self.update(*self.point)
 
     def update(self, lat, lon, zone, fmt, unit):
@@ -640,15 +719,16 @@ class Radar:
             else:
                 button.remove_css_class("active")
         self.legend.hide()
+        self.summary.hide()
         source = (
-            "RainViewer radar"
+            "RainViewer + Open-Meteo"
             if mode == "Rain"
             else "Open-Meteo · estimated "
             + ("cloud cover" if mode == "Clouds" else "air temperature")
         )
         self.source.set_text(source + "   /   © OpenStreetMap contributors")
         z = self.zoom
-        self.buttons[0].set_sensitive(z > 7)
+        self.buttons[0].set_sensitive(z > 5)
         self.buttons[1].set_sensitive(z < 10)
         self.title.set_text("Loading…")
         self.image = None
@@ -656,23 +736,22 @@ class Radar:
 
         def work():
             try:
-                image, stamp, legend = mapped(lat, lon, z, mode, unit)
+                image, stamp, legend, summary = mapped(lat, lon, z, mode, unit)
             except Exception:
-                image, stamp, legend = None, None, None
-            GLib.idle_add(ready, image, stamp, legend)
+                image, stamp, legend, summary = None, None, None, "Map unavailable"
+            GLib.idle_add(ready, image, stamp, legend, summary)
 
-        def ready(image, stamp, legend):
+        def ready(image, stamp, legend, summary):
             if generation != self.generation:
                 return
             self.image = image
+            self.summary.set_text(summary)
+            self.summary.set_visible(bool(summary))
             if stamp:
-                if legend:
-                    self.scale(*legend)
-                    self.legend.show()
-                else:
-                    self.source.set_text(
-                        "No radar echoes  ·  RainViewer  /  © OpenStreetMap contributors"
-                    )
+                self.scale(*legend)
+                if mode == "Rain":
+                    label(self.legend, "   Violet = clouds", "dusk")
+                self.legend.show()
                 local = dt.datetime.fromtimestamp(stamp, ZoneInfo(zone))
                 status = (
                     ("STALE  ·  " if time.time() - stamp > 1800 else "")
@@ -691,7 +770,7 @@ class Radar:
             return
         cr.translate(w / 2, h / 2)
         cr.save()
-        scale = max(w / 512, h / 288)
+        scale = min(w / 512, h / 288)
         cr.scale(scale, scale)
         cr.set_source_surface(self.image, -256, -144)
         cr.paint()
