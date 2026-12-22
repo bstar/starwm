@@ -80,32 +80,40 @@ pub fn bar(
     if hover {
         cv.rrect(x, 5., 34., 26., 5., p.raise);
     }
-    let (cx, cy) = (x + 17., 18.);
-    let radius = 9. * cv.s;
-    let (ox, oy) = ((cx * cv.s).round(), (cy * cv.s).round());
-    let waterline = oy + radius - 2. * radius * progress(items).unwrap_or_default();
-    // Blend the boundary row as it rises, including on fractional-scale outputs.
-    for row in ((oy - radius).floor() as i32).max(0)..((oy + radius).ceil() as i32).min(cv.h) {
-        let dy = row as f32 + 0.5 - oy;
-        let fill = ((row as f32 + 1. - waterline).clamp(0., 1.) * 255.).round() as u32;
-        let ink = palette::mix(0xffffff, p.acc, fill);
-        for col in ((ox - radius).floor() as i32).max(0)..((ox + radius).ceil() as i32).min(cv.w) {
-            let dx = col as f32 + 0.5 - ox;
-            let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.);
-            let pixel = &mut cv.px[(row * cv.w + col) as usize];
-            *pixel = 0xff000000 | palette::mix(*pixel, ink, (coverage * 255.).round() as u32);
+    // Signal, drawn in the same 24-unit view box as the icon picker.
+    let unit = cv.s * 0.75;
+    let left = (x + 8.) * cv.s;
+    let top = 9. * cv.s;
+    let level = 23. - 20. * progress(items).unwrap_or_default();
+    // Sample both the angled edges and the moving fill at fractional scales.
+    for row in (top.floor() as i32).max(0)..((top + 24. * unit).ceil() as i32).min(cv.h) {
+        for col in (left.floor() as i32).max(0)..((left + 24. * unit).ceil() as i32).min(cv.w) {
+            let mut covered = 0;
+            let mut colored = 0;
+            for sy in 0..4 {
+                let y = (row as f32 + (sy as f32 + 0.5) / 4. - top) / unit;
+                let (inner, outer) = if (3.0..18.0).contains(&y) {
+                    ((5. - (y - 3.) / 2.).max(0.), 10. - (y - 3.) * 8. / 15.)
+                } else if (20.0..23.0).contains(&y) {
+                    (0., 3.)
+                } else {
+                    continue;
+                };
+                for sx in 0..4 {
+                    let dx = ((col as f32 + (sx as f32 + 0.5) / 4. - left) / unit - 12.).abs();
+                    if dx >= inner && dx < outer {
+                        covered += 1;
+                        colored += u32::from(y >= level);
+                    }
+                }
+            }
+            if covered > 0 {
+                let ink = palette::mix(0xffffff, p.acc, 255 * colored / covered);
+                let pixel = &mut cv.px[(row * cv.w + col) as usize];
+                *pixel = 0xff000000 | palette::mix(*pixel, ink, 255 * covered / 16);
+            }
         }
     }
-    let tip = (cx, cy + 4.);
-    cv.stroke(
-        &[
-            ((cx, cy - 4.), tip),
-            ((cx - 3.5, cy + 0.5), tip),
-            ((cx + 3.5, cy + 0.5), tip),
-        ],
-        2.,
-        p.panel,
-    );
     zones.push(((x, 0., 34., BAR as f32), Act::Torrents));
     x
 }
@@ -125,8 +133,12 @@ fn progress_fills_from_bottom() {
             let mut cv = Cv::new(42, 36, scale);
             let data = [serde_json::json!({"percentDone":fraction})];
             bar(&mut cv, &p, 42., &data, false, &mut vec![]);
-            for (y, filled) in [(14., fraction == 1.), (22., fraction > 0.)] {
-                let idx = (y * scale) as usize * cv.w as usize + (12. * scale) as usize;
+            for (x, y, filled) in [
+                (12., 14., fraction == 1.),
+                (17., 21., fraction > 0.),
+                (17., 25., fraction > 0.),
+            ] {
+                let idx = (y * scale) as usize * cv.w as usize + (x * scale) as usize;
                 assert_eq!(
                     cv.px[idx] & 0xffffff,
                     if filled { p.acc & 0xffffff } else { 0xffffff }
