@@ -41,7 +41,7 @@ button.active {color:#16181a;background:ACCENT;border-color:ACCENT;box-shadow:no
 button:disabled {color:#687077;}
 button:focus-visible {outline:1px solid ACCENT;outline-offset:-2px;}
 .toolbar {background:#1e2124;padding:10px 14px;border-bottom:1px solid #3a4046;}
-.brand {font:500 16px "IBM Plex Mono";letter-spacing:1px;}
+.heading {font:500 20px "IBM Plex Sans";margin-left:3px;}
 .accent {color:ACCENT;}
 .card {background:#1e2124;padding:10px 16px;border:1px solid #3a4046;border-top:none;}
 .kicker {font:500 13px "IBM Plex Mono";color:ACCENT;}
@@ -1084,7 +1084,7 @@ class Panel:
     def __init__(self, app):
         register_fonts()
         self.win = Gtk.ApplicationWindow(
-            application=app, title="STAR/WEATHER", decorated=False
+            application=app, title="Weather", decorated=False
         )
         self.folded = set()
         self.page = 0
@@ -1116,12 +1116,7 @@ class Panel:
         self.win.set_child(root)
         tools = box(False, 6, "toolbar")
         root.append(tools)
-        logo = box(False, 0)
-        tools.append(logo)
-        label(logo, "STAR", "brand")
-        label(logo, "/", "brand accent")
-        label(logo, "WEATHER", "brand")
-        tools.append(hatch())
+        label(tools, "Weather", "heading", True)
         for text, callback in [
             ("Location", self.edit),
             ("°" + self.unit, self.toggle),
