@@ -12,7 +12,10 @@ import tempfile
 import threading
 import time
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
+import io
+import cairo
 
 import gi
 
@@ -271,6 +274,189 @@ def chart(temps, chances):
     return art(1, 72, draw)
 
 
+def world(lat, lon, z):
+    size = 256 * (1 << z)
+    angle = math.radians(max(-85.0511, min(85.0511, lat)))
+    return size * (lon + 180) / 360, size * (
+        1 - math.asinh(math.tan(angle)) / math.pi
+    ) / 2
+
+
+def download(url):
+    req = Request(
+        url,
+        headers={"User-Agent": "STARWeather/1.0 (+https://github.com/bstar/starwm)"},
+    )
+    with urlopen(req, timeout=6) as response:
+        return response.read(2 * 1024 * 1024)
+
+
+def tile(z, x, y):
+    path = Path(GLib.get_user_cache_dir()) / "starweather" / f"{z}-{x}-{y}.png"
+    try:
+        if time.time() - path.stat().st_mtime < 7 * 86400:
+            return cairo.ImageSurface.create_from_png(str(path))
+    except (OSError, cairo.Error):
+        pass
+    try:
+        raw = download(f"https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+        image = cairo.ImageSurface.create_from_png(io.BytesIO(raw))
+    except Exception:
+        return cairo.ImageSurface.create_from_png(str(path))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            f.write(raw)
+        os.replace(f.name, path)
+    except OSError:
+        pass
+    return image
+
+
+def mapped(lat, lon, z):
+    # Both sources are Web Mercator. RainViewer provides double-density
+    # 512px tiles at level 7. Project those onto the same world as the base.
+    canvas = cairo.ImageSurface(cairo.FORMAT_ARGB32, 512, 288)
+    cr = cairo.Context(canvas)
+
+    def layer(level, read):
+        x, y = world(lat, lon, level)
+        scale = 2 ** (z - level)
+        x -= 256 / scale
+        y -= 144 / scale
+        for i in range(math.floor(x / 256), math.ceil((x + 512 / scale) / 256)):
+            for j in range(
+                max(0, math.floor(y / 256)),
+                min(1 << level, math.ceil((y + 288 / scale) / 256)),
+            ):
+                img = read(level, i % (1 << level), j)
+                cr.save()
+                cr.translate(round((256 * i - x) * scale), round((256 * j - y) * scale))
+                cr.scale(256 * scale / img.get_width(), 256 * scale / img.get_height())
+                cr.rectangle(0, 0, img.get_width(), img.get_height())
+                cr.set_source_surface(img)
+                cr.get_source().set_extend(cairo.EXTEND_PAD)
+                cr.fill()
+                cr.restore()
+
+    layer(z, tile)
+    cr.set_source_rgba(0.07, 0.09, 0.12, 0.14)
+    cr.paint()
+    try:
+        frames = json.loads(
+            download("https://api.rainviewer.com/public/weather-maps.json")
+        )
+        frame = frames["radar"]["past"][-1]
+
+        def radar(level, x, y):
+            raw = download(
+                f"https://tilecache.rainviewer.com{frame['path']}/512/{level}/{x}/{y}/2/1_0.png"
+            )
+            return cairo.ImageSurface.create_from_png(io.BytesIO(raw))
+
+        cr.push_group()
+        layer(7, radar)
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(0.8)
+        stamp = frame["time"]
+    except Exception:
+        stamp = None
+    return canvas, stamp
+
+
+class Radar:
+    def __init__(self):
+        self.widget = box(True, 9, "card")
+        top = box()
+        self.widget.append(top)
+        self.title = label(top, "LOCAL RADAR", "kicker", True)
+        self.zoom = 8
+        self.point = None
+        self.generation = 0
+        self.image = None
+        self.buttons = []
+        for text, delta in [("−", -1), ("+", 1)]:
+            b = Gtk.Button(label=text)
+            b.connect("clicked", self.change, delta)
+            self.buttons.append(b)
+            top.append(b)
+        self.area = art(1, 300, self.paint)
+        self.widget.append(self.area)
+        legend = box(False, 6)
+        label(legend, "Light", "dim")
+        for ink in ["00a3e0", "005588", "ffaa00", "c10000", "ff77ff"]:
+
+            def swatch(cr, w, h, c=ink):
+                color(cr, c)
+                cr.rectangle(0, h / 2 - 4, w, 8)
+                cr.fill()
+
+            legend.append(art(16, 10, swatch))
+        label(legend, "Heavy", "dim")
+        self.widget.append(legend)
+        label(
+            self.widget,
+            "Radar © RainViewer   ·   © OpenStreetMap contributors",
+            "dim",
+            True,
+        )
+
+    def change(self, _, delta):
+        self.zoom = max(7, min(10, self.zoom + delta))
+        self.update(*self.point)
+
+    def update(self, lat, lon, zone, fmt):
+        self.generation += 1
+        generation = self.generation
+        self.point = (lat, lon, zone, fmt)
+        z = self.zoom
+        self.buttons[0].set_sensitive(z > 7)
+        self.buttons[1].set_sensitive(z < 10)
+        self.title.set_text("LOCAL RADAR  ·  Loading…")
+        self.image = None
+        self.area.queue_draw()
+
+        def work():
+            try:
+                image, stamp = mapped(lat, lon, z)
+            except Exception:
+                image, stamp = None, None
+            GLib.idle_add(ready, image, stamp)
+
+        def ready(image, stamp):
+            if generation != self.generation:
+                return
+            self.image = image
+            if stamp:
+                local = dt.datetime.fromtimestamp(stamp, ZoneInfo(zone))
+                status = (
+                    ("STALE  ·  " if time.time() - stamp > 1800 else "")
+                    + local.strftime(fmt)
+                    + " local"
+                )
+            else:
+                status = "Radar unavailable" if image else "Map unavailable"
+            self.title.set_text("LOCAL RADAR  ·  " + status)
+            self.area.queue_draw()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def paint(self, cr, w, h):
+        if not self.image:
+            return
+        cr.translate(w / 2, h / 2)
+        cr.save()
+        scale = max(w / 512, h / 288)
+        cr.scale(scale, scale)
+        cr.set_source_surface(self.image, -256, -144)
+        cr.paint()
+        cr.restore()
+        for radius, ink in [(9, "142431"), (7, "ffffff"), (5, "e13e61")]:
+            color(cr, ink)
+            cr.arc(0, 0, radius, 0, math.tau)
+            cr.fill()
+
+
 class Panel:
     def __init__(self, app):
         self.win = Gtk.ApplicationWindow(application=app, title="Weather")
@@ -284,6 +470,7 @@ class Panel:
             saved = []
         self.query = saved[0] if saved else ""
         self.unit = "F" if saved[1:2] == ["F"] else "C"
+        self.radar = Radar()
         self.busy = False
         self.selected = 0
         self.data = None
@@ -391,6 +578,12 @@ class Panel:
             + " local  ·  "
             + self.data["timezone"]
         )
+        self.radar.update(
+            self.data["latitude"],
+            self.data["longitude"],
+            self.data["timezone"],
+            self.fmt,
+        )
         self.render()
 
     def clock(self, s):
@@ -487,6 +680,9 @@ class Panel:
             else next(i for i, s in enumerate(h["time"]) if s.startswith(d["time"][j]))
         )
         hours = box(True, 8, "card")
+        if self.radar.widget.get_parent():
+            self.radar.widget.get_parent().remove(self.radar.widget)
+        root.append(self.radar.widget)
         root.append(hours)
         label(
             hours,
