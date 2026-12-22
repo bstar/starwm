@@ -518,9 +518,74 @@ def lunar(root, point, zone):
     label(section, "Approximate phase dates in local time", "dim", True)
 
 
+def panel_cursor(shape):
+    # Explicit logical dimensions keep GTK's theme from substituting a larger asset.
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 18, 18)
+    cr = cairo.Context(surface)
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+    if shape == "pointer":
+        points = [
+            (4, 10),
+            (4, 3),
+            (5.5, 1.5),
+            (7, 3),
+            (7, 7),
+            (14, 9),
+            (15, 12),
+            (12, 16),
+            (6, 16),
+            (1.5, 11),
+            (2.5, 9.5),
+        ]
+        hot = (5, 2)
+    elif shape == "text":
+        points = [(5, 2), (11, 2), (8, 2), (8, 15), (5, 15), (11, 15)]
+        hot = (8, 8)
+    else:
+        points = [(1, 1), (11, 11), (7, 11), (10, 16), (7, 17), (4, 11), (1, 15)]
+        hot = (1, 1)
+    for x, y in points:
+        cr.line_to(x, y)
+    if shape != "text":
+        cr.close_path()
+    cr.set_line_width(3 if shape == "text" else 1.8)
+    color(cr, "101010")
+    cr.stroke_preserve()
+    color(cr, "ffffff")
+    if shape == "text":
+        cr.set_line_width(1)
+        cr.stroke()
+    else:
+        cr.fill()
+    texture = Gdk.MemoryTexture.new(
+        18,
+        18,
+        Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED,
+        GLib.Bytes.new(bytes(surface.get_data())),
+        surface.get_stride(),
+    )
+    return Gdk.Cursor.new_from_texture(texture, *hot)
+
+
+def apply_cursors(widget, cursors):
+    if isinstance(widget, Gtk.Button):
+        widget.set_cursor(cursors["pointer"])
+    elif isinstance(widget, (Gtk.Entry, Gtk.Text)):
+        widget.set_cursor(cursors["text"])
+    child = widget.get_first_child()
+    while child:
+        apply_cursors(child, cursors)
+        child = child.get_next_sibling()
+
+
 class Panel:
     def __init__(self, app):
         self.win = Gtk.ApplicationWindow(application=app, title="Weather")
+        self.cursors = {
+            key: panel_cursor(key) for key in ("default", "pointer", "text")
+        }
+        self.win.set_cursor(self.cursors["default"])
+        Gtk.Settings.get_default().set_property("gtk-cursor-theme-size", 18)
         self.win.set_default_size(590, 900)
         css = Gtk.CssProvider()
         css.load_from_data(CSS.encode())
@@ -564,6 +629,7 @@ class Panel:
         self.scroll = Gtk.ScrolledWindow(vexpand=True)
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         root.append(self.scroll)
+        apply_cursors(root, self.cursors)
         self.win.present()
         self.request(False)
         GLib.timeout_add_seconds(900, self.tick)
@@ -852,6 +918,8 @@ class Panel:
             now if j == 0 else dt.datetime.combine(date, dt.time(12)),
             self.data["timezone"],
         )
+
+        apply_cursors(root, self.cursors)
 
 
 if __name__ == "__main__":
