@@ -1083,6 +1083,29 @@ def apply_cursors(widget, cursors):
         child = child.get_next_sibling()
 
 
+def daylight_event(times, selected, now):
+    # Today's row follows the next event. Forecast rows stay on the chosen date.
+    candidates = times[selected : selected + 1] if selected else times
+    for stamp in candidates:
+        if not stamp:
+            continue
+        event = dt.datetime.fromisoformat(stamp).replace(tzinfo=now.tzinfo)
+        minutes = int(event.timestamp() // 60 - now.timestamp() // 60)
+        if minutes < 0:
+            continue
+        if not minutes:
+            return stamp, "now"
+        days, rest = divmod(minutes, 1440)
+        hours, mins = divmod(rest, 60)
+        duration = (
+            f"{days}d {hours}h {mins:02d}m"
+            if days
+            else (f"{hours}h {mins:02d}m" if hours else f"{mins}m")
+        )
+        return stamp, "in " + duration
+    return None, ""
+
+
 class Panel:
     def __init__(self, app):
         register_fonts()
@@ -1149,7 +1172,25 @@ class Panel:
         apply_cursors(root, self.cursors)
         self.win.present()
         self.request(False)
+        self.daylight_labels = {}
+        GLib.timeout_add_seconds(5, self.update_daylight)
         GLib.timeout_add_seconds(900, self.tick)
+
+    def update_daylight(self):
+        if not self.daylight_labels:
+            return True
+        now = dt.datetime.now(ZoneInfo(self.data["timezone"]))
+        for key, (widget, title) in self.daylight_labels.items():
+            stamp, remaining = daylight_event(
+                self.data["daily"][key], self.selected, now
+            )
+            text = title + self.clock(stamp)
+            if remaining:
+                text += "  ·  " + remaining
+            if text != widget.get_text():
+                widget.set_text(text)
+                widget.set_tooltip_text(stamp[:10] if stamp else None)
+        return True
 
     def edit(self, _):
         self.entry.set_visible(not self.entry.get_visible())
@@ -1480,11 +1521,15 @@ class Panel:
                 True,
                 0.5,
             )
+        events = box(False, 8)
+        sky.append(events)
+        events.set_homogeneous(True)
+        self.daylight_labels = {
+            "sunrise": (label(events, "", "sun", True), "Sunrise  ↑  "),
+            "sunset": (label(events, "", "dusk", True, 1), "Sunset  ↓  "),
+        }
+        self.update_daylight()
         for a, b in [
-            (
-                "Sunrise   ↑  " + self.clock(d["sunrise"][j]),
-                "Sunset   ↓  " + self.clock(d["sunset"][j]),
-            ),
             (
                 "Precipitation   "
                 + number(d["precipitation_sum"][j], rain, 2 if imperial else 1),
@@ -1497,8 +1542,8 @@ class Panel:
         ]:
             row = box()
             sky.append(row)
-            label(row, a, "sun" if a.startswith("Sunrise") else "", True)
-            label(row, b, "dusk" if b.startswith("Sunset") else "")
+            label(row, a, "", True)
+            label(row, b)
         lunar(
             root,
             now if j == 0 else dt.datetime.combine(date, dt.time(12)),
