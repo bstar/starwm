@@ -18,6 +18,9 @@ import io
 import cairo
 from functools import lru_cache
 
+# Keep glyph rasterization consistent in the nested Playtronics compositor.
+os.environ["GSK_RENDERER"] = "cairo"
+
 import gi
 
 gi.require_version("Gtk", "4.0")
