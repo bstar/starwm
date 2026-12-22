@@ -915,8 +915,18 @@ class Radar:
         cr.translate(w / 2, h / 2)
         cr.save()
         scale = min(w / 512, h / 288)
+        # Clip the fitted map in logical pixels so the radius stays constant.
+        x, y = 256 * scale, 144 * scale
+        r = min(10, x, y)
+        for i, (cx, cy) in enumerate(
+            ((x - r, y - r), (r - x, y - r), (r - x, r - y), (x - r, r - y))
+        ):
+            cr.arc(cx, cy, r, i * math.pi / 2, (i + 1) * math.pi / 2)
+        cr.close_path()
+        cr.clip()
         cr.scale(scale, scale)
         cr.set_source_surface(self.image, -256, -144)
+        cr.get_source().set_extend(cairo.EXTEND_PAD)
         cr.paint()
         cr.restore()
         # Keep the city label readable beneath the center mark.
