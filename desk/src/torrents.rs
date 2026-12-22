@@ -113,7 +113,7 @@ pub fn bar(
             let mut colored = 0;
             for sy in 0..4 {
                 let y = (row as f32 + (sy as f32 + 0.5) / 4. - top) / unit;
-                if !(3.0..8.0).contains(&y) && !(10.0..23.0).contains(&y) {
+                if !(3.0..23.0).contains(&y) {
                     continue;
                 }
                 // Parallel poles join a semicircular base at y = 13.
@@ -154,6 +154,8 @@ fn progress_fills_from_bottom() {
             bar(&mut cv, &p, 42., &data, false, &mut vec![]);
             for (x, y, filled) in [
                 (12., 13., fraction == 1.),
+                (12., 16., fraction == 1.),
+                (21., 16., fraction == 1.),
                 (12., 20., fraction > 0.),
                 (17., 23., fraction > 0.),
             ] {
