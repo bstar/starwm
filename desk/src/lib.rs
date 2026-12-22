@@ -113,10 +113,6 @@ enum Act {
     Connection(network::Control),
     Audio(u32),
     Sound(audio::Control),
-    Weather,
-    WeatherCity,
-    WeatherUnit,
-    WeatherRefresh,
     Notify(notifications::Button),
     CycleMode,
     Workspace(usize),
@@ -617,7 +613,6 @@ pub struct Desk {
     panel_target: Option<pins::Target>,
     menu_scope: workspaces::Scope,
     stats: monitor::Stats,
-    weather: weather::Weather,
     network: network::Network,
     audio: audio::Audio,
     cfg: Config,
@@ -730,7 +725,6 @@ impl Desk {
             panel_target: None,
             menu_scope: workspaces::Scope::Current,
             stats: monitor::Stats::start(),
-            weather: weather::Weather::new(cfg.hours12),
             network: Default::default(),
             audio: audio::Audio::default(),
             cfg,
@@ -785,6 +779,13 @@ fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
     let at = |x: f32, y: f32| (cx + x, cy + y);
     let line = |a: (f32, f32), b: (f32, f32)| (at(a.0, a.1), at(b.0, b.1));
     match dock_label(app).to_lowercase().as_str() {
+        "weather" => {
+            cv.ring(cx - 5., cy - 5., 10., 10., 5., c);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                cv.stroke(&[line((7. * a.cos(), 7. * a.sin()), (9. * a.cos(), 9. * a.sin()))], 1.6, c);
+            }
+        }
         // Levels.
         "amp" | "tunes" => cv.stroke(&[line((-6.0, 2.0), (-6.0, 6.0)), line((-2.0, -6.0), (-2.0, 6.0)), line((2.0, -2.0), (2.0, 6.0)), line((6.0, -4.0), (6.0, 6.0))], 2.0, c),
         // A note with a tail.
@@ -1252,7 +1253,7 @@ fn draw_foot(p: &Palette, s: f32, w: i32, _focused: bool) -> Cv {
     cv
 }
 
-fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar, forecast: &weather::Weather, weather_open: bool) -> (Cv, Vec<Zone>) {
+fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
     let mut cv = Cv::new(w, BAR, s);
     let wf = w as f32;
     cv.fill(0.0, 0.0, wf, BAR as f32, p.panel);
@@ -1342,7 +1343,6 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar, forecast: &weather::Weather, w
     if right - x >= 48. {
         right = network::bar(&mut cv, p, right, b.hover == Some(Act::Network), &mut zones);
     }
-    right = weather::bar(&mut cv, p, s, wf, x, right, forecast, weather_open || b.hover == Some(Act::Weather), &mut zones);
     if let Some(title) = b.focus {
         let room = (right - x).min(wf * 0.4);
         if room > 24.0 {
@@ -1574,7 +1574,6 @@ mod panel_scope;
 mod layout;
 mod notifications;
 mod monitor;
-mod weather;
 mod audio;
 mod network;
 mod motion;
@@ -2673,7 +2672,6 @@ impl Ext for State {
         let Some(d) = &mut desk!(self) else { return };
         d.waits = still;
         if d.stats.poll() && d.views.shown.iter().any(|&ws|d.themes.rows[ws].scheme == settings::ID) { d.dirty = true; }
-        if d.views.shown.iter().any(|&ws| d.themes.rows[ws].scheme == settings::ID) && d.weather.poll(d.cfg.hours12) { d.dirty = true; }
         let clock = clock::At::now().shown(&d.cfg);
         if clock != d.clock {
             (d.clock, d.dirty) = (clock, true);
@@ -3081,7 +3079,7 @@ impl Ext for State {
                 "{sw}|{s}|{:?}|{}|{occupied:?}|{focused:?}|{:?}|{:?}|{hover:?}|{:?}|{}",
                 mode_label,
                 workspace,
-                (d.stats.revision, d.weather.revision),
+                d.stats.revision,
                 d.clock,
                 (d.menu_open, d.menu_kind, d.menu_output),
                 pal.acc ^ pal.panel ^ pal.fg
@@ -3112,7 +3110,7 @@ impl Ext for State {
                 panel.dock_key.clear();
             }
             if key != panel.bar_key {
-                let (cv,zones) = draw_bar(&pal,s,sw,&info,&d.weather,d.menu_open && d.menu_kind == Act::Weather && i == d.menu_output);
+                let (cv,zones) = draw_bar(&pal,s,sw,&info);
                 panel.bar.show(host, &cv, sw, BAR);
                 (panel.bar_zones, panel.bar_key) = (zones, key);
             }
@@ -3236,15 +3234,14 @@ impl Ext for State {
             let s = self.screens[i].scale as f32;
             let hover = on(&d.hover, &d.menu);
             let system = d.menu_kind == Act::Monitor;
-            let forecast = d.menu_kind == Act::Weather;
             let network = d.menu_kind == Act::Network;
             let sound = matches!(d.menu_kind, Act::Audio(_));
-            let pal = if forecast || network || sound || matches!(d.menu_kind, Act::PanelMenu(_)) { looks[i].1 } else { pal };
+            let pal = if network || sound || matches!(d.menu_kind, Act::PanelMenu(_)) { looks[i].1 } else { pal };
             let scope = (d.menu_kind == Act::Menu).then_some((d.workspace, d.menu_scope));
-            let mut width = if network { network::WIDTH } else if sound { audio::WIDTH } else if forecast { weather::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
+            let mut width = if network { network::WIDTH } else if sound { audio::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
                 else if d.scheme == settings::ID { DESK_MENU_W } else { RETRO_MENU_W };
             let key = format!("{s}|{hover:?}|{pal:?}|{scope:?}|{:?}|{:?}|{:?}|{}", d.menu_kind, d.clock,
-                (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if network { d.network.revision } else if sound { d.audio.revision } else if forecast { d.weather.revision } else if system { d.stats.revision } else { 0 });
+                (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if network { d.network.revision } else if sound { d.audio.revision } else if system { d.stats.revision } else { 0 });
             let key=if d.menu_kind==Act::Tasks {format!("{key}{:?}",d.panels[i].shell.as_ref().map(|s|&s.windows))} else {key};
             if key != d.menu_key {
                 let (cv, h, zones) = if let Act::PanelMenu(source) = d.menu_kind {
@@ -3253,8 +3250,6 @@ impl Ext for State {
                     network::details(&d.network, &pal, s, hover)
                 } else if sound {
                     audio::details(&d.audio,&pal,s,hover)
-                } else if forecast {
-                    weather::details(&d.weather, &pal, s, hover)
                 } else if system {
                     monitor::details(&d.stats, &pal, s)
                 } else if let Some(shell)=d.panels[i].shell.as_ref().filter(|_|matches!(d.menu_kind,Act::DesktopMenu|Act::MacMenu(_)|Act::Category(_)|Act::Programs|Act::Tasks|Act::Places|Act::Spaces|Act::SessionMenu|Act::Group(_))) {
@@ -3303,7 +3298,7 @@ impl Ext for State {
                 d.menu.show(host, &cv, width, h);
                 (d.menu_zones, d.menu_key) = (zones, key);
             }
-            let x = if forecast { (sw - width) / 2 } else if d.menu_kind == Act::Clock {
+            let x = if d.menu_kind == Act::Clock {
                 sw - width - 5
             } else {
                 d.panels[i].bar_zones.iter().find(|z| z.1 == d.menu_kind).map_or(8, |z| {
@@ -3535,7 +3530,7 @@ impl Ext for State {
                 Some(Hit::Bar(i)) => {
                     self.active = *i;
                     hover = zone_at(&d.panels[*i].bar_zones, px, py).map(|a| (id, a));
-                    shape = Some(if matches!(hover, Some((_, Act::Monitor | Act::Weather | Act::Network | Act::Audio(_)))) { Shape::Pointer } else { Shape::Default });
+                    shape = Some(if matches!(hover, Some((_, Act::Monitor | Act::Network | Act::Audio(_)))) { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Dock(i)) => {
                     self.active = *i;
@@ -3548,7 +3543,7 @@ impl Ext for State {
                     if d.menu_kind==Act::Programs && d.panels[self.active].shell.as_ref().is_some_and(|shell|shell.track_menu(px,hover.as_ref().map(|v|v.1))){
                         d.menu_key.clear();d.dirty=true;
                     }
-                    shape = Some(if matches!(d.menu_kind,Act::Weather|Act::Network|Act::Audio(_)|Act::PanelMenu(_)) && hover.is_some() { Shape::Pointer } else { Shape::Default });
+                    shape = Some(if matches!(d.menu_kind,Act::Network|Act::Audio(_)|Act::PanelMenu(_)) && hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Launcher) => {
                     hover = zone_at(&d.launch_zones, px, py).map(|a| (id, a));
@@ -3697,7 +3692,7 @@ impl Ext for State {
             // A press anywhere but on the menu or its name puts it away.
             let stays = match over.as_ref().and_then(|id| d.hits.get(id)) {
                 Some(Hit::Menu) => true,
-                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Weather | Act::Network | Act::Audio(_) | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
+                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Network | Act::Audio(_) | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
                 _ => false,
             };
             if !stays {
@@ -3757,7 +3752,6 @@ impl Ext for State {
                 d.menu_kind = Act::PanelMenu(source);
                 d.menu_output = output;
                 d.menu_key.clear();
-                d.weather.editing = None;
                 (d.menu_open, d.dirty, d.swallow) = (true, true, true);
                 return true;
             }
@@ -3853,12 +3847,6 @@ impl Ext for State {
             if d.menu.id()==*layer && matches!(act,Act::Window(_)|Act::Workspace(_)|Act::Help|Act::QuitFront|Act::HideFront|Act::ShowDesktop|Act::Trash) {d.menu_open=false;d.dirty=true;}
         }
         match (act, window) {
-            (Act::WeatherCity | Act::WeatherUnit | Act::WeatherRefresh, _) => {
-                if let Some(d) = desk!(self).as_mut() {
-                    d.weather.action(act);
-                    d.dirty = true;
-                }
-            }
             (Act::Connection(control), _) => {
                 if let Some(d) = desk!(self).as_mut() {
                     if d.menu_kind != Act::Network { return; }
@@ -4024,7 +4012,7 @@ impl Ext for State {
                     _=>self.desk_run(&cmd)
                 }
             }
-            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Weather | Act::Network | Act::Audio(_) | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
+            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Network | Act::Audio(_) | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
                 // A press on the one whose menu is open puts it away.
                 if let Some(d) = &mut desk!(self) {
                     d.menu_open = !(d.menu_open && d.menu_kind == act && d.menu_output == self.active);
@@ -4032,12 +4020,8 @@ impl Ext for State {
                     if let Some(shell)=d.panels.get(self.active).and_then(|p|p.shell.as_ref()){shell.reset_menu();}
                     d.menu_key.clear();
                     d.menu_kind = act;
-                    d.weather.editing = None;
                     if act == Act::Network && d.menu_open { d.network.start(None); }
                     if matches!(act,Act::Audio(_)) && d.menu_open {d.audio.open();}
-                    if act == Act::Weather && d.menu_open && d.weather.needs_city() {
-                        d.weather.action(Act::WeatherCity);
-                    }
                     d.menu_scope = workspaces::Scope::Current;
                     d.dirty = true;
                 }
@@ -4386,13 +4370,6 @@ impl Ext for State {
         // The launcher, while it is up, has every key but the ones that
         // only change what the others mean.
         let mods = self.keyboard.modifier_state();
-        if d.menu_open && d.menu_kind == Act::Weather && d.weather.editing.is_some()
-            && !modifier(sym) && !mods.logo && !mods.alt && !mods.ctrl {
-            d.weather.key(sym);
-            d.dirty = true;
-            d.keys.insert(code);
-            return Some(Key::Release);
-        }
         let super_only = mods.logo && !mods.ctrl && !mods.alt && !mods.shift;
         let shot_key = shot::shortcut(self, d, sym);
         let panels = (mods.logo && !mods.alt && d.launcher.is_none() && shot_key.is_none())
@@ -5129,7 +5106,7 @@ mod tests {
         let clock = ("17:42".to_string(), "FRI 18 DEC".to_string());
         assert_eq!((dock_label("staramp"), dock_label("btop"), dock_label("star")), ("AMP".into(), "BTOP".into(), "STAR".into()));
         let bar = Bar { mode: "FLOAT", workspace: 4, occupied: std::array::from_fn(|n| matches!(n, 0 | 9)), focus: Some("Notes"), stats: &monitor::Stats::default(), monitor_open: false, clock: &clock, hover: None, menu: false, clock_menu: false };
-        let (cv, zones) = draw_bar(&p, 2.0, 1280, &bar, &weather::Weather::default(), false);
+        let (cv, zones) = draw_bar(&p, 2.0, 1280, &bar);
         assert_eq!((cv.w, cv.h), (2560, 72));
         assert!(zones.iter().any(|z| z.1 == Act::Network));
         // Workspace 05 is empty but current. Keep the real numbers and
@@ -5139,7 +5116,7 @@ mod tests {
         assert_eq!(zone_at(&zones, 78.0, 18.0), Some(Act::Workspace(9)));
         assert_eq!(zone_at(&zones, 115.0, 18.0), Some(Act::CycleMode));
         assert_eq!(zones.iter().filter(|z| matches!(z.1, Act::Workspace(_))).count(), 3);
-        assert_eq!(zone_at(&zones, 640.0, 18.0), Some(Act::Weather));
+        assert_eq!(zone_at(&zones, 640.0, 18.0), None);
         assert!(!zones.iter().any(|z| matches!(z.1, Act::Handle(_))));
         let items = [(0, "staramp", true), (1, "btop", false)];
         let (_, rail) = draw_rail(&p, 2.0, 240, ctl::Edge::Left, &items, None, false, RAIL);

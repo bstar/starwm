@@ -1,0 +1,634 @@
+#!/usr/bin/python3 -B
+"""Playtronics weather panel. All network and cache work runs off the GTK thread."""
+
+import datetime as dt
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, GLib, Gdk, Gio, Pango
+
+ROOT = Path(GLib.get_user_state_dir()) / "starwm/playtronics"
+CONFIG = ROOT / "weather"
+CACHE = ROOT / "weather-panel.json"
+CLOCK = Path(GLib.get_user_config_dir()) / "starwm/playtronics/config"
+CSS = """
+window {background:#17191c; color:#edf1f4; font:15px sans-serif;}
+button, entry {background:#272b30;color:#edf1f4;border:1px solid #383e45;border-radius:8px;padding:8px 12px;box-shadow:none;}
+button:hover {background:#343b43;}
+button:disabled {color:#99a3aa;}
+.card {background:#202429;border-radius:13px;padding:18px;}
+.kicker {font:bold 12px monospace;letter-spacing:1.2px;color:#99dfcf;}
+.dim {color:#a9b3bf;font-size:13px;}
+.value {font:bold 17px monospace;}
+.hero {font:bold 48px sans-serif;}
+.city {font:bold 22px sans-serif;}
+.blue {color:#84d6ff;font: bold 13px monospace;}
+.sun {color:#ffca96;}
+.dusk {color:#c6baff;}
+.warn {color:#ffb587;}
+.day {padding:8px 6px;border:1px solid transparent;background:transparent;}
+.day:hover {background:#2a3037;}
+.chosen {background:#283239;border:1px solid #528c87;}
+"""
+
+
+def get(endpoint, **params):
+    with urlopen(endpoint + "?" + urlencode(params), timeout=8) as response:
+        return json.loads(response.read(1024 * 1024))
+
+
+def locate(query):
+    parts = [s.strip() for s in query.split(",")]
+    if len(parts) == 3:
+        return parts[0], float(parts[1]), float(parts[2])
+    result = get(
+        "https://geocoding-api.open-meteo.com/v1/search", name=parts[0], count=50
+    )
+    for place in result.get("results", []):
+        region = place.get("admin1", "")
+        country = place.get("country_code", "")
+        if len(parts) == 1 or parts[1].lower() in (
+            region.lower(),
+            country.lower(),
+            place.get("country", "").lower(),
+        ):
+            return (
+                place["name"] + ", " + (region or country),
+                place["latitude"],
+                place["longitude"],
+            )
+    raise ValueError("No matching city. Try the full state or region name.")
+
+
+def fetch(query, unit):
+    name, lat, lon = locate(query)
+    data = get(
+        "https://api.open-meteo.com/v1/forecast",
+        latitude=lat,
+        longitude=lon,
+        timezone="auto",
+        forecast_days=8,
+        temperature_unit="fahrenheit" if unit == "F" else "celsius",
+        wind_speed_unit="mph" if unit == "F" else "kmh",
+        precipitation_unit="inch" if unit == "F" else "mm",
+        current="temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day,wind_direction_10m,wind_gusts_10m,cloud_cover,pressure_msl,dew_point_2m,visibility",
+        hourly="temperature_2m,precipitation_probability,weather_code,is_day,uv_index,wind_speed_10m,precipitation",
+        daily="weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,uv_index_max,wind_gusts_10m_max",
+    )
+    return name, data
+
+
+def save(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
+        f.write(text)
+    os.replace(f.name, path)
+
+
+def load(query, unit, force):
+    key = [query, unit]
+    cached = None
+    try:
+        record = json.loads(CACHE.read_text())
+        age = time.time() - record["stamp"]
+        if record["key"] == key and 0 <= age < 21600:
+            cached = record["forecast"]
+            if age < 900 and not force:
+                return (*cached, False)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        name, data = fetch(query, unit)
+        if len(data["daily"]["time"]) < 7 or len(data["hourly"]["time"]) < 168:
+            raise ValueError("Incomplete forecast")
+    except Exception:
+        if cached:
+            return (*cached, True)
+        raise
+    try:
+        save(CACHE, json.dumps(dict(key=key, stamp=time.time(), forecast=[name, data])))
+    except OSError:
+        pass
+    return name, data, False
+
+
+def condition(n):
+    if n is None:
+        return "Unavailable"
+    for limit, label in [
+        (0, "Clear"),
+        (1, "Mostly clear"),
+        (2, "Partly cloudy"),
+        (3, "Overcast"),
+        (48, "Fog"),
+        (55, "Drizzle"),
+        (57, "Freezing drizzle"),
+        (65, "Rain"),
+        (67, "Freezing rain"),
+        (77, "Snow"),
+        (82, "Showers"),
+        (86, "Snow showers"),
+        (99, "Thunderstorms"),
+    ]:
+        if n <= limit:
+            return label
+    return "Unavailable"
+
+
+def number(v, suffix="", digits=0):
+    return "—" if v is None else f"{v:.{digits}f}{suffix}"
+
+
+def box(vertical=False, gap=8, style=None):
+    b = Gtk.Box(
+        orientation=Gtk.Orientation.VERTICAL
+        if vertical
+        else Gtk.Orientation.HORIZONTAL,
+        spacing=gap,
+    )
+    if style:
+        b.add_css_class(style)
+    return b
+
+
+def label(parent, text, style="", expand=False, align=0):
+    l = Gtk.Label(label=text, xalign=align, hexpand=expand)
+    if expand:
+        l.set_ellipsize(Pango.EllipsizeMode.END)
+    for c in style.split():
+        l.add_css_class(c)
+    parent.append(l)
+    return l
+
+
+def color(cr, rgb):
+    cr.set_source_rgb(*[int(rgb[i : i + 2], 16) / 255 for i in (0, 2, 4)])
+
+
+def art(width, height, draw):
+    a = Gtk.DrawingArea(content_width=width, content_height=height)
+    a.set_draw_func(lambda _, cr, w, h: draw(cr, w, h))
+    return a
+
+
+def symbol(n, day=True, size=32):
+    def draw(cr, w, h):
+        cr.translate(w / 2, h / 2)
+        cr.scale(size / 32, size / 32)
+        cr.set_line_cap(1)
+        cr.set_line_width(2)
+
+        def dot(x, y, r):
+            cr.arc(x, y, r, 0, math.tau)
+            cr.fill()
+
+        if n is None:
+            return
+        if n <= 2:
+            cr.save()
+            if n:
+                cr.translate(-5, -5)
+                cr.scale(0.73, 0.73)
+            if day:
+                color(cr, "ffca88")
+                dot(0, 0, 7)
+                for _ in range(8):
+                    cr.move_to(10, 0)
+                    cr.line_to(13, 0)
+                    cr.stroke()
+                    cr.rotate(math.pi / 4)
+            else:
+                color(cr, "c6baff")
+                cr.arc(0, 0, 10, -1.4, 3.0)
+                cr.curve_to(0, 5, 6, 0, 1.7, -9.85)
+                cr.fill()
+            cr.restore()
+        if n == 0:
+            return
+        cr.translate(0, 3 if n <= 3 else -3)
+        color(cr, "d6e1ea")
+        dot(-7, 1, 5)
+        dot(0, -2, 8)
+        dot(8, 1, 5)
+        cr.rectangle(-7, 0, 15, 6)
+        cr.fill()
+        if n >= 95:
+            color(cr, "ffd280")
+            cr.move_to(2, 6)
+            cr.line_to(-3, 11)
+            cr.line_to(2, 11)
+            cr.line_to(-2, 16)
+            cr.stroke()
+        elif n >= 51:
+            for x in (-6, 0, 6):
+                if n in (85, 86) or 71 <= n <= 77:
+                    color(cr, "c6baff")
+                    dot(x, 11, 1.6)
+                else:
+                    color(cr, "84d6ff")
+                    cr.move_to(x, 9)
+                    cr.line_to(x - 2, 13)
+                    cr.stroke()
+        elif n >= 45:
+            for y in (10, 14):
+                cr.move_to(-8, y)
+                cr.line_to(8, y)
+                cr.stroke()
+
+    a = art(size, size, draw)
+    a.set_tooltip_text(condition(n))
+    return a
+
+
+def chart(temps, chances):
+    def draw(cr, w, h):
+        low, high = min(temps), max(temps)
+        dx = w / len(temps)
+        for i, chance in enumerate(chances):
+            color(cr, "315470")
+            height = (chance or 0) * 0.48
+            cr.rectangle(i * dx + 2, h - height, dx - 4, height)
+            cr.fill()
+        color(cr, "ffca96")
+        cr.set_line_width(2)
+        for i, t in enumerate(temps):
+            x, y = (i + 0.5) * dx, 8 + (high - t) * (h - 20) / max(1, high - low)
+            cr.line_to(x, y)
+        cr.stroke()
+
+    return art(1, 72, draw)
+
+
+class Panel:
+    def __init__(self, app):
+        self.win = Gtk.ApplicationWindow(application=app, title="Weather")
+        self.win.set_default_size(590, 900)
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS.encode())
+        Gtk.StyleContext.add_provider_for_display(self.win.get_display(), css, 600)
+        try:
+            saved = CONFIG.read_text().splitlines()
+        except OSError:
+            saved = []
+        self.query = saved[0] if saved else ""
+        self.unit = "F" if saved[1:2] == ["F"] else "C"
+        self.busy = False
+        self.selected = 0
+        self.data = None
+        root = box(True, 12)
+        for side in ["top", "bottom", "start", "end"]:
+            getattr(root, "set_margin_" + side)(16)
+        self.win.set_child(root)
+        tools = box()
+        root.append(tools)
+        label(tools, "WEATHER", "kicker", True)
+        for text, callback in [
+            ("Location", self.edit),
+            ("°" + self.unit, self.toggle),
+            ("Refresh", lambda _: self.request(True)),
+        ]:
+            b = Gtk.Button(label=text)
+            b.connect("clicked", callback)
+            tools.append(b)
+            if text.startswith("°"):
+                self.units = b
+        self.entry = Gtk.Entry(
+            placeholder_text="City, full region name · Enter to save"
+        )
+        self.entry.connect(
+            "activate", lambda entry: self.request(True, entry.get_text().strip())
+        )
+        self.entry.set_visible(not self.query)
+        root.append(self.entry)
+        self.note = label(root, "", "dim", True)
+        self.scroll = Gtk.ScrolledWindow(vexpand=True)
+        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        root.append(self.scroll)
+        self.win.present()
+        self.request(False)
+        GLib.timeout_add_seconds(900, self.tick)
+
+    def edit(self, _):
+        self.entry.set_visible(not self.entry.get_visible())
+        if self.entry.get_visible():
+            self.entry.set_text(self.query)
+            self.entry.grab_focus()
+            self.entry.select_region(0, -1)
+
+    def tick(self):
+        self.request(False)
+        return True
+
+    def toggle(self, _):
+        self.request(True, unit="C" if self.unit == "F" else "F")
+
+    def request(self, force, query=None, unit=None):
+        if self.busy:
+            return
+        query = self.query if query is None else query
+        unit = unit or self.unit
+        if not query:
+            self.note.set_text("Enter a city and region to see the forecast.")
+            return
+        self.busy = True
+        self.note.set_text("Updating forecast…")
+
+        def worker():
+            try:
+                result = load(query, unit, force)
+            except Exception as e:
+                result = (
+                    str(e)
+                    if isinstance(e, ValueError)
+                    else "Weather unavailable. Check your connection and try Refresh."
+                )
+            GLib.idle_add(self.ready, query, unit, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def ready(self, query, unit, result):
+        self.busy = False
+        if isinstance(result, str):
+            self.note.set_text(result)
+            self.note.add_css_class("warn")
+            return
+        self.name, self.data, stale = result
+        if query != self.query or unit != self.unit:
+            self.selected = 0
+            self.entry.hide()
+            self.query, self.unit = query, unit
+            try:
+                save(CONFIG, query + "\n" + unit + "\n")
+            except OSError:
+                self.note.set_text("Unable to save preferences")
+        self.units.set_label("°" + unit)
+        self.note.remove_css_class("warn")
+        if stale:
+            self.note.add_css_class("warn")
+        try:
+            config = CLOCK.read_text()
+        except OSError:
+            config = ""
+        self.fmt = (
+            "%-I:%M %p" if re.search(r"(?m)^\s*clock\s*=\s*12", config) else "%H:%M"
+        )
+        self.note.set_text(
+            ("Cached · " if stale else "")
+            + "Open-Meteo  ·  "
+            + self.clock(self.data["current"]["time"])
+            + " local  ·  "
+            + self.data["timezone"]
+        )
+        self.render()
+
+    def clock(self, s):
+        return dt.datetime.fromisoformat(s).strftime(self.fmt) if s else "—"
+
+    def select(self, _, index):
+        self.selected = index
+        self.render()
+        self.scroll.get_vadjustment().set_value(0)
+
+    def render(self):
+        c, h, d = [self.data[k] for k in ("current", "hourly", "daily")]
+        imperial = self.unit == "F"
+        speed = " mph" if imperial else " km/h"
+        rain = " in" if imperial else " mm"
+        temp = lambda v: number(v, "°")
+        pct = lambda v: number(v, "%")
+        idx = h["time"].index(c["time"][:13] + ":00")
+        now = dt.datetime.fromisoformat(c["time"])
+        root = box(True, 14)
+        self.scroll.set_child(root)
+        today = box(True, 12, "card")
+        root.append(today)
+        label(today, self.name, "city", True)
+        row = box(False, 14)
+        today.append(row)
+        row.append(symbol(c["weather_code"], c["is_day"], 64))
+        label(row, temp(c["temperature_2m"]) + self.unit, "hero")
+        col = box(True, 4)
+        row.append(col)
+        label(col, condition(c["weather_code"]), "value", True)
+        label(
+            col,
+            "Feels like "
+            + temp(c["apparent_temperature"])
+            + "   ·   "
+            + temp(d["temperature_2m_min"][0])
+            + " / "
+            + temp(d["temperature_2m_max"][0]),
+            "dim",
+            True,
+        )
+        deg = c["wind_direction_10m"]
+        direction = (
+            ""
+            if deg is None
+            else "N NE E SE S SW W NW".split()[round(deg / 45) % 8] + " "
+        )
+        measures = [
+            ("Rain chance", pct(h["precipitation_probability"][idx])),
+            ("Humidity", pct(c["relative_humidity_2m"])),
+            ("Dew point", temp(c["dew_point_2m"])),
+            ("Wind", direction + number(c["wind_speed_10m"], speed)),
+            ("Gusts", number(c["wind_gusts_10m"], speed)),
+            ("Cloud cover", pct(c["cloud_cover"])),
+            (
+                "Visibility",
+                number(
+                    c["visibility"]
+                    * (
+                        0.3048
+                        if self.data["current_units"]["visibility"] == "ft"
+                        else 1
+                    )
+                    / (1609.344 if imperial else 1000),
+                    " mi" if imperial else " km",
+                    1,
+                )
+                if c["visibility"] is not None
+                else "—",
+            ),
+            ("Pressure", number(c["pressure_msl"], " hPa")),
+            ("UV index", number(h["uv_index"][idx], "", 1)),
+        ]
+        for i in range(0, 9, 3):
+            row = box()
+            row.set_homogeneous(True)
+            today.append(row)
+            for key, value in measures[i : i + 3]:
+                tile = box(True, 4)
+                row.append(tile)
+                label(tile, key, "dim")
+                label(
+                    tile,
+                    value,
+                    "value" + (" blue" if key == "Rain chance" else ""),
+                    True,
+                )
+        j = self.selected
+        date = dt.date.fromisoformat(d["time"][j])
+        start = (
+            idx
+            if not j
+            else next(i for i, s in enumerate(h["time"]) if s.startswith(d["time"][j]))
+        )
+        hours = box(True, 8, "card")
+        root.append(hours)
+        label(
+            hours,
+            "NEXT 24 HOURS" if not j else date.strftime("%A  ·  %b %-d").upper(),
+            "kicker",
+        )
+        sl = slice(start, start + 24)
+        hours.append(chart(h["temperature_2m"][sl], h["precipitation_probability"][sl]))
+        key = box()
+        hours.append(key)
+        label(key, "Temperature", "sun", True)
+        label(key, "Precipitation chance", "blue")
+        hourly = Gtk.ScrolledWindow()
+        hourly.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        hours.append(hourly)
+        strip = box(False, 5)
+        hourly.set_child(strip)
+        for i in range(start, start + 24):
+            col = box(True, 6)
+            col.set_size_request(65, -1)
+            strip.append(col)
+            t = dt.datetime.fromisoformat(h["time"][i])
+            label(
+                col,
+                "Now"
+                if i == idx
+                else t.strftime("%-I %p" if "%p" in self.fmt else "%H:%M"),
+                "dim",
+                False,
+                0.5,
+            )
+            col.append(symbol(h["weather_code"][i], h["is_day"][i]))
+            label(col, temp(h["temperature_2m"][i]), "value", False, 0.5)
+            label(col, pct(h["precipitation_probability"][i]), "blue", False, 0.5)
+            label(col, number(h["wind_speed_10m"][i], speed), "dim", False, 0.5)
+        week = box(True, 6, "card")
+        root.append(week)
+        label(week, "SEVEN DAYS   /   SELECT A DAY FOR DETAILS", "kicker", True)
+        low, high = min(d["temperature_2m_min"][:7]), max(d["temperature_2m_max"][:7])
+        for i in range(7):
+            b = Gtk.Button()
+            b.add_css_class("day")
+            if j == i:
+                b.add_css_class("chosen")
+            b.connect("clicked", self.select, i)
+            row = box(False, 10)
+            b.set_child(row)
+            week.append(b)
+            label(
+                row,
+                "Today"
+                if not i
+                else dt.date.fromisoformat(d["time"][i]).strftime("%a %d"),
+            ).set_width_chars(7)
+            row.append(symbol(d["weather_code"][i]))
+            label(
+                row, pct(d["precipitation_probability_max"][i]), "blue", False, 1
+            ).set_width_chars(5)
+            lo, hi = d["temperature_2m_min"][i], d["temperature_2m_max"][i]
+            label(row, temp(lo), "dim", False, 1).set_width_chars(4)
+
+            def band(cr, w, height, a=lo, b=hi):
+                cr.set_line_width(6)
+                cr.set_line_cap(1)
+                for left, right, ink in [(low, high, "383f49"), (a, b, "efbd91")]:
+                    for val in (left, right):
+                        cr.line_to(
+                            4 + (w - 8) * (val - low) / max(high - low, 1), height / 2
+                        )
+                    color(cr, ink)
+                    cr.stroke()
+
+            bar = art(12, 12, band)
+            bar.set_hexpand(True)
+            row.append(bar)
+            label(row, temp(hi), "value", False, 1).set_width_chars(4)
+        sky = box(True, 12, "card")
+        root.append(sky)
+        label(
+            sky,
+            date.strftime("%A  ·  %b %-d").upper() + "   /   DAYLIGHT & OUTLOOK",
+            "kicker",
+            True,
+        )
+        for a, b in [
+            (
+                "Sunrise   ↑  " + self.clock(d["sunrise"][j]),
+                "Sunset   ↓  " + self.clock(d["sunset"][j]),
+            ),
+            (
+                "Precipitation   "
+                + number(d["precipitation_sum"][j], rain, 2 if imperial else 1),
+                "Max UV   " + number(d["uv_index_max"][j], "", 1),
+            ),
+            (
+                "Peak gusts   " + number(d["wind_gusts_10m_max"][j], speed),
+                condition(d["weather_code"][j]),
+            ),
+        ]:
+            row = box()
+            sky.append(row)
+            label(row, a, "sun" if a.startswith("Sunrise") else "", True)
+            label(row, b, "dusk" if b.startswith("Sunset") else "")
+        epoch = dt.datetime(2000, 1, 6, 18, 14) + dt.timedelta(
+            seconds=self.data["utc_offset_seconds"]
+        )
+        cycle = dt.timedelta(days=29.530588853)
+        point = now if j == 0 else dt.datetime.combine(date, dt.time(12))
+        phase = ((point - epoch) / cycle) % 1
+        moon = [
+            "New moon",
+            "Waxing crescent",
+            "First quarter",
+            "Waxing gibbous",
+            "Full moon",
+            "Waning gibbous",
+            "Last quarter",
+            "Waning crescent",
+        ][round(phase * 8) % 8]
+        label(
+            sky,
+            moon
+            + "   ·   "
+            + number(50 * (1 - math.cos(phase * math.tau)), "% illuminated"),
+            "dusk",
+        )
+        label(
+            sky,
+            "Next full moon  "
+            + (point + cycle * ((0.5 - phase) % 1)).strftime("%b %-d")
+            + "   ·   Next new moon  "
+            + (point + cycle * ((-phase) % 1)).strftime("%b %-d")
+            + "   ·   Approx.",
+            "dim",
+            True,
+        )
+
+
+if __name__ == "__main__":
+    GLib.set_prgname("starwm.dock.starweather")
+    app = Gtk.Application(
+        application_id="starwm.dock.starweather", flags=Gio.ApplicationFlags.NON_UNIQUE
+    )
+    app.connect("activate", lambda app: Panel(app))
+    sys.exit(app.run(sys.argv))
