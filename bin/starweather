@@ -16,35 +16,115 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 import io
 import cairo
+from functools import lru_cache
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib, Gdk, Gio, Pango
+from gi.repository import Gtk, GLib, Gdk, Gio, Pango, GdkPixbuf
 
 ROOT = Path(GLib.get_user_state_dir()) / "starwm/playtronics"
 CONFIG = ROOT / "weather"
 CACHE = ROOT / "weather-panel.json"
 CLOCK = Path(GLib.get_user_config_dir()) / "starwm/playtronics/config"
+BASE = Path(__file__).resolve().parents[1]
+MOON = BASE / "share/starweather/moon.jpg"
 CSS = """
-window {background:#17191c; color:#edf1f4; font:15px sans-serif;}
-button, entry {background:#272b30;color:#edf1f4;border:1px solid #383e45;border-radius:8px;padding:8px 12px;box-shadow:none;}
-button:hover {background:#343b43;}
-button:disabled {color:#99a3aa;}
-.card {background:#202429;border-radius:13px;padding:18px;}
-.kicker {font:bold 12px monospace;letter-spacing:1.2px;color:#99dfcf;}
-.dim {color:#a9b3bf;font-size:13px;}
-.value {font:bold 17px monospace;}
-.hero {font:bold 48px sans-serif;}
-.city {font:bold 22px sans-serif;}
-.blue {color:#84d6ff;font: bold 13px monospace;}
-.sun {color:#ffca96;}
-.dusk {color:#c6baff;}
+window {background:#16181a;color:#e6e8ea;font: 14px "IBM Plex Sans";}
+label {padding:1px 0;letter-spacing:0;line-height:1.35;}
+button, entry {background:#272b2f;color:#e6e8ea;border:1px solid #3a4046;border-radius:4px;padding:4px 10px;min-height:18px;min-width:12px;box-shadow:inset 0 1px #343a40;font:500 13px "IBM Plex Sans";}
+button:hover {background:#353b41;color:white;}
+button:disabled {color:#687077;}
+button:focus-visible {outline:1px solid ACCENT;outline-offset:-2px;}
+.toolbar {background:#1e2124;padding:10px 14px;border-bottom:1px solid #3a4046;}
+.brand {font:500 16px "IBM Plex Mono";letter-spacing:1px;}
+.accent {color:ACCENT;}
+.card {background:#1e2124;padding:10px 16px;border:1px solid #3a4046;border-top:none;}
+.kicker {font:500 13px "IBM Plex Mono";color:ACCENT;}
+.dim {color:#9aa3ab;font:13px "IBM Plex Sans";}
+.micro {color:#9aa3ab;font:12px "IBM Plex Mono";}
+.value {font:500 14px "IBM Plex Mono";}
+.hero {font:500 44px "IBM Plex Mono";}
+.city {font:500 21px "IBM Plex Sans";}
+.blue {color:#84d6ff;}
+.sun {color:#ffc399;}
+.dusk {color:#d0bcff;}
 .warn {color:#ffb587;}
-.day {padding:8px 6px;border:1px solid transparent;background:transparent;}
-.day:hover {background:#2a3037;}
-.chosen {background:#283239;border:1px solid #528c87;}
+.day {padding:3px 8px;border:0;border-left:2px solid transparent;border-bottom:1px solid #30353a;border-radius:0;background:transparent;box-shadow:none;font:14px "IBM Plex Sans";}
+.day:hover {background:#272b2f;}
+.chosen {background:#272b2f;border-left-color:ACCENT;}
+.strip {background:#272b2f;border:1px solid #3a4046;border-radius:0;box-shadow:inset 0 1px #32373c;padding:5px 10px;}
+.inset {background:#16181a;padding:10px;border:1px solid #30353a;border-radius:4px;}
+.rule {background:#3a4046;min-height:1px;}
+.status {background:#1e2124;padding:6px 14px;border-top:1px solid #3a4046;}
 """
+
+
+def register_fonts():
+    import ctypes
+
+    fc = ctypes.CDLL("libfontconfig.so.1")
+    add = fc.FcConfigAppFontAddFile
+    add.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    for path in (BASE / "fonts").glob("IBMPlex*.ttf"):
+        add(None, os.fsencode(path))
+
+
+def accent():
+    try:
+        import subprocess
+
+        name = json.loads(
+            subprocess.check_output(["starwm", "status", "--json"], timeout=1)
+        )["palette"]
+        colors = dict(
+            re.findall(
+                r'accent\("([a-z]+)", 0x([0-9A-F]+)\)',
+                (BASE / "desk/src/palette.rs").read_text(),
+            )
+        )
+        return "#" + colors.get(name, "84D6FF")
+    except Exception:
+        return "#84D6FF"
+
+
+def hatch():
+    def draw(cr, w, h):
+        color(cr, "474e55")
+        for y in range(-3, 4, 2):
+            for x in range((y + 3) % 4, w, 4):
+                cr.rectangle(x, h // 2 + y, 1, 1)
+        cr.fill()
+
+    a = art(1, 12, draw)
+    a.set_hexpand(True)
+    return a
+
+
+def rack(root, title, subtitle, body, folded):
+    frame = box(True, 0)
+    root.append(frame)
+    button = Gtk.Button()
+    button.add_css_class("strip")
+    line = box(False, 10)
+    button.set_child(line)
+    frame.append(button)
+    frame.append(body)
+    icon = label(line, "", "value")
+    label(line, title, "kicker")
+    line.append(hatch())
+    label(line, subtitle, "micro")
+
+    def show():
+        body.set_visible(title not in folded)
+        icon.set_text("+" if title in folded else "−")
+
+    def toggle(_):
+        folded.symmetric_difference_update({title})
+        show()
+
+    button.connect("clicked", toggle)
+    show()
 
 
 def get(endpoint, **params):
@@ -169,7 +249,9 @@ def box(vertical=False, gap=8, style=None):
 def label(parent, text, style="", expand=False, align=0):
     l = Gtk.Label(label=text, xalign=align, hexpand=expand)
     if expand:
-        l.set_ellipsize(Pango.EllipsizeMode.END)
+        l.set_wrap(True)
+        l.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        l.set_max_width_chars(42)
     for c in style.split():
         l.add_css_class(c)
     parent.append(l)
@@ -259,6 +341,15 @@ def chart(temps, chances):
     def draw(cr, w, h):
         low, high = min(temps), max(temps)
         dx = w / len(temps)
+        cr.set_line_width(1)
+        for i in range(len(temps)):
+            x = round((i + 0.5) * dx) + 0.5
+            color(cr, "3a4046")
+            cr.set_dash([2, 3])
+            cr.move_to(x, 3)
+            cr.line_to(x, h)
+            cr.stroke()
+        cr.set_dash([])
         for i, chance in enumerate(chances):
             color(cr, "315470")
             height = (chance or 0) * 0.48
@@ -270,6 +361,14 @@ def chart(temps, chances):
             x, y = (i + 0.5) * dx, 8 + (high - t) * (h - 20) / max(1, high - low)
             cr.line_to(x, y)
         cr.stroke()
+        for i, t in enumerate(temps):
+            x, y = (i + 0.5) * dx, 8 + (high - t) * (h - 20) / max(1, high - low)
+            color(cr, "ffc399")
+            cr.arc(x, y, 3.5, 0, math.tau)
+            cr.fill()
+            color(cr, "1e2124")
+            cr.arc(x, y, 1.6, 0, math.tau)
+            cr.fill()
 
     return art(1, 72, draw)
 
@@ -340,8 +439,18 @@ def mapped(lat, lon, z):
                 cr.restore()
 
     layer(z, tile)
-    cr.set_source_rgba(0.07, 0.09, 0.12, 0.14)
+    # Reverse the light map into graphite before compositing unmodified radar colors.
+    cr.save()
+    cr.set_operator(cairo.OPERATOR_DIFFERENCE)
+    cr.set_source_rgb(1, 1, 1)
     cr.paint()
+    cr.set_operator(cairo.OPERATOR_HSL_COLOR)
+    cr.set_source_rgb(0.5, 0.5, 0.5)
+    cr.paint()
+    cr.set_operator(cairo.OPERATOR_SCREEN)
+    cr.set_source_rgb(0.06, 0.09, 0.12)
+    cr.paint()
+    cr.restore()
     try:
         frames = json.loads(
             download("https://api.rainviewer.com/public/weather-maps.json")
@@ -369,7 +478,7 @@ class Radar:
         self.widget = box(True, 9, "card")
         top = box()
         self.widget.append(top)
-        self.title = label(top, "LOCAL RADAR", "kicker", True)
+        self.title = label(top, "Loading…", "micro", True)
         self.zoom = 8
         self.point = None
         self.generation = 0
@@ -380,7 +489,7 @@ class Radar:
             b.connect("clicked", self.change, delta)
             self.buttons.append(b)
             top.append(b)
-        self.area = art(1, 300, self.paint)
+        self.area = art(1, 274, self.paint)
         self.widget.append(self.area)
         legend = box(False, 6)
         label(legend, "Light", "dim")
@@ -395,10 +504,11 @@ class Radar:
         label(legend, "Heavy", "dim")
         self.widget.append(legend)
         label(
-            self.widget,
-            "Radar © RainViewer   ·   © OpenStreetMap contributors",
+            legend,
+            "RainViewer  ·  © OpenStreetMap contributors",
             "dim",
             True,
+            1,
         )
 
     def change(self, _, delta):
@@ -412,7 +522,7 @@ class Radar:
         z = self.zoom
         self.buttons[0].set_sensitive(z > 7)
         self.buttons[1].set_sensitive(z < 10)
-        self.title.set_text("LOCAL RADAR  ·  Loading…")
+        self.title.set_text("Loading…")
         self.image = None
         self.area.queue_draw()
 
@@ -436,7 +546,7 @@ class Radar:
                 )
             else:
                 status = "Radar unavailable" if image else "Map unavailable"
-            self.title.set_text("LOCAL RADAR  ·  " + status)
+            self.title.set_text("Radar frame    " + status)
             self.area.queue_draw()
 
         threading.Thread(target=work, daemon=True).start()
@@ -451,35 +561,51 @@ class Radar:
         cr.set_source_surface(self.image, -256, -144)
         cr.paint()
         cr.restore()
-        for radius, ink in [(9, "142431"), (7, "ffffff"), (5, "e13e61")]:
-            color(cr, ink)
-            cr.arc(0, 0, radius, 0, math.tau)
-            cr.fill()
+        # Keep the city label readable beneath the center mark.
+        for i in range(4):
+            cr.rotate(math.pi / 2)
+            cr.set_line_width(2)
+            cr.set_source_rgb(1, 0.66, 0.72)
+            cr.move_to(11, -6)
+            cr.line_to(11, -12)
+            cr.line_to(5, -12)
+            cr.stroke()
+
+
+@lru_cache(maxsize=1)
+def lunar_texture():
+    return GdkPixbuf.Pixbuf.new_from_file(str(MOON))
 
 
 def moon_disc(phase, size):
     def draw(cr, w, h):
         cr.translate(w / 2, h / 2)
-        radius = size / 2 - 1
-        color(cr, "414456")
-        cr.arc(0, 0, radius, 0, math.tau)
-        cr.fill()
+        r = size / 2 - 1
+        cr.arc(0, 0, r, 0, math.tau)
+        cr.clip()
+        pix = lunar_texture()
+        cr.scale(r / 345, r / 345)
+        Gdk.cairo_set_source_pixbuf(cr, pix, -365, -365)
+        cr.get_source().set_filter(cairo.FILTER_BEST)
+        cr.paint()
+        # Shadow follows the projected terminator. Keep a little earthshine.
         if phase > 0.5:
             cr.scale(-1, 1)
-        color(cr, "d1c8ff")
-        cr.arc(0, 0, radius, -math.pi / 2, math.pi / 2)
-        for i in range(65):
-            a = math.pi * i / 64
+        cr.new_path()
+        cr.arc(0, 0, 346, math.pi / 2, math.pi * 1.5)
+        for i in range(129):
+            a = math.pi * i / 128
             cr.line_to(
-                radius * math.cos(phase * math.tau) * math.sin(a), radius * math.cos(a)
+                346 * math.cos(phase * math.tau) * math.sin(a), -346 * math.cos(a)
             )
         cr.close_path()
+        cr.set_source_rgba(0.04, 0.055, 0.08, 0.89)
         cr.fill()
 
     return art(size, size, draw)
 
 
-def lunar(root, point, zone):
+def lunar(root, point, zone, folded):
     utc = point.replace(tzinfo=ZoneInfo(zone)).astimezone(dt.timezone.utc)
     epoch = dt.datetime(2000, 1, 6, 18, 14, tzinfo=dt.timezone.utc)
     cycle = dt.timedelta(days=29.530588853)
@@ -494,16 +620,24 @@ def lunar(root, point, zone):
         "Last quarter",
         "Waning crescent",
     ]
-    section = box(True, 14, "card")
-    root.append(section)
-    label(section, point.strftime("MOON PHASES   /   %b %-d").upper(), "kicker")
-    row = box(False, 16)
+    section = box(True, 8, "card")
+    rack(root, "MOON PHASES", point.strftime("%a  %d %b").upper(), section, folded)
+    row = box(False, 20, "inset")
     section.append(row)
-    row.append(moon_disc(phase, 64))
+    row.append(moon_disc(phase, 128))
     col = box(True, 6)
+    col.set_valign(Gtk.Align.CENTER)
     row.append(col)
-    label(col, names[round(phase * 8) % 8], "city dusk", True)
-    label(col, number(50 * (1 - math.cos(phase * math.tau)), "% illuminated"), "dim")
+    label(col, names[round(phase * 8) % 8], "city", True)
+    label(
+        col,
+        number(50 * (1 - math.cos(phase * math.tau)), "% illuminated")
+        + "   ·   Day "
+        + number(phase * 29.53, "", 1),
+        "value dusk",
+        True,
+    )
+    label(col, "Lunar surface  /  NASA Goddard SVS", "dim", True)
     phases = box()
     phases.set_homogeneous(True)
     section.append(phases)
@@ -512,10 +646,10 @@ def lunar(root, point, zone):
         date = (utc + cycle * ((quarter / 4 - phase) % 1)).astimezone(ZoneInfo(zone))
         col = box(True, 5)
         phases.append(col)
-        col.append(moon_disc(quarter / 4, 32))
+        col.append(moon_disc(quarter / 4, 42))
         label(col, names[quarter * 2], "dim", True, 0.5)
         label(col, date.strftime("%b %-d"), "value", False, 0.5)
-    label(section, "Approximate phase dates in local time", "dim", True)
+    label(section, "Approximate dates · local time", "dim", True, 0.5)
 
 
 def panel_cursor(shape):
@@ -580,15 +714,25 @@ def apply_cursors(widget, cursors):
 
 class Panel:
     def __init__(self, app):
-        self.win = Gtk.ApplicationWindow(application=app, title="Weather")
+        register_fonts()
+        self.win = Gtk.ApplicationWindow(
+            application=app, title="STAR/WEATHER", decorated=False
+        )
+        self.folded = set()
+        self.page = 0
         self.cursors = {
             key: panel_cursor(key) for key in ("default", "pointer", "text")
         }
         self.win.set_cursor(self.cursors["default"])
         Gtk.Settings.get_default().set_property("gtk-cursor-theme-size", 18)
+        options = cairo.FontOptions()
+        options.set_antialias(cairo.ANTIALIAS_GRAY)
+        options.set_hint_style(cairo.HINT_STYLE_SLIGHT)
+        options.set_hint_metrics(cairo.HINT_METRICS_ON)
+        self.win.set_font_options(options)
         self.win.set_default_size(590, 900)
         css = Gtk.CssProvider()
-        css.load_from_data(CSS.encode())
+        css.load_from_data(CSS.replace("ACCENT", accent()).encode())
         Gtk.StyleContext.add_provider_for_display(self.win.get_display(), css, 600)
         try:
             saved = CONFIG.read_text().splitlines()
@@ -600,13 +744,16 @@ class Panel:
         self.busy = False
         self.selected = 0
         self.data = None
-        root = box(True, 12)
-        for side in ["top", "bottom", "start", "end"]:
-            getattr(root, "set_margin_" + side)(16)
+        root = box(True, 0)
         self.win.set_child(root)
-        tools = box()
+        tools = box(False, 6, "toolbar")
         root.append(tools)
-        label(tools, "WEATHER", "kicker", True)
+        logo = box(False, 0)
+        tools.append(logo)
+        label(logo, "STAR", "brand")
+        label(logo, "/", "brand accent")
+        label(logo, "WEATHER", "brand")
+        tools.append(hatch())
         for text, callback in [
             ("Location", self.edit),
             ("°" + self.unit, self.toggle),
@@ -625,10 +772,14 @@ class Panel:
         )
         self.entry.set_visible(not self.query)
         root.append(self.entry)
-        self.note = label(root, "", "dim", True)
+
         self.scroll = Gtk.ScrolledWindow(vexpand=True)
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         root.append(self.scroll)
+        bottom = box(False, 8, "status")
+        root.append(bottom)
+        self.note = label(bottom, "", "micro", True)
+        label(bottom, "OPEN-METEO", "micro")
         apply_cursors(root, self.cursors)
         self.win.present()
         self.request(False)
@@ -700,7 +851,7 @@ class Panel:
         )
         self.note.set_text(
             ("Cached · " if stale else "")
-            + "Open-Meteo  ·  "
+            + "Updated "
             + self.clock(self.data["current"]["time"])
             + " local  ·  "
             + self.data["timezone"]
@@ -717,9 +868,14 @@ class Panel:
         return dt.datetime.fromisoformat(s).strftime(self.fmt) if s else "—"
 
     def select(self, _, index):
+        self.folded.difference_update({"HOURLY", "DAYLIGHT", "MOON PHASES"})
+        self.page = 0
         self.selected = index
         self.render()
-        self.scroll.get_vadjustment().set_value(0)
+
+    def turn(self, _, step):
+        self.page = max(0, min(2, self.page + step))
+        self.render()
 
     def render(self):
         c, h, d = [self.data[k] for k in ("current", "hourly", "daily")]
@@ -730,29 +886,35 @@ class Panel:
         pct = lambda v: number(v, "%")
         idx = h["time"].index(c["time"][:13] + ":00")
         now = dt.datetime.fromisoformat(c["time"])
-        root = box(True, 14)
+        root = box(True, 8)
+        for edge in ("start", "end", "top", "bottom"):
+            getattr(root, "set_margin_" + edge)(10)
         self.scroll.set_child(root)
-        today = box(True, 12, "card")
-        root.append(today)
-        label(today, self.name, "city", True)
+        today = box(True, 8, "card")
+        rack(
+            root,
+            "CONDITIONS",
+            now.strftime("%a  %d %b").upper() + "   " + self.clock(c["time"]),
+            today,
+            self.folded,
+        )
         row = box(False, 14)
         today.append(row)
-        row.append(symbol(c["weather_code"], c["is_day"], 64))
-        label(row, temp(c["temperature_2m"]) + self.unit, "hero")
         col = box(True, 4)
+        col.set_hexpand(True)
         row.append(col)
-        label(col, condition(c["weather_code"]), "value", True)
+        label(col, self.name, "city", True)
         label(
             col,
-            "Feels like "
-            + temp(c["apparent_temperature"])
-            + "   ·   "
-            + temp(d["temperature_2m_min"][0])
-            + " / "
-            + temp(d["temperature_2m_max"][0]),
+            condition(c["weather_code"])
+            + "    ·    Feels like "
+            + temp(c["apparent_temperature"]),
             "dim",
             True,
         )
+        row.append(symbol(c["weather_code"], c["is_day"], 48))
+        label(row, temp(c["temperature_2m"]) + self.unit, "hero")
+        today.append(box(False, 0, "rule"))
         deg = c["wind_direction_10m"]
         direction = (
             ""
@@ -786,11 +948,11 @@ class Panel:
             ("UV index", number(h["uv_index"][idx], "", 1)),
         ]
         for i in range(0, 9, 3):
-            row = box()
+            row = box(False, 20)
             row.set_homogeneous(True)
             today.append(row)
             for key, value in measures[i : i + 3]:
-                tile = box(True, 4)
+                tile = box(True, 2)
                 row.append(tile)
                 label(tile, key, "dim")
                 label(
@@ -809,27 +971,39 @@ class Panel:
         hours = box(True, 8, "card")
         if self.radar.widget.get_parent():
             self.radar.widget.get_parent().remove(self.radar.widget)
-        root.append(self.radar.widget)
-        root.append(hours)
-        label(
-            hours,
-            "NEXT 24 HOURS" if not j else date.strftime("%A  ·  %b %-d").upper(),
-            "kicker",
+        rack(
+            root,
+            "RADAR",
+            f"{self.data['latitude']:.2f}°  {self.data['longitude']:.2f}°",
+            self.radar.widget,
+            self.folded,
         )
-        sl = slice(start, start + 24)
-        hours.append(chart(h["temperature_2m"][sl], h["precipitation_probability"][sl]))
-        key = box()
+        rack(
+            root,
+            "HOURLY",
+            date.strftime("%a  %d %b").upper() if j else "NEXT 24 HOURS",
+            hours,
+            self.folded,
+        )
+        key = box(False, 8)
         hours.append(key)
-        label(key, "Temperature", "sun", True)
-        label(key, "Precipitation chance", "blue")
-        hourly = Gtk.ScrolledWindow()
-        hourly.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
-        hours.append(hourly)
-        strip = box(False, 5)
-        hourly.set_child(strip)
-        for i in range(start, start + 24):
-            col = box(True, 6)
-            col.set_size_request(65, -1)
+        label(key, "Temperature", "sun")
+        label(key, "/", "dim")
+        label(key, "Precipitation", "blue", True)
+        label(key, f"{self.page + 1} / 3", "micro")
+        for text, step in [("‹", -1), ("›", 1)]:
+            b = Gtk.Button(label=text)
+            b.set_sensitive(0 <= self.page + step < 3)
+            b.connect("clicked", self.turn, step)
+            key.append(b)
+        first = start + self.page * 8
+        sl = slice(first, first + 8)
+        hours.append(chart(h["temperature_2m"][sl], h["precipitation_probability"][sl]))
+        strip = box(False, 0)
+        strip.set_homogeneous(True)
+        hours.append(strip)
+        for i in range(first, first + 8):
+            col = box(True, 4)
             strip.append(col)
             t = dt.datetime.fromisoformat(h["time"][i])
             label(
@@ -845,9 +1019,8 @@ class Panel:
             label(col, temp(h["temperature_2m"][i]), "value", False, 0.5)
             label(col, pct(h["precipitation_probability"][i]), "blue", False, 0.5)
             label(col, number(h["wind_speed_10m"][i], speed), "dim", False, 0.5)
-        week = box(True, 6, "card")
-        root.append(week)
-        label(week, "SEVEN DAYS   /   SELECT A DAY FOR DETAILS", "kicker", True)
+        week = box(True, 0, "card")
+        rack(root, "SEVEN DAYS", "SELECT A DAY", week, self.folded)
         low, high = min(d["temperature_2m_min"][:7]), max(d["temperature_2m_max"][:7])
         for i in range(7):
             b = Gtk.Button()
@@ -864,7 +1037,10 @@ class Panel:
                 if not i
                 else dt.date.fromisoformat(d["time"][i]).strftime("%a %d"),
             ).set_width_chars(7)
-            row.append(symbol(d["weather_code"][i]))
+            row.append(symbol(d["weather_code"][i], True, 26))
+            desc = label(row, condition(d["weather_code"][i]), "dim", True)
+            desc.set_max_width_chars(15)
+            desc.set_width_chars(5)
             label(
                 row, pct(d["precipitation_probability_max"][i]), "blue", False, 1
             ).set_width_chars(5)
@@ -879,21 +1055,55 @@ class Panel:
                         cr.line_to(
                             4 + (w - 8) * (val - low) / max(high - low, 1), height / 2
                         )
-                    color(cr, ink)
+                    if ink == "efbd91":
+                        gradient = cairo.LinearGradient(0, 0, w, 0)
+                        gradient.add_color_stop_rgb(0, 0.52, 0.84, 1)
+                        gradient.add_color_stop_rgb(1, 1, 0.76, 0.6)
+                        cr.set_source(gradient)
+                    else:
+                        color(cr, ink)
                     cr.stroke()
 
             bar = art(12, 12, band)
             bar.set_hexpand(True)
             row.append(bar)
             label(row, temp(hi), "value", False, 1).set_width_chars(4)
-        sky = box(True, 12, "card")
-        root.append(sky)
-        label(
-            sky,
-            date.strftime("%A  ·  %b %-d").upper() + "   /   DAYLIGHT & OUTLOOK",
-            "kicker",
-            True,
-        )
+        sky = box(True, 8, "card")
+        rack(root, "DAYLIGHT", date.strftime("%a  %d %b").upper(), sky, self.folded)
+        if d["sunrise"][j] and d["sunset"][j]:
+            rise, setting = [
+                dt.datetime.fromisoformat(d[k][j]) for k in ("sunrise", "sunset")
+            ]
+            minutes = int((setting - rise).total_seconds() / 60)
+
+            def timeline(cr, w, h):
+                def x(t):
+                    return w * (t.hour * 60 + t.minute) / 1440
+
+                a, b = x(rise), x(setting)
+                for i in range(96):
+                    px = w * i / 96
+                    color(cr, "ffc399" if a <= px < b else "55516b")
+                    cr.rectangle(
+                        round(px), 9, max(1, round(w / 96) - 2), 10 if i % 4 == 0 else 6
+                    )
+                    cr.fill()
+                if not j:
+                    color(cr, "e6e8ea")
+                    pos = x(now)
+                    cr.move_to(pos - 4, 1)
+                    cr.line_to(pos + 4, 1)
+                    cr.line_to(pos, 7)
+                    cr.fill()
+
+            sky.append(art(1, 20, timeline))
+            label(
+                sky,
+                f"{minutes // 60}h {minutes % 60:02d}m of daylight",
+                "micro",
+                True,
+                0.5,
+            )
         for a, b in [
             (
                 "Sunrise   ↑  " + self.clock(d["sunrise"][j]),
@@ -917,6 +1127,7 @@ class Panel:
             root,
             now if j == 0 else dt.datetime.combine(date, dt.time(12)),
             self.data["timezone"],
+            self.folded,
         )
 
         apply_cursors(root, self.cursors)
