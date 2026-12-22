@@ -527,7 +527,10 @@ Conditions and radar always show the latest available observations.
 
 [Open-Meteo](https://open-meteo.com/) receives the city query and forecast
 coordinates. Forecasts refresh every 15 minutes and a cached forecast can
-be used for six hours offline. The map requests area tiles from
+be used for six hours offline. The map opens on **Temperature**. **Clouds** shows estimated cloud cover in
+percent. Both layers interpolate a 9 × 5 grid of current Open-Meteo model
+values for the visible region. Temperature colors adapt to the local range.
+**Rain** shows recent radar echoes. The map requests area tiles from
 [OpenStreetMap](https://www.openstreetmap.org/copyright) and
 [RainViewer](https://www.rainviewer.com/api.html) for personal use.
 The radar time is the local frame generation time. A frame older than
