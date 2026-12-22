@@ -580,7 +580,7 @@ class Radar:
         self.widget = box(True, 9, "card")
         top = box()
         self.widget.append(top)
-        self.mode = "Temperature"
+        self.mode = "Rain"
         self.tabs = {}
         for name in ("Temperature", "Clouds", "Rain"):
             button = Gtk.Button(label=name)
