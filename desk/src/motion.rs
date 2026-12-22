@@ -549,7 +549,8 @@ pub(super) fn sync(state: &mut State, stop: bool) {
     }
     a.flights.retain(|id, _| last.contains_key(id));
     a.last = last;
-    let fading = !stop && (d.handles.iter().flatten().any(|(_, _, fade)| fade.last.is_some())
+    let fading = !stop && (d.scrim_start.is_some()
+        || d.handles.iter().flatten().any(|(_, _, fade)| fade.last.is_some())
         || d.rail_fades.iter().any(|fade| fade.last.is_some()));
     if !a.active() && !fading && (stop || !d.notifications.animating()) {
         a.clock = None;

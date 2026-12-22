@@ -651,6 +651,7 @@ pub struct Desk {
     launch_key: String,
     launch_zones: Vec<Zone>,
     scrim: Layer,
+    scrim_start: Option<Instant>,
     /// Keys taken that are still to be acted on.
     typed: Vec<u32>,
     /// Counts the keys held: one that repeats stops when it moves on.
@@ -755,6 +756,7 @@ impl Desk {
             launch_key: String::new(),
             launch_zones: Vec::new(),
             scrim: Layer::new(host),
+            scrim_start: None,
             typed: Vec::new(),
             held: 0,
             panel_scope: panel_scope::PanelScope::load(),
@@ -860,6 +862,16 @@ fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str
         x += 38.0;
     }
     (cv, zones)
+}
+
+/// Fade only the background. The search field accepts input on the first frame.
+fn launcher_dim(start: &mut Option<Instant>, now: Instant) -> u32 {
+    let t = start.map_or(1., |at| now.saturating_duration_since(at).as_secs_f32() / 0.160);
+    if t >= 1. {
+        *start = None;
+        return 0x5900_0000;
+    }
+    ((89. * t * t * (3. - 2. * t)).round() as u32) << 24
 }
 
 #[derive(Default)]
@@ -3339,7 +3351,11 @@ impl Ext for State {
                 d.launch_zones = zones.into_iter().map(|(at, i)| (at, Act::Pick(i))).collect();
                 d.launch_key = key;
             }
-            d.scrim.solid(host, 0x5900_0000, sw, sh);
+            let now = Instant::now();
+            if !d.scrim.mapped && d.motion.enabled && self.loop_handle.is_some() && d.scrim.viewport.is_some() {
+                d.scrim_start = Some(now);
+            }
+            d.scrim.solid(host, launcher_dim(&mut d.scrim_start, now), sw, sh);
             d.scrim.put(sx, sy);
             // Keep the footer reachable when the viewer is short.
             let height = d.launch.picture.map_or(0, |(_, _, h)| h);
@@ -3348,6 +3364,7 @@ impl Ext for State {
         } else if !d.launch_key.is_empty() {
             d.launch.hide();
             d.scrim.hide();
+            d.scrim_start = None;
             d.launch_key.clear();
         }
 
@@ -4884,6 +4901,19 @@ mod tests {
                 assert_ne!(cv.px[(y * cv.w + x) as usize], 0);
             }
         }
+    }
+
+    #[test]
+    fn launcher_dim_eases_in_once_and_stops_at_the_original_opacity() {
+        let now = Instant::now();
+        let mut start = Some(now);
+        let frames: Vec<_> = (0..=160).map(|ms| launcher_dim(&mut start, now + Duration::from_millis(ms)) >> 24).collect();
+        assert_eq!(frames[0], 0);
+        assert!(frames.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert!(frames[40] < 22 && frames[120] > 67);
+        assert_eq!(frames[160], 89);
+        assert!(start.is_none());
+        assert_eq!(launcher_dim(&mut start, now), 0x5900_0000);
     }
 
     #[test]
