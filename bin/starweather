@@ -48,7 +48,10 @@ button:focus-visible {outline:1px solid ACCENT;outline-offset:-2px;}
 .dim {color:#9aa3ab;font:13px "IBM Plex Sans";}
 .micro {color:#9aa3ab;font:12px "IBM Plex Mono";}
 .value {font:500 14px "IBM Plex Mono";}
-.hero {font:500 44px "IBM Plex Mono";}
+.hero {font:500 48px "IBM Plex Sans";line-height:1.18;}
+.place {font:500 18px "IBM Plex Sans";}
+.outlook {font:14px "IBM Plex Sans";color:#b9c1c8;}
+.current {padding:5px 0 7px 0;}
 .city {font:500 21px "IBM Plex Sans";}
 .blue {color:#84d6ff;}
 .sun {color:#ffc399;}
@@ -1262,22 +1265,31 @@ class Panel:
             today,
             self.folded,
         )
-        row = box(False, 14)
+        row = box(False, 16, "current")
         today.append(row)
-        col = box(True, 4)
-        col.set_hexpand(True)
+        reading = box(False, 8)
+        row.append(reading)
+        reading.append(symbol(c["weather_code"], c["is_day"], 46))
+        value = label(reading, temp(c["temperature_2m"]), "hero")
+        value.set_tooltip_text(value.get_text() + self.unit)
+        col = box(True, 1)
+        col.set_valign(Gtk.Align.CENTER)
         row.append(col)
-        label(col, self.name, "city", True)
-        label(
-            col,
-            condition(c["weather_code"])
-            + "    ·    Feels like "
-            + temp(c["apparent_temperature"]),
-            "dim",
-            True,
-        )
-        row.append(symbol(c["weather_code"], c["is_day"], 48))
-        label(row, temp(c["temperature_2m"]) + self.unit, "hero")
+        label(col, self.name, "place", True)
+        sky = condition(c["weather_code"])
+        feels = temp(c["apparent_temperature"])
+        label(col, f"{sky}  ·  Feels like {feels}", "outlook", True)
+        extremes = box(True, 3)
+        extremes.set_valign(Gtk.Align.CENTER)
+        row.append(extremes)
+        for title, key, tone in [
+            ("High", "temperature_2m_max", "sun"),
+            ("Low", "temperature_2m_min", "blue"),
+        ]:
+            line = box(False, 12)
+            extremes.append(line)
+            label(line, title, "dim").set_width_chars(4)
+            label(line, temp(d[key][0]), "value " + tone, align=1).set_width_chars(4)
         today.append(box(False, 0, "rule"))
         deg = c["wind_direction_10m"]
         direction = (
