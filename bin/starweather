@@ -37,6 +37,7 @@ window {background:#16181a;color:#e6e8ea;font: 14px "IBM Plex Sans";}
 label {padding:1px 0;letter-spacing:0;line-height:1.35;}
 button, entry {background:#272b2f;color:#e6e8ea;border:1px solid #3a4046;border-radius:4px;padding:4px 10px;min-height:18px;min-width:12px;box-shadow:inset 0 1px #343a40;font:500 13px "IBM Plex Sans";}
 button:hover {background:#353b41;color:white;}
+button.active {color:#16181a;background:ACCENT;border-color:ACCENT;box-shadow:none;}
 button:disabled {color:#687077;}
 button:focus-visible {outline:1px solid ACCENT;outline-offset:-2px;}
 .toolbar {background:#1e2124;padding:10px 14px;border-bottom:1px solid #3a4046;}
@@ -415,7 +416,98 @@ def tile(z, x, y):
     return image
 
 
-def mapped(lat, lon, z):
+TEMPERATURE = ["535ab7", "2289bf", "159e9a", "a4913b", "da763b", "cf3c50"]
+CLOUDS = ["19283a", "324965", "526f8b", "7b99b5", "aabdd2", "e3ebf5"]
+RAIN = ["00a3e0", "005588", "ffaa00", "c10000", "ff77ff"]
+
+
+@lru_cache(maxsize=8)
+def observations(lat, lon, z, quarter):
+    # A 9 by 5 grid in the same projection as the map. One request supplies both layers.
+    x, y = world(lat, lon, z)
+    size = 256 * (1 << z)
+    points = []
+    for j in range(5):
+        for i in range(9):
+            north = math.degrees(
+                math.atan(math.sinh(math.pi * (1 - 2 * (y + 72 * (j - 2)) / size)))
+            )
+            east = ((x + 64 * (i - 4)) / size * 360) % 360 - 180
+            points.append((north, east))
+    rows = get(
+        "https://api.open-meteo.com/v1/forecast",
+        latitude=",".join(f"{a:.5f}" for a, b in points),
+        longitude=",".join(f"{b:.5f}" for a, b in points),
+        current="temperature_2m,cloud_cover",
+        timeformat="unixtime",
+        forecast_days=1,
+    )
+    if len(rows) != len(points):
+        raise ValueError("Incomplete area forecast")
+    return [r["current"] for r in rows]
+
+
+def overlay(cr, rows, mode, unit):
+    temp = mode == "Temperature"
+    values = [r["temperature_2m" if temp else "cloud_cover"] for r in rows]
+    if temp and unit == "F":
+        values = [v * 1.8 + 32 for v in values]
+    if temp:
+        # Keep a minimum range so a nearly uniform field doesn't exaggerate differences.
+        mid = (min(values) + max(values)) / 2
+        span = max(10 if unit == "F" else 6, max(values) - min(values))
+        lo, hi = math.floor(mid - span / 2), math.ceil(mid + span / 2)
+    else:
+        lo, hi = 0, 100
+    inks = TEMPERATURE if temp else CLOUDS
+    grid = cairo.ImageSurface(cairo.FORMAT_RGB24, 9, 5)
+    pen = cairo.Context(grid)
+    for i, value in enumerate(values):
+        t = max(0, min(1, (value - lo) / (hi - lo))) * (len(inks) - 1)
+        k = min(int(t), len(inks) - 2)
+        a, b = inks[k : k + 2]
+        pen.set_source_rgb(
+            *[
+                (
+                    int(a[q : q + 2], 16) * (1 - (t - k))
+                    + int(b[q : q + 2], 16) * (t - k)
+                )
+                / 255
+                for q in (0, 2, 4)
+            ]
+        )
+        pen.rectangle(i % 9, i // 9, 1, 1)
+        pen.fill()
+    cr.save()
+    cr.translate(-32, -36)
+    cr.scale(64, 72)
+    cr.set_source_surface(grid)
+    cr.get_source().set_extend(cairo.EXTEND_PAD)
+    cr.get_source().set_filter(cairo.FILTER_BILINEAR)
+    cr.set_operator(cairo.OPERATOR_SCREEN)
+    cr.paint_with_alpha(0.66)
+    cr.restore()
+    # Keep the center label clear of the location reticle and city name.
+    cr.select_font_face(
+        "IBM Plex Mono", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD
+    )
+    cr.set_font_size(12)
+    for j in (1, 2, 3):
+        for i in (1, 4, 7):
+            text = number(values[j * 9 + i], "°" if temp else "%")
+            width = cr.text_extents(text).x_advance
+            x, y = 64 * i, 72 * j + (26 if (i, j) == (4, 2) else 0)
+            cr.set_source_rgba(0.04, 0.06, 0.08, 0.85)
+            cr.rectangle(x - width / 2 - 4, y - 9, width + 8, 18)
+            cr.fill()
+            color(cr, "ffffff")
+            cr.move_to(x - width / 2, y + 4)
+            cr.show_text(text)
+    suffix = "°" + unit if temp else "%"
+    return min(r["time"] for r in rows), (str(lo) + suffix, str(hi) + suffix, inks)
+
+
+def mapped(lat, lon, z, mode, unit):
     # Both sources are Web Mercator. RainViewer provides double-density
     # 512px tiles at level 7. Project those onto the same world as the base.
     canvas = cairo.ImageSurface(cairo.FORMAT_ARGB32, 512, 288)
@@ -454,6 +546,10 @@ def mapped(lat, lon, z):
     cr.set_source_rgb(0.06, 0.09, 0.12)
     cr.paint()
     cr.restore()
+    if mode != "Rain":
+        rows = observations(lat, lon, z, int(time.time() / 900))
+        stamp, legend = overlay(cr, rows, mode, unit)
+        return canvas, stamp, legend
     try:
         frames = json.loads(
             download("https://api.rainviewer.com/public/weather-maps.json")
@@ -468,12 +564,15 @@ def mapped(lat, lon, z):
 
         cr.push_group()
         layer(7, radar)
+        radar_image = cr.get_group_target()
+        radar_image.flush()
+        has_echo = any(radar_image.get_data())
         cr.pop_group_to_source()
         cr.paint_with_alpha(0.8)
         stamp = frame["time"]
     except Exception:
         stamp = None
-    return canvas, stamp
+    return canvas, stamp, ("Light", "Heavy", RAIN) if stamp and has_echo else None
 
 
 class Radar:
@@ -481,7 +580,14 @@ class Radar:
         self.widget = box(True, 9, "card")
         top = box()
         self.widget.append(top)
-        self.title = label(top, "Loading…", "micro", True)
+        self.mode = "Temperature"
+        self.tabs = {}
+        for name in ("Temperature", "Clouds", "Rain"):
+            button = Gtk.Button(label=name)
+            button.connect("clicked", self.switch, name)
+            top.append(button)
+            self.tabs[name] = button
+        self.title = label(top, "Loading…", "micro", True, 1)
         self.zoom = 8
         self.point = None
         self.generation = 0
@@ -494,34 +600,53 @@ class Radar:
             top.append(b)
         self.area = art(1, 274, self.paint)
         self.widget.append(self.area)
-        legend = box(False, 6)
-        label(legend, "Light", "dim")
-        for ink in ["00a3e0", "005588", "ffaa00", "c10000", "ff77ff"]:
+        self.legend = box(False, 5)
+        self.widget.append(self.legend)
+        self.source = label(self.widget, "", "micro", True)
+
+    def switch(self, _, mode):
+        if mode != self.mode:
+            self.mode = mode
+            self.update(*self.point)
+
+    def scale(self, low, high, inks):
+        while child := self.legend.get_first_child():
+            self.legend.remove(child)
+        label(self.legend, low, "micro")
+        for ink in inks:
 
             def swatch(cr, w, h, c=ink):
                 color(cr, c)
-                cr.rectangle(0, h / 2 - 4, w, 8)
+                cr.rectangle(0, h / 2 - 3, w, 6)
                 cr.fill()
 
-            legend.append(art(16, 10, swatch))
-        label(legend, "Heavy", "dim")
-        self.widget.append(legend)
-        label(
-            legend,
-            "RainViewer  ·  © OpenStreetMap contributors",
-            "dim",
-            True,
-            1,
-        )
+            bar = art(10, 10, swatch)
+            bar.set_hexpand(True)
+            self.legend.append(bar)
+        label(self.legend, high, "micro")
 
     def change(self, _, delta):
         self.zoom = max(7, min(10, self.zoom + delta))
         self.update(*self.point)
 
-    def update(self, lat, lon, zone, fmt):
+    def update(self, lat, lon, zone, fmt, unit):
         self.generation += 1
         generation = self.generation
-        self.point = (lat, lon, zone, fmt)
+        self.point = (lat, lon, zone, fmt, unit)
+        mode = self.mode
+        for name, button in self.tabs.items():
+            if name == mode:
+                button.add_css_class("active")
+            else:
+                button.remove_css_class("active")
+        self.legend.hide()
+        source = (
+            "RainViewer radar"
+            if mode == "Rain"
+            else "Open-Meteo · estimated "
+            + ("cloud cover" if mode == "Clouds" else "air temperature")
+        )
+        self.source.set_text(source + "   /   © OpenStreetMap contributors")
         z = self.zoom
         self.buttons[0].set_sensitive(z > 7)
         self.buttons[1].set_sensitive(z < 10)
@@ -531,16 +656,23 @@ class Radar:
 
         def work():
             try:
-                image, stamp = mapped(lat, lon, z)
+                image, stamp, legend = mapped(lat, lon, z, mode, unit)
             except Exception:
-                image, stamp = None, None
-            GLib.idle_add(ready, image, stamp)
+                image, stamp, legend = None, None, None
+            GLib.idle_add(ready, image, stamp, legend)
 
-        def ready(image, stamp):
+        def ready(image, stamp, legend):
             if generation != self.generation:
                 return
             self.image = image
             if stamp:
+                if legend:
+                    self.scale(*legend)
+                    self.legend.show()
+                else:
+                    self.source.set_text(
+                        "No radar echoes  ·  RainViewer  /  © OpenStreetMap contributors"
+                    )
                 local = dt.datetime.fromtimestamp(stamp, ZoneInfo(zone))
                 status = (
                     ("STALE  ·  " if time.time() - stamp > 1800 else "")
@@ -549,7 +681,7 @@ class Radar:
                 )
             else:
                 status = "Radar unavailable" if image else "Map unavailable"
-            self.title.set_text("Radar frame    " + status)
+            self.title.set_text(status)
             self.area.queue_draw()
 
         threading.Thread(target=work, daemon=True).start()
@@ -864,6 +996,7 @@ class Panel:
             self.data["longitude"],
             self.data["timezone"],
             self.fmt,
+            self.unit,
         )
         self.render()
 
@@ -976,7 +1109,7 @@ class Panel:
             self.radar.widget.get_parent().remove(self.radar.widget)
         rack(
             root,
-            "RADAR",
+            "WEATHER MAP",
             f"{self.data['latitude']:.2f}°  {self.data['longitude']:.2f}°",
             self.radar.widget,
             self.folded,
