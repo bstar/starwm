@@ -50,7 +50,6 @@ const HANDLE_H: i32 = 76;
 /// How tall the rail of icons under an edge's docked programs is.
 const RAIL: i32 = 40;
 const RAIL_STRIP: i32 = 7;
-const RAIL_RED: u32 = 0xffff6388; // Playtronics Cherry
 const FOCUS_LENGTH: i32 = 76;
 /// How long a docked program takes to slide away or back, in milliseconds.
 const SLIDE: u64 = 200;
@@ -835,7 +834,7 @@ fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str
     let mut cv = Cv::new(w, height, s);
     if height == RAIL_STRIP {
         // Only the bottom three pixels are visible. The full strip accepts hover.
-        cv.fill(0.0, (height - 3) as f32, wf, 3.0, RAIL_RED);
+        cv.fill(0.0, (height - 3) as f32, wf, 3.0, p.acc);
         return (cv, Vec::new());
     }
     cv.fill(0.0, 0.0, wf, h, p.panel);
@@ -4948,6 +4947,19 @@ mod tests {
     }
 
     #[test]
+    fn panel_hotspots_use_the_exact_palette_accent() {
+        for p in palette::PALETTES.iter() {
+            for edge in [ctl::Edge::Left, ctl::Edge::Right] {
+                let (w, h) = rail_size(3, 0);
+                let (cv, _) = draw_rail(p, 1., w, edge, &[], None, false, h);
+                let strip = (w * (h - 3)) as usize;
+                assert!(cv.px[..strip].iter().all(|&pixel| pixel == 0));
+                assert!(cv.px[strip..].iter().all(|&pixel| pixel == p.acc));
+            }
+        }
+    }
+
+    #[test]
     fn collapsed_rails_have_no_hidden_icon_targets() {
         let p = palette::PALETTES[0];
         for edge in [ctl::Edge::Left, ctl::Edge::Right] {
@@ -4960,7 +4972,7 @@ mod tests {
                 if height == RAIL_STRIP {
                     for (i, pixel) in cv.px.iter().enumerate() {
                         let on_edge = i / 76 >= 4;
-                        assert_eq!(*pixel, if on_edge { 0xffff6388 } else { 0 });
+                        assert_eq!(*pixel, if on_edge { p.acc } else { 0 });
                     }
                 }
             }
