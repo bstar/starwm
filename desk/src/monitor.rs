@@ -239,9 +239,8 @@ pub fn bar(cv: &mut Cv, p: &Palette, b: &Bar, right: f32, available: f32, zones:
     if v.gpu.is_some() {
         slots.push(2);
     }
-    slots.extend([3, 4]);
     const TEMP_SPACE: f32 = 44.;
-    let temps = [v.cpu_temp, None, v.gpu_temp, None, None];
+    let temps = [v.cpu_temp, None, v.gpu_temp];
     let count = slots.len().min((available / 68.) as usize);
     if count == 0 {
         return right;
@@ -254,19 +253,13 @@ pub fn bar(cv: &mut Cv, p: &Palette, b: &Bar, right: f32, available: f32, zones:
     if b.hover == Some(Act::Monitor) || b.monitor_open {
         cv.rrect(left - 5., 4., right - left + 6., 28., 5., p.raise);
     }
-    let labels = ["CPU", "RAM", "GPU", "↓", "↑"];
+    let labels = ["CPU", "RAM", "GPU"];
     for (j, &i) in slots[..count].iter().enumerate() {
         if j > 0 {
             cv.vline(x - 5., 11., 14., p.line);
         }
-        let value = v.values()[i];
-        let text = if i < 3 {
-            pct(value)
-        } else {
-            rate(value).replace("iB/s", "").replace(" B/s", "B").replace(' ', "")
-        };
-        let (size, dx, baseline) = if i < 3 { (10., 3., 22.) } else { (16., 6., 24.) };
-        cv.text(Font::MonoMedium, size, x + dx, baseline, labels[i], colors[i]);
+        let text = pct(v.values()[i]);
+        cv.text(Font::MonoMedium, 10., x + 3., 22., labels[i], colors[i]);
         cv.text_right(Font::MonoMedium, 12., x + 56., 22.5, &text, p.fg);
         if let Some(t) = temps[i].filter(|_| show_temps) {
             let [cool, warm, hot] = if p.fg & 255 < p.panel & 255 {
