@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=STARVPN Transfers
+Comment=Open a torrent inside the private WireGuard session
+Exec=starvpn add %u
+Icon=folder-download
+Terminal=false
+NoDisplay=true
+MimeType=application/x-bittorrent;x-scheme-handler/magnet;

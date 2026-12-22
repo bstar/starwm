@@ -2,7 +2,9 @@
 """Private WireGuard network for CLI transfers. Usage: starvpn [on|off|status|region NAME|add FILE.torrent|add MAGNET]."""
 
 import configparser, os, socket, subprocess, threading, select, sys, time, json, fcntl, ipaddress
+import http.client, base64, re
 from pathlib import Path
+from urllib.parse import urlparse, unquote
 
 os.umask(0o077)
 base = Path.home() / ".local/share/privado-cli"
@@ -98,6 +100,126 @@ def counters():
     return time.monotonic(), int(fields[1]), int(fields[9])
 
 
+inbox = base / "inbox"
+inbox.mkdir(exist_ok=True)
+client_dir = base / "transmission"
+fields = "id hashString name status metadataPercentComplete percentDone leftUntilDone sizeWhenDone rateDownload rateUpload eta peersConnected peersSendingToUs errorString files fileStats".split()
+
+
+class Client:
+    def __init__(self):
+        self.token = ""
+        self.http = http.client.HTTPConnection("127.0.0.1", 9091, timeout=3)
+
+    def call(self, method, **args):
+        for _ in range(2):
+            self.http.request(
+                "POST",
+                "/transmission/rpc",
+                json.dumps(dict(method=method, arguments=args)),
+                {"X-Transmission-Session-Id": self.token},
+            )
+            r = self.http.getresponse()
+            data = r.read()
+            if r.status == 409:
+                self.token = r.getheader("X-Transmission-Session-Id")
+                continue
+            result = json.loads(data)
+            if result["result"] != "success":
+                raise ValueError(result["result"])
+            return result["arguments"]
+        raise ConnectionError("Transmission unavailable")
+
+    def apply(self, cmd):
+        op, *args = cmd
+        if op == "add":
+            src = args[0]
+            if src.startswith("magnet:"):
+                return self.call("torrent-add", filename=src)
+            return self.call(
+                "torrent-add",
+                metainfo=base64.b64encode(Path(src).read_bytes()).decode(),
+            )
+        key = args[0]
+        if op in ("pause", "resume", "verify"):
+            return self.call(
+                "torrent-" + dict(pause="stop", resume="start", verify="verify")[op],
+                ids=[key],
+            )
+        idx = int(args[1])
+        if op == "skip":
+            stats = self.call("torrent-get", ids=[key], fields=["fileStats"])[
+                "torrents"
+            ][0]["fileStats"]
+            if not any(f["wanted"] for i, f in enumerate(stats) if i != idx):
+                raise ValueError("Keep one file selected")
+            return self.call("torrent-set", ids=[key], **{"files-unwanted": [idx]})
+        if op in ("high", "normal", "low"):
+            return self.call(
+                "torrent-set",
+                ids=[key],
+                **{"files-wanted": [idx], "priority-" + op: [idx]},
+            )
+        raise ValueError("Unknown action")
+
+    def snapshot(self):
+        items = []
+        for t in self.call("torrent-get", fields=fields)["torrents"]:
+            if (
+                t["metadataPercentComplete"] == 1
+                and not t["leftUntilDone"]
+                and t["status"] not in (1, 2)
+            ):
+                if t["status"] in (5, 6):
+                    self.call("torrent-stop", ids=[t["hashString"]])
+                continue
+            files = t.pop("files")
+            stats = t.pop("fileStats")
+            t["files"] = [
+                dict(
+                    name=f["name"],
+                    size=f["length"],
+                    done=f["bytesCompleted"],
+                    priority=s["priority"] if s["wanted"] else -2,
+                )
+                for f, s in zip(files, stats)
+            ]
+            items.append(t)
+        return sorted(items, key=lambda t: t["id"])
+
+
+def launch():
+    client_dir.mkdir(exist_ok=True)
+    settings = client_dir / "settings.json"
+    if not settings.exists():
+        write(
+            settings,
+            json.dumps(
+                {"rename-partial-files": False, "lpd-enabled": False, "umask": 63}
+            ),
+        )
+    return subprocess.Popen(
+        [
+            "transmission-daemon",
+            "-f",
+            "-g",
+            str(client_dir),
+            "-w",
+            str(Path.home() / "Downloads"),
+            "-M",
+            "-r",
+            "127.0.0.1",
+            "-gsr",
+            "0",
+            "--no-incomplete-dir",
+        ]
+    )
+
+
+def enqueue(cmd):
+    write(inbox / (str(time.time_ns()) + ".json"), json.dumps(cmd))
+
+
 def serve():
     cfg = configparser.ConfigParser()
     cfg.read(base / (region + ".conf"))
@@ -118,8 +240,11 @@ def serve():
     tunnel()
     prev, rx, tx = counters()
     next_probe = 0
-    client = None
-    result = "Idle"
+    daemon = None
+    client = Client()
+    items = []
+    error = ""
+    retries = 0
     while True:
         if time.monotonic() >= next_probe:
             try:
@@ -127,31 +252,36 @@ def serve():
             except OSError:
                 latency = None
             next_probe = time.monotonic() + (10 if latency is not None else 2)
-        if client and client.poll() is not None:
-            result = "Complete" if client.returncode == 0 else "Transfer failed"
-            if not client.returncode:
-                job.unlink(missing_ok=True)
-            client = None
-        if (
-            not client
-            and job.exists()
-            and result != "Transfer failed"
-            and latency is not None
-        ):
-            client = subprocess.Popen(
-                [
-                    "aria2c",
-                    "--interface=wg0",
-                    "--disable-ipv6=true",
-                    "--seed-time=0",
-                    "--check-integrity=true",
-                    "--file-allocation=none",
-                    "--dir=" + str(Path.home() / "Downloads"),
-                    "--",
-                    job.read_text(),
-                ]
-            )
-            result = "Downloading"
+        if daemon is None and latency is not None:
+            daemon = launch()
+        if daemon is not None:
+            if daemon.poll() is not None:
+                raise RuntimeError("Transmission stopped")
+            try:
+                for path in [job, *sorted(inbox.glob("*.json"))]:
+                    if not path.exists():
+                        continue
+                    try:
+                        cmd = (
+                            ["add", path.read_text()]
+                            if path == job
+                            else json.loads(path.read_text())
+                        )
+                        client.apply(cmd)
+                        error = ""
+                    except (ValueError, IndexError, FileNotFoundError) as exc:
+                        error = str(exc)[:90]
+                        print("Torrent action failed:", error, flush=True)
+                        if path == job:
+                            raise
+                    path.unlink()
+                items = client.snapshot()
+                retries = 0
+            except (ConnectionError, http.client.HTTPException, TimeoutError):
+                client = Client()
+                retries += 1
+                if retries > 10:
+                    raise
         time.sleep(1)
         now, r, t = counters()
         report(
@@ -159,7 +289,13 @@ def serve():
             ms=latency,
             down=round((r - rx) / (now - prev)),
             up=round((t - tx) / (now - prev)),
-            job=result,
+            job="Downloading"
+            if any(t["status"] == 4 for t in items)
+            else "Paused"
+            if items
+            else "Idle",
+            torrents=items,
+            torrentError=error,
         )
         prev, rx, tx = now, r, t
 
@@ -184,6 +320,23 @@ def control(args):
             ).returncode
             == 0
         )
+        if len(args) in (2, 3) and args[0] in (
+            "pause",
+            "resume",
+            "verify",
+            "high",
+            "normal",
+            "low",
+            "skip",
+        ):
+            if not re.fullmatch("[a-f0-9]{40}", args[1]) or not active:
+                sys.exit("Invalid or offline transfer")
+            if args[0] not in ("pause", "resume", "verify") and (
+                len(args) != 3 or not args[2].isdigit()
+            ):
+                sys.exit("Missing file index")
+            enqueue(args)
+            return
         if len(args) == 2 and args[0] == "region" and args[1] in regions:
             if not (base / (args[1] + ".conf")).is_file():
                 sys.exit("Missing region profile")
@@ -199,13 +352,13 @@ def control(args):
             return report("Off")
         elif len(args) == 2 and args[0] == "add":
             source = args[1]
-            if not source.startswith("magnet:?xt=urn:btih:"):
+            if source.startswith("file://"):
+                source = unquote(urlparse(source).path)
+            if not source.startswith("magnet:?"):
                 source = str(Path(source).resolve(strict=True))
                 if not source.endswith(".torrent"):
                     sys.exit("Expected torrent file")
-            if job.exists() and job.read_text() != source:
-                sys.exit("A transfer is pending")
-            write(job, source)
+            enqueue(["add", source])
             if active:
                 return
         elif args == ["on"]:
@@ -223,7 +376,7 @@ def control(args):
                 "nix",
                 "shell",
                 "nixpkgs#wireguard-tools",
-                "nixpkgs#aria2",
+                "nixpkgs#transmission_4",
                 "-c",
                 "unshare",
                 "-Ur",
@@ -240,4 +393,5 @@ region = (
 )
 if region not in regions:
     sys.exit("Invalid region")
-control(sys.argv[1:] or ["status"])
+if __name__ == "__main__":
+    control(sys.argv[1:] or ["status"])
