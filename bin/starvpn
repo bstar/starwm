@@ -1,0 +1,243 @@
+#!/usr/bin/python3 -B
+"""Private WireGuard network for CLI transfers. Usage: starvpn [on|off|status|region NAME|add FILE.torrent|add MAGNET]."""
+
+import configparser, os, socket, subprocess, threading, select, sys, time, json, fcntl, ipaddress
+from pathlib import Path
+
+os.umask(0o077)
+base = Path.home() / ".local/share/privado-cli"
+base.mkdir(mode=0o700, parents=True, exist_ok=True)
+status = base / "status"
+job = base / "job"
+unit = "starvpn.service"
+regions = ("atlanta", "new-york", "los-angeles", "london")
+
+
+def write(path, text):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def report(state, **info):
+    write(status, json.dumps(dict(state=state, region=region, **info)))
+
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, **kwargs)
+
+
+def tunnel():
+    cfg = configparser.ConfigParser()
+    cfg.read(base / (region + ".conf"))
+    peer = cfg["Peer"]
+    # Only this connected UDP socket can reach the host network. Never inherit it in clients.
+    host, port = peer["Endpoint"].split(":")
+    outer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    outer.connect((host, int(port)))
+    os.unshare(os.CLONE_NEWNET | os.CLONE_NEWNS)
+    run("mount", "--make-rprivate", "/")
+    run("mount", "--bind", str(base / "dns"), "/etc/resolv.conf")
+    run("mount", "--bind", str(base / "nss"), "/etc/nsswitch.conf")
+    run("ip", "link", "set", "lo", "up")
+    inside = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    inside.bind(("127.0.0.1", 51821))
+    inside.connect(("127.0.0.1", 51822))
+
+    def relay():
+        while True:
+            for sock in select.select([outer, inside], [], [])[0]:
+                try:
+                    (inside if sock is outer else outer).send(sock.recv(65535))
+                except OSError:
+                    pass
+
+    threading.Thread(target=relay, daemon=True).start()
+    run("ip", "link", "add", "wg0", "type", "wireguard")
+    run(
+        "wg",
+        "set",
+        "wg0",
+        "listen-port",
+        "51822",
+        "private-key",
+        "/dev/stdin",
+        "peer",
+        peer["PublicKey"],
+        "endpoint",
+        "127.0.0.1:51821",
+        "allowed-ips",
+        "0.0.0.0/0",
+        input=(cfg["Interface"]["PrivateKey"] + "\n").encode(),
+    )
+    run("ip", "addr", "add", cfg["Interface"]["Address"], "dev", "wg0")
+    run("ip", "link", "set", "wg0", "mtu", "1380", "up")
+    run("ip", "route", "add", "default", "dev", "wg0")
+    run("ip", "link", "set", "wg0", "down")
+    if (
+        subprocess.run(
+            ["ip", "route", "get", "1.1.1.1"], stderr=subprocess.DEVNULL
+        ).returncode
+        == 0
+    ):
+        raise RuntimeError("Unexpected route")
+    run("ip", "link", "set", "wg0", "up")
+    run("ip", "route", "replace", "default", "dev", "wg0")
+
+
+def probe():
+    start = time.monotonic()
+    with socket.create_connection(("1.1.1.1", 443), timeout=3):
+        return round((time.monotonic() - start) * 1000)
+
+
+def counters():
+    fields = next(
+        l for l in Path("/proc/net/dev").read_text().splitlines() if "wg0:" in l
+    ).split()
+    return time.monotonic(), int(fields[1]), int(fields[9])
+
+
+def serve():
+    cfg = configparser.ConfigParser()
+    cfg.read(base / (region + ".conf"))
+    write(
+        base / "dns",
+        "".join(
+            "nameserver " + str(ipaddress.ip_address(x.strip())) + "\n"
+            for x in cfg["Interface"]["DNS"].split(",")
+        ),
+    )
+    write(
+        base / "nss",
+        "".join(
+            "hosts: files dns\n" if line.startswith("hosts:") else line
+            for line in Path("/etc/nsswitch.conf").read_text().splitlines(True)
+        ),
+    )
+    tunnel()
+    prev, rx, tx = counters()
+    next_probe = 0
+    client = None
+    result = "Idle"
+    while True:
+        if time.monotonic() >= next_probe:
+            try:
+                latency = probe()
+            except OSError:
+                latency = None
+            next_probe = time.monotonic() + (10 if latency is not None else 2)
+        if client and client.poll() is not None:
+            result = "Complete" if client.returncode == 0 else "Transfer failed"
+            if not client.returncode:
+                job.unlink(missing_ok=True)
+            client = None
+        if (
+            not client
+            and job.exists()
+            and result != "Transfer failed"
+            and latency is not None
+        ):
+            client = subprocess.Popen(
+                [
+                    "aria2c",
+                    "--interface=wg0",
+                    "--disable-ipv6=true",
+                    "--seed-time=0",
+                    "--check-integrity=true",
+                    "--file-allocation=none",
+                    "--dir=" + str(Path.home() / "Downloads"),
+                    "--",
+                    job.read_text(),
+                ]
+            )
+            result = "Downloading"
+        time.sleep(1)
+        now, r, t = counters()
+        report(
+            "Connected" if latency is not None else "Unreachable",
+            ms=latency,
+            down=round((r - rx) / (now - prev)),
+            up=round((t - tx) / (now - prev)),
+            job=result,
+        )
+        prev, rx, tx = now, r, t
+
+
+def control(args):
+    global region
+    if args == ["status"]:
+        print(status.read_text() if status.exists() else "Off")
+        return
+    if args == ["serve"]:
+        try:
+            serve()
+        except Exception:
+            report("Failed")
+            raise
+        return
+    with (base / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        active = (
+            subprocess.run(
+                ["systemctl", "--user", "is-active", "--quiet", unit]
+            ).returncode
+            == 0
+        )
+        if len(args) == 2 and args[0] == "region" and args[1] in regions:
+            if not (base / (args[1] + ".conf")).is_file():
+                sys.exit("Missing region profile")
+            if active:
+                run("systemctl", "--user", "stop", unit)
+            region = args[1]
+            write(base / "region", region)
+            if not active:
+                return report("Off")
+        elif args == ["off"]:
+            if active:
+                run("systemctl", "--user", "stop", unit)
+            return report("Off")
+        elif len(args) == 2 and args[0] == "add":
+            source = args[1]
+            if not source.startswith("magnet:?xt=urn:btih:"):
+                source = str(Path(source).resolve(strict=True))
+                if not source.endswith(".torrent"):
+                    sys.exit("Expected torrent file")
+            if job.exists() and job.read_text() != source:
+                sys.exit("A transfer is pending")
+            write(job, source)
+            if active:
+                return
+        elif args == ["on"]:
+            if active:
+                return
+        else:
+            sys.exit(__doc__)
+        report("Connecting")
+        try:
+            run(
+                "systemd-run",
+                "--user",
+                "--collect",
+                "--unit=" + unit,
+                "nix",
+                "shell",
+                "nixpkgs#wireguard-tools",
+                "nixpkgs#aria2",
+                "-c",
+                "unshare",
+                "-Ur",
+                str(Path(__file__).resolve()),
+                "serve",
+            )
+        except Exception:
+            report("Failed")
+            raise
+
+
+region = (
+    (base / "region").read_text().strip() if (base / "region").exists() else regions[0]
+)
+if region not in regions:
+    sys.exit("Invalid region")
+control(sys.argv[1:] or ["status"])
