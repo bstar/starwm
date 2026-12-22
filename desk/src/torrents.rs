@@ -50,6 +50,24 @@ fn eta(t: &Value) -> String {
 fn pct(t: &Value) -> f32 {
     t["percentDone"].as_f64().unwrap_or(0.).clamp(0., 1.) as f32
 }
+// Weight simultaneous transfers by selected bytes. Metadata has no known size yet.
+pub fn progress(items: &[Value]) -> Option<f32> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut total = 0.;
+    let mut done = 0.;
+    for t in items {
+        let bytes = n(&t["sizeWhenDone"]) as f64;
+        total += bytes;
+        done += bytes * pct(t) as f64;
+    }
+    Some(if total > 0. {
+        (done / total) as f32
+    } else {
+        pct(&items[0])
+    })
+}
 pub fn bar(
     cv: &mut Cv,
     p: &Palette,
@@ -58,31 +76,64 @@ pub fn bar(
     hover: bool,
     zones: &mut Vec<Zone>,
 ) -> f32 {
-    let x = right - 84.;
+    let x = right - 42.;
     if hover {
-        cv.rrect(x, 5., 78., 26., 5., p.raise);
+        cv.rrect(x, 5., 34., 26., 5., p.raise);
     }
-    let t = &items[0];
-    let label = if items.len() > 1 {
-        format!("{} DL", items.len())
-    } else if n(&t["status"]) == 0 {
-        "HOLD".into()
-    } else if t["files"].as_array().is_none_or(Vec::is_empty) {
-        "META".into()
-    } else {
-        format!("{:.0}%", 100. * pct(t))
-    };
-    cv.fill(x + 13., 10., 2., 9., p.mint());
-    for i in 0..5 {
-        let d = i as f32;
-        cv.fill(x + 9. + d, 15. + d, 10. - 2. * d, 1., p.mint());
+    let (cx, cy) = (x + 17., 18.);
+    let radius = 9. * cv.s;
+    let (ox, oy) = ((cx * cv.s).round(), (cy * cv.s).round());
+    let waterline = oy + radius - 2. * radius * progress(items).unwrap_or_default();
+    // Blend the boundary row as it rises, including on fractional-scale outputs.
+    for row in ((oy - radius).floor() as i32).max(0)..((oy + radius).ceil() as i32).min(cv.h) {
+        let dy = row as f32 + 0.5 - oy;
+        let fill = ((row as f32 + 1. - waterline).clamp(0., 1.) * 255.).round() as u32;
+        let ink = palette::mix(0xffffff, p.acc, fill);
+        for col in ((ox - radius).floor() as i32).max(0)..((ox + radius).ceil() as i32).min(cv.w) {
+            let dx = col as f32 + 0.5 - ox;
+            let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.);
+            let pixel = &mut cv.px[(row * cv.w + col) as usize];
+            *pixel = 0xff000000 | palette::mix(*pixel, ink, (coverage * 255.).round() as u32);
+        }
     }
-    cv.hline(x + 8., 23., 12., p.mint());
-    cv.text(Font::MonoMedium, 12., x + 28., 21., &label, p.fg);
-    cv.fill(x + 28., 25., 42., 2., p.line);
-    cv.fill(x + 28., 25., 42. * pct(t), 2., p.mint());
-    zones.push(((x, 0., 78., BAR as f32), Act::Torrents));
+    let tip = (cx, cy + 4.);
+    cv.stroke(
+        &[
+            ((cx, cy - 4.), tip),
+            ((cx - 3.5, cy + 0.5), tip),
+            ((cx + 3.5, cy + 0.5), tip),
+        ],
+        2.,
+        p.panel,
+    );
+    zones.push(((x, 0., 34., BAR as f32), Act::Torrents));
     x
+}
+#[test]
+fn progress_fills_from_bottom() {
+    let p = palette::PALETTES[3];
+    assert_eq!(progress(&[]), None);
+    assert_eq!(
+        progress(&[
+            serde_json::json!({"sizeWhenDone":1,"percentDone":1}),
+            serde_json::json!({"sizeWhenDone":3,"percentDone":0})
+        ]),
+        Some(0.25)
+    );
+    for scale in [1., 1.25, 2.] {
+        for fraction in [0., 0.5, 1.] {
+            let mut cv = Cv::new(42, 36, scale);
+            let data = [serde_json::json!({"percentDone":fraction})];
+            bar(&mut cv, &p, 42., &data, false, &mut vec![]);
+            for (y, filled) in [(14., fraction == 1.), (22., fraction > 0.)] {
+                let idx = (y * scale) as usize * cv.w as usize + (12. * scale) as usize;
+                assert_eq!(
+                    cv.px[idx] & 0xffffff,
+                    if filled { p.acc & 0xffffff } else { 0xffffff }
+                );
+            }
+        }
+    }
 }
 fn button(
     cv: &mut Cv,

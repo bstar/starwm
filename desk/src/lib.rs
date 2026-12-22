@@ -1336,7 +1336,7 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
     right -= 4.0;
     cv.vline(right, 10.0, 16.0, p.line);
     right -= 14.0;
-    right = monitor::bar(&mut cv, p, b, right, right - x - if b.transfers.is_empty() { 182. } else { 266. }, &mut zones);
+    right = monitor::bar(&mut cv, p, b, right, right - x - if b.transfers.is_empty() { 182. } else { 224. }, &mut zones);
     if right - x >= 48. {
         let act = Act::Audio(p.acc & 0xffffff);
         cv.vline(right, 10., 16., p.line);
@@ -1356,7 +1356,7 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
     if right - x >= 62. {
         right = vpn::bar(&mut cv, p, right, b.vpn, b.hover == Some(Act::Vpn), &mut zones);
     }
-    if !b.transfers.is_empty() && right - x >= 84. {
+    if !b.transfers.is_empty() && right - x >= 42. {
         right = torrents::bar(&mut cv, p, right, b.transfers, b.hover == Some(Act::Torrents), &mut zones);
     }
     if let Some(title) = b.focus {
@@ -3101,7 +3101,7 @@ impl Ext for State {
                 "{sw}|{s}|{:?}|{}|{occupied:?}|{focused:?}|{:?}|{:?}|{hover:?}|{:?}|{}",
                 mode_label,
                 workspace,
-                (d.stats.revision, d.vpn.state(), d.vpn.items().len(), d.vpn.items().first().map(|t| (&t["status"], &t["percentDone"]))),
+                (d.stats.revision, d.vpn.state(), torrents::progress(d.vpn.items())),
                 d.clock,
                 (d.menu_open, d.menu_kind, d.menu_output),
                 pal.acc ^ pal.panel ^ pal.fg
