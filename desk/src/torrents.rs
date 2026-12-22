@@ -68,6 +68,26 @@ pub fn progress(items: &[Value]) -> Option<f32> {
         pct(&items[0])
     })
 }
+// Increase chroma while preserving the theme hue and brightest channel.
+fn completed(accent: u32) -> u32 {
+    let [_, r, g, b] = accent.to_be_bytes();
+    let peak = r.max(g).max(b);
+    let span = peak - r.min(g).min(b);
+    if span == 0 {
+        return accent;
+    }
+    let target = span
+        .max(peak.saturating_sub(64))
+        .min(span.saturating_mul(3));
+    let channel = |v: u8| peak - (u16::from(peak - v) * u16::from(target) / u16::from(span)) as u8;
+    u32::from_be_bytes([255, channel(r), channel(g), channel(b)])
+}
+#[test]
+fn accent_keeps_hue_and_neutrals() {
+    assert_eq!(completed(0xffffa3b7), 0xffff406a);
+    assert_eq!(completed(0xffaaaaaa), 0xffaaaaaa);
+    assert_eq!(completed(0xff00ffff), 0xff00ffff);
+}
 pub fn bar(
     cv: &mut Cv,
     p: &Palette,
@@ -84,6 +104,7 @@ pub fn bar(
     let unit = cv.s * 0.75;
     let left = (x + 8.) * cv.s;
     let top = 9. * cv.s;
+    let accent = completed(p.acc);
     let level = 23. - 20. * progress(items).unwrap_or_default();
     // Sample both the angled edges and the moving fill at fractional scales.
     for row in (top.floor() as i32).max(0)..((top + 24. * unit).ceil() as i32).min(cv.h) {
@@ -108,7 +129,7 @@ pub fn bar(
                 }
             }
             if covered > 0 {
-                let ink = palette::mix(0xffffff, p.acc, 255 * colored / covered);
+                let ink = palette::mix(0xffffff, accent, 255 * colored / covered);
                 let pixel = &mut cv.px[(row * cv.w + col) as usize];
                 *pixel = 0xff000000 | palette::mix(*pixel, ink, 255 * covered / 16);
             }
@@ -141,7 +162,11 @@ fn progress_fills_from_bottom() {
                 let idx = (y * scale) as usize * cv.w as usize + (x * scale) as usize;
                 assert_eq!(
                     cv.px[idx] & 0xffffff,
-                    if filled { p.acc & 0xffffff } else { 0xffffff }
+                    if filled {
+                        completed(p.acc) & 0xffffff
+                    } else {
+                        0xffffff
+                    }
                 );
             }
         }
@@ -215,7 +240,7 @@ pub fn details(
         } else {
             "VPN  /  BLOCKED".into()
         },
-        if online { p.mint() } else { p.peach() },
+        if online { vpn::ACTIVE } else { p.peach() },
     );
     let title = fit(
         Font::Sans,
@@ -277,11 +302,11 @@ pub fn details(
         442.,
         84.,
         &format!("{:.1}%", 100. * pct(t)),
-        p.mint(),
+        completed(p.acc),
     );
     cv.rrect(18., 94., 424., 6., 3., p.raise);
     if pct(t) > 0. {
-        cv.rrect(18., 94., (424. * pct(t)).max(6.), 6., 3., p.mint());
+        cv.rrect(18., 94., (424. * pct(t)).max(6.), 6., 3., completed(p.acc));
     }
     for (j, (label, value)) in [
         ("DOWN", format!("{}/s", size(n(&t["rateDownload"])))),

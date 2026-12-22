@@ -63,9 +63,11 @@ impl Vpn {
         self.data["state"].as_str().unwrap_or("Off")
     }
 }
+pub(super) const ACTIVE: u32 = 0xff39ed9f;
+
 fn ink(p: &Palette, state: &str) -> u32 {
     match state {
-        "Connected" => p.mint(),
+        "Connected" => ACTIVE,
         "Off" => p.dim,
         _ => p.peach(),
     }
