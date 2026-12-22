@@ -418,7 +418,7 @@ def tile(z, x, y):
 
 TEMPERATURE = ["535ab7", "2289bf", "159e9a", "a4913b", "da763b", "cf3c50"]
 CLOUDS = ["000000", "391278", "651abe", "902cff", "b14aff", "d68aff"]
-RAIN = ["639fcc", "00eaff", "2085ff", "ffdd36", "ff5631", "ff68ea"]
+RAIN = ["83c8df", "00d936", "ffe200", "ff9200", "ed2500", "df00d7"]
 
 
 @lru_cache(maxsize=8)
@@ -447,7 +447,89 @@ def observations(lat, lon, z, quarter):
     return [r["current"] for r in rows]
 
 
-def overlay(cr, rows, mode, unit, underlay=False):
+@lru_cache(maxsize=1)
+def geography():
+    return json.loads(MOON.with_name("region.json").read_text())
+
+
+def regional(lat, lon, z):
+    return (
+        25 <= lat <= 49
+        and -125 <= lon <= -67
+        and z <= 7
+        and MOON.with_name("region.json").exists()
+    )
+
+
+def atlas(cr, lat, lon, z, foreground, echo=None):
+    data = geography()
+    cx, cy = world(lat, lon, z)
+
+    def point(x, y):
+        a, b = world(y, x, z)
+        return a - cx + 256, b - cy + 144
+
+    cr.save()
+    if not foreground:
+        color(cr, "14547a")
+        cr.paint()
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+    for ring in data["rings"]:
+        cr.new_sub_path()
+        for x, y in ring:
+            cr.line_to(*point(x, y))
+        cr.close_path()
+    if not foreground:
+        color(cr, "24614f")
+        cr.fill()
+        cr.restore()
+        return
+    color(cr, "071b1a")
+    cr.set_line_width(1.45)
+    cr.stroke()
+    cr.select_font_face("DejaVu Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    cr.set_font_size(13)
+    taken = [(244, 132, 268, 156)]
+    if echo:
+        x, y = echo
+        taken.append((x - 10, y - 10, x + 10, y + 10))
+    for name, x, y in data["cities"]:
+        a, b = point(x, y)
+        if not (6 < a < 506 and 6 < b < 282):
+            continue
+        w = cr.text_extents(name).x_advance
+        for left, top in [
+            (a - w / 2, b - 21),
+            (a - w / 2, b + 7),
+            (a + 8, b - 7),
+            (a - w - 8, b - 7),
+        ]:
+            x0, y0, x1, y1 = (
+                min(left, a - 4) - 4,
+                min(top, b - 4) - 3,
+                max(left + w, a + 4) + 4,
+                max(top + 14, b + 4) + 3,
+            )
+            if x0 < 0 or y0 < 0 or x1 > 512 or y1 > 288:
+                continue
+            if any(x0 < r and x1 > l and y0 < d and y1 > u for l, u, r, d in taken):
+                continue
+            taken.append((x0, y0, x1, y1))
+            cr.arc(a, b, 2.8, 0, 2 * math.pi)
+            cr.move_to(left, top + 12)
+            cr.text_path(name)
+            cr.set_source_rgba(0, 0, 0, 0.85)
+            cr.set_line_width(2.6)
+            cr.stroke_preserve()
+            color(cr, "ffffff")
+            cr.fill()
+            break
+        if len(taken) >= 17:
+            break
+    cr.restore()
+
+
+def overlay(cr, rows, mode, unit, underlay=False, bands=False):
     temp = mode == "Temperature"
     values = [r["temperature_2m" if temp else "cloud_cover"] for r in rows]
     if temp and unit == "F":
@@ -460,6 +542,54 @@ def overlay(cr, rows, mode, unit, underlay=False):
     else:
         lo, hi = 0, 100
     inks = TEMPERATURE if temp else CLOUDS
+    if bands and not temp:
+        inks = ["24614f", *CLOUDS[1:]]
+    if bands and temp:
+        inks = [
+            "174782",
+            "127ebe",
+            "02965b",
+            "0cc83d",
+            "ffe000",
+            "ff9600",
+            "dd3000",
+            "980900",
+            "d500dc",
+        ]
+    suffix = "°" + unit if temp else "%"
+    result = min(r["time"] for r in rows), (str(lo) + suffix, str(hi) + suffix, inks)
+    if bands:
+        # Interpolate measurements before choosing discrete color bands.
+        field = cairo.ImageSurface(cairo.FORMAT_ARGB32, 512, 288)
+        pixels = field.get_data().cast("I")
+        palette = [0xFF000000 | int(c, 16) for c in inks]
+
+        def interpolate(samples, step):
+            # Cubic interpolation bounded by adjacent observations.
+            padded = [samples[0], *samples, samples[-1]]
+            for i in range(len(samples) - 1):
+                a, b, c, d = padded[i : i + 4]
+                low, high = sorted((b, c))
+                for n in range(step):
+                    t = n / step
+                    v = b + 0.5 * t * (
+                        (c - a)
+                        + t * ((2 * a - 5 * b + 4 * c - d) + t * (3 * (b - c) + d - a))
+                    )
+                    yield max(low, min(high, v))
+
+        columns = [interpolate(values[i::9], 72) for i in range(9)]
+        for y, row in enumerate(zip(*columns)):
+            for x, v in enumerate(interpolate(row, 64)):
+                k = min(len(inks) - 1, max(0, int((v - lo) / (hi - lo) * len(inks))))
+                if temp or k:
+                    pixels[y * 512 + x] = palette[k]
+        field.mark_dirty()
+        cr.save()
+        cr.set_source_surface(field)
+        cr.paint_with_alpha(0.82 if underlay else 1)
+        cr.restore()
+        return result
     grid = cairo.ImageSurface(cairo.FORMAT_RGB24, 9, 5)
     pen = cairo.Context(grid)
     for i, value in enumerate(values):
@@ -505,8 +635,7 @@ def overlay(cr, rows, mode, unit, underlay=False):
             color(cr, "ffffff")
             cr.move_to(x - width / 2, y + 4)
             cr.show_text(text)
-    suffix = "°" + unit if temp else "%"
-    return min(r["time"] for r in rows), (str(lo) + suffix, str(hi) + suffix, inks)
+    return result
 
 
 def radar_colors(surface, lat, z, unit):
@@ -546,12 +675,12 @@ def radar_colors(surface, lat, z, unit):
             nearest = (dist, dx, dy)
     surface.mark_dirty()
     if nearest is None and trace is None:
-        return "No radar echoes in view"
+        return "No radar echoes in view", None
     dist, dx, dy = nearest or trace
     kind = "Nearest echo" if nearest else "Faint trace"
     km = dist * 40075 * math.cos(math.radians(lat)) / (256 * (1 << z))
     if dist < 5:
-        return f"{kind} near center"
+        return f"{kind} near center", None
     if dist > 20:
         # Locate even a single radar pixel without enlarging its footprint.
         marker = cairo.Context(surface)
@@ -565,7 +694,7 @@ def radar_colors(surface, lat, z, unit):
     bearing = round(math.atan2(dx, -dy) * 4 / math.pi) % 8
     direction = "N NE E SE S SW W NW".split()[bearing]
     distance = number(km / 1.609344, " mi") if unit == "F" else number(km, " km")
-    return f"{kind}  ~{distance} {direction}"
+    return f"{kind}  ~{distance} {direction}", (256 + dx, 144 + dy)
 
 
 def mapped(lat, lon, z, mode, unit):
@@ -594,22 +723,28 @@ def mapped(lat, lon, z, mode, unit):
                 cr.fill()
                 cr.restore()
 
-    layer(z, tile)
-    # Reverse the light map into graphite before compositing unmodified radar colors.
-    cr.save()
-    cr.set_operator(cairo.OPERATOR_DIFFERENCE)
-    cr.set_source_rgb(1, 1, 1)
-    cr.paint()
-    cr.set_operator(cairo.OPERATOR_HSL_COLOR)
-    cr.set_source_rgb(0.5, 0.5, 0.5)
-    cr.paint()
-    cr.set_operator(cairo.OPERATOR_SCREEN)
-    cr.set_source_rgb(0.06, 0.09, 0.12)
-    cr.paint()
-    cr.restore()
+    styled = regional(lat, lon, z)
+    if styled:
+        atlas(cr, lat, lon, z, False)
+    else:
+        layer(z, tile)
+        # Reverse the light map into graphite before compositing unmodified radar colors.
+        cr.save()
+        cr.set_operator(cairo.OPERATOR_DIFFERENCE)
+        cr.set_source_rgb(1, 1, 1)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_HSL_COLOR)
+        cr.set_source_rgb(0.5, 0.5, 0.5)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_SCREEN)
+        cr.set_source_rgb(0.06, 0.09, 0.12)
+        cr.paint()
+        cr.restore()
     if mode != "Rain":
         rows = observations(lat, lon, z, int(time.time() / 900))
-        stamp, legend = overlay(cr, rows, mode, unit)
+        stamp, legend = overlay(cr, rows, mode, unit, bands=styled)
+        if styled:
+            atlas(cr, lat, lon, z, True)
         summary = ""
         if mode == "Clouds":
             cover = [r["cloud_cover"] for r in rows]
@@ -621,7 +756,7 @@ def mapped(lat, lon, z, mode, unit):
         rows = observations(lat, lon, z, int(time.time() / 900))
         if time.time() - min(r["time"] for r in rows) > 1800:
             raise ValueError("Stale clouds")
-        overlay(cr, rows, "Clouds", unit, True)
+        overlay(cr, rows, "Clouds", unit, True, bands=styled)
         clouds = f"Clouds {rows[22]['cloud_cover']}% here"
     except Exception:
         clouds = "Clouds unavailable"
@@ -640,13 +775,15 @@ def mapped(lat, lon, z, mode, unit):
         cr.push_group()
         layer(min(7, z), radar)
         radar_image = cr.get_group_target()
-        summary = radar_colors(radar_image, lat, z, unit)
+        summary, echo = radar_colors(radar_image, lat, z, unit)
         cr.pop_group_to_source()
         cr.paint()
         stamp = frame["time"]
     except Exception:
         stamp = None
-        summary = "Radar unavailable"
+        summary, echo = "Radar unavailable", None
+    if styled:
+        atlas(cr, lat, lon, z, True, echo)
     return canvas, stamp, ("Trace", "Heavy", RAIN), summary + "    ·    " + clouds
 
 
@@ -726,7 +863,14 @@ class Radar:
             else "Open-Meteo · estimated "
             + ("cloud cover" if mode == "Clouds" else "air temperature")
         )
-        self.source.set_text(source + "   /   © OpenStreetMap contributors")
+        self.source.set_text(
+            source
+            + (
+                "   /   Natural Earth"
+                if regional(lat, lon, self.zoom)
+                else "   /   © OpenStreetMap contributors"
+            )
+        )
         z = self.zoom
         self.buttons[0].set_sensitive(z > 5)
         self.buttons[1].set_sensitive(z < 10)
