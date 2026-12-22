@@ -43,7 +43,7 @@ button:focus-visible {outline:1px solid ACCENT;outline-offset:-2px;}
 .toolbar {background:#1e2124;padding:10px 14px;border-bottom:1px solid #3a4046;}
 .heading {font:500 20px "IBM Plex Sans";margin-left:3px;}
 .accent {color:ACCENT;}
-.card {background:#1e2124;padding:10px 16px;border:1px solid #3a4046;border-top:none;}
+.card {background:#1e2124;padding:6px 16px;border:1px solid #3a4046;border-top:none;}
 .kicker {font:500 13px "IBM Plex Mono";color:ACCENT;}
 .dim {color:#9aa3ab;font:13px "IBM Plex Sans";}
 .micro {color:#9aa3ab;font:12px "IBM Plex Mono";}
@@ -51,7 +51,7 @@ button:focus-visible {outline:1px solid ACCENT;outline-offset:-2px;}
 .hero {font:500 48px "IBM Plex Sans";line-height:1.18;}
 .place {font:500 18px "IBM Plex Sans";}
 .outlook {font:14px "IBM Plex Sans";color:#b9c1c8;}
-.current {padding:5px 0 7px 0;}
+.current {padding:2px 0 3px 0;}
 .city {font:500 21px "IBM Plex Sans";}
 .blue {color:#84d6ff;}
 .sun {color:#ffc399;}
@@ -60,7 +60,7 @@ button:focus-visible {outline:1px solid ACCENT;outline-offset:-2px;}
 .day {padding:3px 8px;border:0;border-left:2px solid transparent;border-bottom:1px solid #30353a;border-radius:0;background:transparent;box-shadow:none;font:14px "IBM Plex Sans";}
 .day:hover {background:#272b2f;}
 .chosen {background:#272b2f;border-left-color:ACCENT;}
-.strip {background:#272b2f;border:1px solid #3a4046;border-radius:0;box-shadow:inset 0 1px #32373c;padding:5px 10px;}
+.strip {background:#272b2f;border:1px solid #3a4046;border-radius:0;box-shadow:inset 0 1px #32373c;padding:3px 10px;}
 .inset {background:#16181a;padding:10px;border:1px solid #30353a;border-radius:4px;}
 .rule {background:#3a4046;min-height:1px;}
 .status {background:#1e2124;padding:6px 14px;border-top:1px solid #3a4046;}
@@ -792,7 +792,7 @@ def mapped(lat, lon, z, mode, unit):
 
 class Radar:
     def __init__(self):
-        self.widget = box(True, 9, "card")
+        self.widget = box(True, 7, "card")
         top = box()
         self.widget.append(top)
         self.mode = "Rain"
@@ -991,7 +991,7 @@ def lunar(root, point, zone, folded):
         "Last quarter",
         "Waning crescent",
     ]
-    section = box(True, 8, "card")
+    section = box(True, 6, "card")
     rack(root, "MOON PHASES", point.strftime("%a  %d %b").upper(), section, folded)
     row = box(False, 20, "inset")
     section.append(row)
@@ -1015,7 +1015,7 @@ def lunar(root, point, zone, folded):
     for i in range(4):
         quarter = (math.floor(phase * 4) + 1 + i) % 4
         date = (utc + cycle * ((quarter / 4 - phase) % 1)).astimezone(ZoneInfo(zone))
-        col = box(True, 5)
+        col = box(True, 3)
         phases.append(col)
         col.append(moon_disc(quarter / 4, 42))
         label(col, names[quarter * 2], "dim", True, 0.5)
@@ -1253,11 +1253,11 @@ class Panel:
         pct = lambda v: number(v, "%")
         idx = h["time"].index(c["time"][:13] + ":00")
         now = dt.datetime.fromisoformat(c["time"])
-        root = box(True, 8)
+        root = box(True, 6)
         for edge in ("start", "end", "top", "bottom"):
             getattr(root, "set_margin_" + edge)(10)
         self.scroll.set_child(root)
-        today = box(True, 8, "card")
+        today = box(True, 6, "card")
         rack(
             root,
             "CONDITIONS",
@@ -1344,7 +1344,7 @@ class Panel:
             if not j
             else next(i for i, s in enumerate(h["time"]) if s.startswith(d["time"][j]))
         )
-        hours = box(True, 8, "card")
+        hours = box(True, 6, "card")
         if self.radar.widget.get_parent():
             self.radar.widget.get_parent().remove(self.radar.widget)
         rack(
@@ -1444,7 +1444,7 @@ class Panel:
             bar.set_hexpand(True)
             row.append(bar)
             label(row, temp(hi), "value", False, 1).set_width_chars(4)
-        sky = box(True, 8, "card")
+        sky = box(True, 6, "card")
         rack(root, "DAYLIGHT", date.strftime("%a  %d %b").upper(), sky, self.folded)
         if d["sunrise"][j] and d["sunset"][j]:
             rise, setting = [
