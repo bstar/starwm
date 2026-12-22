@@ -457,6 +457,67 @@ class Radar:
             cr.fill()
 
 
+def moon_disc(phase, size):
+    def draw(cr, w, h):
+        cr.translate(w / 2, h / 2)
+        radius = size / 2 - 1
+        color(cr, "414456")
+        cr.arc(0, 0, radius, 0, math.tau)
+        cr.fill()
+        if phase > 0.5:
+            cr.scale(-1, 1)
+        color(cr, "d1c8ff")
+        cr.arc(0, 0, radius, -math.pi / 2, math.pi / 2)
+        for i in range(65):
+            a = math.pi * i / 64
+            cr.line_to(
+                radius * math.cos(phase * math.tau) * math.sin(a), radius * math.cos(a)
+            )
+        cr.close_path()
+        cr.fill()
+
+    return art(size, size, draw)
+
+
+def lunar(root, point, zone):
+    utc = point.replace(tzinfo=ZoneInfo(zone)).astimezone(dt.timezone.utc)
+    epoch = dt.datetime(2000, 1, 6, 18, 14, tzinfo=dt.timezone.utc)
+    cycle = dt.timedelta(days=29.530588853)
+    phase = ((utc - epoch) / cycle) % 1
+    names = [
+        "New moon",
+        "Waxing crescent",
+        "First quarter",
+        "Waxing gibbous",
+        "Full moon",
+        "Waning gibbous",
+        "Last quarter",
+        "Waning crescent",
+    ]
+    section = box(True, 14, "card")
+    root.append(section)
+    label(section, point.strftime("MOON PHASES   /   %b %-d").upper(), "kicker")
+    row = box(False, 16)
+    section.append(row)
+    row.append(moon_disc(phase, 64))
+    col = box(True, 6)
+    row.append(col)
+    label(col, names[round(phase * 8) % 8], "city dusk", True)
+    label(col, number(50 * (1 - math.cos(phase * math.tau)), "% illuminated"), "dim")
+    phases = box()
+    phases.set_homogeneous(True)
+    section.append(phases)
+    for i in range(4):
+        quarter = (math.floor(phase * 4) + 1 + i) % 4
+        date = (utc + cycle * ((quarter / 4 - phase) % 1)).astimezone(ZoneInfo(zone))
+        col = box(True, 5)
+        phases.append(col)
+        col.append(moon_disc(quarter / 4, 32))
+        label(col, names[quarter * 2], "dim", True, 0.5)
+        label(col, date.strftime("%b %-d"), "value", False, 0.5)
+    label(section, "Approximate phase dates in local time", "dim", True)
+
+
 class Panel:
     def __init__(self, app):
         self.win = Gtk.ApplicationWindow(application=app, title="Weather")
@@ -786,38 +847,10 @@ class Panel:
             sky.append(row)
             label(row, a, "sun" if a.startswith("Sunrise") else "", True)
             label(row, b, "dusk" if b.startswith("Sunset") else "")
-        epoch = dt.datetime(2000, 1, 6, 18, 14) + dt.timedelta(
-            seconds=self.data["utc_offset_seconds"]
-        )
-        cycle = dt.timedelta(days=29.530588853)
-        point = now if j == 0 else dt.datetime.combine(date, dt.time(12))
-        phase = ((point - epoch) / cycle) % 1
-        moon = [
-            "New moon",
-            "Waxing crescent",
-            "First quarter",
-            "Waxing gibbous",
-            "Full moon",
-            "Waning gibbous",
-            "Last quarter",
-            "Waning crescent",
-        ][round(phase * 8) % 8]
-        label(
-            sky,
-            moon
-            + "   ·   "
-            + number(50 * (1 - math.cos(phase * math.tau)), "% illuminated"),
-            "dusk",
-        )
-        label(
-            sky,
-            "Next full moon  "
-            + (point + cycle * ((0.5 - phase) % 1)).strftime("%b %-d")
-            + "   ·   Next new moon  "
-            + (point + cycle * ((-phase) % 1)).strftime("%b %-d")
-            + "   ·   Approx.",
-            "dim",
-            True,
+        lunar(
+            root,
+            now if j == 0 else dt.datetime.combine(date, dt.time(12)),
+            self.data["timezone"],
         )
 
 
