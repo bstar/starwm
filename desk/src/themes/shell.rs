@@ -665,6 +665,7 @@ mod tests {
             workspace: 1,
             occupied: [false; WORKSPACES],
             focus: Some("Editor"),
+            transfers: &[],
             vpn: "Off",
             stats: &stats,
             monitor_open: false,

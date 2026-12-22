@@ -10,10 +10,16 @@ const CITIES: [(&str, &str); 4] = [
 #[derive(Default)]
 pub struct Vpn {
     checked: Option<Instant>,
-    data: serde_json::Value,
+    pub(super) data: serde_json::Value,
     pub revision: u64,
 }
 impl Vpn {
+    pub fn items(&self) -> &[serde_json::Value] {
+        self.data["torrents"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
     pub fn poll(&mut self) -> bool {
         if self
             .checked
