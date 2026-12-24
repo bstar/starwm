@@ -16,10 +16,11 @@ pub enum Font {
     SansMedium,
     Mono,
     MonoMedium,
+    Serif,
 }
 
 fn face(f: Font) -> &'static Face<'static> {
-    static FACES: OnceLock<[Face<'static>; 4]> = OnceLock::new();
+    static FACES: OnceLock<[Face<'static>; 5]> = OnceLock::new();
     let faces = FACES.get_or_init(|| {
         let p = |d: &'static [u8]| Face::parse(d, 0).expect("a bundled font");
         [
@@ -27,6 +28,7 @@ fn face(f: Font) -> &'static Face<'static> {
             p(include_bytes!("../../fonts/IBMPlexSans-Medium.ttf")),
             p(include_bytes!("../../fonts/IBMPlexMono-Regular.ttf")),
             p(include_bytes!("../../fonts/IBMPlexMono-Medium.ttf")),
+            p(include_bytes!("../../fonts/LiberationSerif-Regular.ttf")),
         ]
     });
     &faces[f as usize]
@@ -114,18 +116,20 @@ fn kern(face: &Face, a: ttf_parser::GlyphId, b: ttf_parser::GlyphId) -> f32 {
 
 /// `s` at `px` pixels to the em, its pen `phase` quarters of a pixel right
 /// of a whole one.
-fn run(f: Font, px: f32, phase: u8, s: &str) -> Arc<Run> {
-    static CACHE: OnceLock<Mutex<HashMap<(Font, u32, u8, String), Arc<Run>>>> = OnceLock::new();
-    let key = (f, (px * 16.0).round() as u32, phase, s.to_string());
+fn run(f: Font, px: f32, phase: u8, s: &str, heavier: bool) -> Arc<Run> {
+    static CACHE: OnceLock<Mutex<HashMap<(Font, u32, u8, bool, String), Arc<Run>>>> = OnceLock::new();
+    let key = (f, (px * 16.0).round() as u32, phase, heavier, s.to_string());
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = cache.get(&key) {
         return r.clone();
     }
+    // Add about 0.16 px to a 12 px stem, preserving advances and kerning.
+    let extra = if heavier { px / 150.0 } else { 0.0 };
     let mut contours: Vec<Vec<(f32, f32)>> = Vec::new();
     for (face, id, x) in layout(f, px, s).0 {
         let mut pen = Pen { k: px / face.units_per_em() as f32, x: x + phase as f32 / 4.0, contours: Vec::new(), at: (0.0, 0.0) };
         if face.outline_glyph(id, &mut pen).is_some() {
-            contours.extend(dilate(pen.contours, DILATE.0, DILATE.1));
+            contours.extend(dilate(pen.contours, DILATE.0 + extra, DILATE.1 + extra));
         }
     }
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -185,13 +189,18 @@ pub struct Cv {
     pub h: i32,
     pub s: f32,
     pub px: Vec<u32>,
+    pub(crate) heavier: bool,
 }
 
 impl Cv {
     /// `w` by `h` logical units, clear.
     pub fn new(w: i32, h: i32, s: f32) -> Cv {
         let (w, h) = (((w as f32 * s).round() as i32).max(1), ((h as f32 * s).round() as i32).max(1));
-        Cv { w, h, s, px: vec![0; (w * h) as usize] }
+        Cv { w, h, s, heavier: false, px: vec![0; (w * h) as usize] }
+    }
+
+    pub fn themed(w: i32, h: i32, s: f32, palette: &crate::palette::Palette) -> Self {
+        Self { heavier: palette.is_newsprint(), ..Self::new(w, h, s) }
     }
 
     fn dev(&self, v: f32) -> i32 {
@@ -357,7 +366,7 @@ impl Cv {
         let start = x * self.s;
         let phase = ((start - start.floor()) * 4.0).round() as i32;
         let (whole, phase) = (start.floor() as i32 + phase / 4, (phase % 4) as u8);
-        let r = run(f, px, phase, s);
+        let r = run(f, px, phase, s, self.heavier);
         let (gx, gy) = (whole + r.x, self.dev(base) + r.y);
         for y in 0..r.h {
             let ty = gy + y;
@@ -415,9 +424,29 @@ mod tests {
         let pair = measure(Font::Sans, 13.0, 1.0, "AV");
         assert!(pair < measure(Font::Sans, 13.0, 1.0, "A") + measure(Font::Sans, 13.0, 1.0, "V"), "{pair}");
         // A quarter of a pixel along, the same text covers other pixels.
-        let (a, b) = (run(Font::Mono, 24.0, 0, "I"), run(Font::Mono, 24.0, 2, "I"));
+        let (a, b) = (run(Font::Mono, 24.0, 0, "I", false), run(Font::Mono, 24.0, 2, "I", false));
         assert!(a.cover.iter().any(|&c| c >= 250) && a.cover != b.cover);
-        assert_eq!(run(Font::Sans, 13.0, 0, " ").w, 0);
+        assert_eq!(run(Font::Sans, 13.0, 0, " ", false).w, 0);
+    }
+
+    #[test]
+    fn newsprint_adds_ink_without_changing_text_width() {
+        let dark = crate::palette::PALETTES[0];
+        let light = dark.with_variant(crate::palette::Variant::Newsprint);
+        for scale in [1., 1.5, 2.] {
+            for font in [Font::Sans, Font::SansMedium, Font::Mono, Font::MonoMedium] {
+                let sample = |p| {
+                    let mut cv = Cv::themed(160, 24, scale, p);
+                    let width = cv.text(font, 12., 2., 17., "Playtronics 0123", 0xffffffff);
+                    (width, cv.px.iter().map(|v| v >> 24).sum::<u32>())
+                };
+                let normal = sample(&dark);
+                let heavier = sample(&light);
+                assert_eq!(normal.0, heavier.0);
+                assert!(heavier.1 > normal.1);
+                assert_eq!(normal, sample(&dark));
+            }
+        }
     }
 
     #[test]

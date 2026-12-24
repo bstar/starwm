@@ -1,7 +1,6 @@
 //! The scheme file is also read by the existing CLI. Mirror the active
 //! workspace there, and keep the other workspaces' preferences separately.
 use super::*;
-use layout::Style;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Scope {
@@ -20,24 +19,13 @@ impl Scope {
 pub(super) struct Theme {
     pub scheme: &'static str,
     pub accent: Option<String>,
-    pub playtronics: Style,
+    pub variant: palette::Variant,
+    pub border: border::Border,
+    pub cycle: border::Cycle,
+    pub fireflies: fireflies::Settings,
     pub pattern: usize,
     pub color_pattern: bool,
     pub picture: Option<background::Picture>,
-}
-
-impl Theme {
-    pub fn floating_only(&self) -> bool {
-        self.scheme != settings::ID
-    }
-
-    pub fn mode(&self) -> Style {
-        if self.floating_only() {
-            Style::Floating
-        } else {
-            self.playtronics
-        }
-    }
 }
 
 pub(super) struct Themes {
@@ -49,7 +37,11 @@ impl Themes {
     pub fn load() -> Self {
         let text = std::fs::read_to_string(ctl::path().with_file_name("workspace-themes"))
             .unwrap_or_default();
-        Self::parse(&text, &scheme_choice())
+        let themes = Self::parse(&text, &scheme_choice());
+        if text.lines().skip(1).any(|line| matches!(line.split_whitespace().nth(2), Some("tiling" | "scrolling"))) {
+            themes.save();
+        }
+        themes
     }
 
     fn parse(text: &str, initial: &str) -> Self {
@@ -57,10 +49,13 @@ impl Themes {
         let mut rows = std::array::from_fn(|_| Theme {
             scheme,
             accent: None,
+            variant: palette::Variant::default(),
+            border: border::Border::default(),
+            cycle: border::Cycle::default(),
+            fireflies: Default::default(),
             color_pattern: false,
             picture: None,
             pattern: if starwm::config::port() { pattern::parse("Arcade").unwrap_or_default() } else { 0 },
-            playtronics: Style::Floating,
         });
         let mut lines = text.lines();
         let active = lines
@@ -72,17 +67,34 @@ impl Themes {
             let (line, image) = line.split_once('\t').unwrap_or((line, ""));
             entry.picture = serde_json::from_str::<(String,String)>(image).ok()
                 .and_then(|(path,mode)| Some((path.into(), starwm::wallpaper::Fit::parse(&mode)?)));
-            let mut words = line.split_whitespace();
+            let mut words = line.split_whitespace().filter(|w| !w.starts_with("glow"));
+            entry.fireflies = line.split_whitespace().find_map(fireflies::Settings::parse).unwrap_or_default();
             if let Some(s) = words.next().and_then(starwm::scheme::find) {
                 entry.scheme = s.id;
             }
-            entry.accent = words
-                .next()
+            let accent = words.next();
+            entry.accent = accent
                 .filter(|n| palette::NAMES.contains(n))
                 .map(str::to_owned);
-            entry.playtronics = words.next().and_then(Style::parse).unwrap_or_default();
+            words.next(); // Reserved legacy layout field.
             entry.pattern = words.next().and_then(pattern::parse).unwrap_or_default();
             entry.color_pattern = words.next() == Some("color");
+            // Migrate the short-lived Newsprint accent without losing pictures.
+            entry.variant = if accent == Some("newsprint") {
+                entry.accent = Some("graphite".into());
+                palette::Variant::Newsprint
+            } else {
+                words.next().and_then(palette::Variant::parse).unwrap_or_default()
+            };
+            entry.border = border::Border::parse(words.next(), words.next());
+            entry.border.color = match words.next() {
+                Some("rainbow") => border::Color::Rainbow,
+                Some("slow-rainbow" | "animated-rainbow") => border::Color::AnimatedRainbow,
+                _ => border::Color::Accent,
+            };
+            if let Some(label) = words.next() {
+                entry.cycle = border::Cycle::ALL.into_iter().find(|c| c.label() == label).unwrap_or_default();
+            }
         }
         Self { active, rows }
     }
@@ -94,10 +106,31 @@ impl Themes {
                 "{} {} {} {} {}",
                 t.scheme,
                 t.accent.as_deref().unwrap_or("-"),
-                t.playtronics.name(),
+                "floating",
                 pattern::NAMES[t.pattern],
                 if t.color_pattern { "color" } else { "neutral" }
             ));
+            let custom_border = t.border != border::Border::default() || t.cycle != border::Cycle::default();
+            if t.variant != palette::Variant::default() || custom_border {
+                text.push(' ');
+                text.push_str(t.variant.name());
+            }
+            if custom_border {
+                text.push_str(&format!(" {} {}", t.border.style.name(), t.border.opacity));
+                match t.border.color {
+                    border::Color::Rainbow => text.push_str(" rainbow"),
+                    border::Color::AnimatedRainbow => text.push_str(" animated-rainbow"),
+                    border::Color::Accent => text.push_str(" accent"),
+                }
+                if t.cycle != border::Cycle::default() {
+                    text.push(' ');
+                    text.push_str(t.cycle.label());
+                }
+            }
+            if t.fireflies != fireflies::Settings::default() {
+                text.push(' ');
+                text.push_str(&t.fireflies.encode());
+            }
             if let Some((path,fit)) = &t.picture {
                 text.push('\t');
                 text.push_str(&serde_json::to_string(&(path.as_ref(),fit.key())).unwrap());
@@ -127,16 +160,6 @@ impl Desk {
             .unwrap_or(&self.cfg.palette)
     }
 
-    // Called after startup, a hot reload and a cold layout restore. Never let
-    // stale saved modes put an inactive retro workspace back into a layout.
-    pub(super) fn enforce_modes(&mut self) {
-        for (i, t) in self.themes.rows.iter().enumerate() {
-            if t.floating_only() {
-                self.layout.modes[i] = Style::Floating;
-            }
-        }
-    }
-
     pub(super) fn take_scope(&mut self, layer: &HostId) -> Scope {
         // Launcher and IPC commands never consume the panel's global choice.
         if self.menu_open && self.menu_kind == Act::Menu && *layer == self.menu.id() {
@@ -151,17 +174,13 @@ impl Desk {
     }
 
     pub(super) fn apply_scheme(&mut self, id: &'static str, scope: Scope) {
-        if self.themes.rows[self.workspace].scheme != id {
-            self.swallow |= self.layout.cancel_drag();
-            self.layout_key = None;
-        }
+        self.navigation_key = None;
         if self
             .themes
-            .set_scheme(self.workspace, id, scope, &mut self.layout.modes)
+            .set_scheme(self.workspace, id, scope)
         {
             self.themes.save();
         }
-        self.enforce_modes();
     }
 }
 
@@ -171,18 +190,13 @@ impl Themes {
         active: usize,
         id: &'static str,
         scope: Scope,
-        modes: &mut [Style; SLOTS],
     ) -> bool {
         let mut changed = false;
         for (i, t) in self.rows.iter_mut().enumerate() {
             if !scope.includes(active, i) || t.scheme == id {
                 continue;
             }
-            if !t.floating_only() {
-                t.playtronics = modes[i];
-            }
             t.scheme = id;
-            modes[i] = t.mode();
             changed = true;
         }
         changed
@@ -219,51 +233,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn period_schemes_are_floating_even_with_a_saved_split() {
-        for s in starwm::scheme::SCHEMES {
-            let mut t = Theme {
-                scheme: s.id,
-                accent: None,
-                pattern: 0,
-                color_pattern: false,
-                picture: None,
-                playtronics: Style::Tiling,
-            };
-            assert_eq!(
-                t.mode(),
-                if s.id == settings::ID {
-                    Style::Tiling
-                } else {
-                    Style::Floating
-                }
-            );
-            t.scheme = settings::ID;
-            assert_eq!(t.mode(), Style::Tiling);
-        }
+    fn legacy_workspaces_are_normalized_without_losing_their_settings() {
+        let mut t = Themes::parse("0\nplaytronics rose tiling Arcade color newsprint\nplaytronics plum scrolling Prism neutral\n", settings::ID);
+        let saved = t.encode();
+        assert!(saved.contains("rose floating Arcade color newsprint"));
+        assert!(saved.contains("plum floating Prism neutral"));
+        assert!(t.set_scheme(1, "warp", Scope::Current));
+        assert!(t.set_scheme(1, "warp", Scope::All));
+        assert!(t.rows.iter().all(|r| r.scheme == "warp"));
+        assert!(t.set_scheme(1, settings::ID, Scope::All));
+        assert_eq!(saved, t.encode());
     }
 
     #[test]
-    fn global_selection_includes_the_other_rows_even_when_this_one_already_matches() {
-        let mut t = Themes::parse("", settings::ID);
-        let mut original = [Style::Floating; SLOTS];
-        original[..4].copy_from_slice(&[
-            Style::Scrolling,
-            Style::Tiling,
-            Style::Floating,
-            Style::Scrolling,
-        ]);
-        let mut modes = original;
-        t.set_scheme(1, "warp", Scope::Current, &mut modes);
-        assert_eq!(modes[0], Style::Scrolling);
-        assert_eq!(modes[1], Style::Floating);
-        assert!(t.set_scheme(1, "warp", Scope::All, &mut modes));
-        assert_eq!(modes, [Style::Floating; SLOTS]);
-        t.set_accent(1, "midnight", Scope::All);
-        t.set_accent(2, "graphite", Scope::Current);
-        assert_eq!(t.rows[1].accent.as_deref(), Some("midnight"));
-        assert_eq!(t.rows[2].accent.as_deref(), Some("graphite"));
-        t.set_scheme(2, settings::ID, Scope::All, &mut modes);
-        assert_eq!(modes, original);
+    fn border_choices_round_trip_independently_of_variant_and_picture() {
+        let mut t = Themes::parse("0\nplaytronics rose floating Arcade neutral\t[\"coffee.png\",\"fill\"]\n", settings::ID);
+        assert_eq!(t.rows[0].border, border::Border::default());
+        t.update(0, Scope::Current, |r| r.border.style = border::Style::Dotted);
+        t.update(0, Scope::All, |r| r.border.opacity = 80);
+        t.rows[0].border.color = border::Color::Rainbow;
+        t.rows[1].border.color = border::Color::AnimatedRainbow;
+        t.rows[1].cycle = border::Cycle::FiveMinutes;
+        t.rows[2].cycle = border::Cycle::ThirtySeconds;
+        t.rows[2].fireflies = fireflies::Settings {enabled:false, values:[2,0,1,1,2]};
+        t.rows[3].fireflies.enabled=false;
+        let legacy = Themes::parse("0\nplaytronics - floating Arcade neutral graphite Solid 40 slow-rainbow\n", settings::ID);
+        assert_eq!(legacy.rows[0].border.color,border::Color::AnimatedRainbow);
+        assert_eq!(legacy.rows[0].cycle,border::Cycle::TwoMinutes);
+        t.rows[1].variant = palette::Variant::Newsprint;
+        let loaded = Themes::parse(&t.encode(), settings::ID);
+        assert_eq!(loaded.rows, t.rows);
+        assert_eq!(loaded.rows[1].border.style, border::Style::Solid);
+        assert!(loaded.rows.iter().all(|t| t.border.opacity == 80));
+    }
+
+    #[test]
+    fn variants_preserve_accents_and_wallpaper() {
+        let mut t = Themes::parse("0\nplaytronics rose floating Arcade neutral\t[\"coffee.png\",\"fill\"]\nplaytronics newsprint floating Isometric neutral\n", settings::ID);
+        let original = t.rows[0].clone();
+        assert_eq!(original.variant, palette::Variant::Graphite);
+        assert_eq!(t.rows[1].variant, palette::Variant::Newsprint);
+        t.update(0, Scope::Current, |r| r.variant = palette::Variant::Newsprint);
+        assert_eq!(t.rows[2].variant, palette::Variant::Graphite);
+        assert_eq!(t.rows[0].accent.as_deref(), Some("rose"));
+        assert_eq!(Themes::parse(&t.encode(), settings::ID).rows, t.rows);
+        t.update(0, Scope::All, |r| r.variant = palette::Variant::Graphite);
+        assert_eq!(t.rows[0], original);
+        assert!(t.rows.iter().all(|r| r.variant == palette::Variant::Graphite));
     }
 
     #[test]
@@ -293,8 +309,6 @@ mod tests {
         let read = Themes::parse(&profiles.encode(), "warp");
         assert_eq!(read.active, 1);
         assert_eq!(read.rows, profiles.rows);
-        assert_eq!(read.rows[0].mode(), Style::Scrolling);
-        assert_eq!(read.rows[1].mode(), Style::Floating);
         assert_eq!(read.rows[2].scheme, settings::ID);
     }
 }

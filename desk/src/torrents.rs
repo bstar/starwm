@@ -204,7 +204,7 @@ pub fn details(
     hover: Option<Act>,
 ) -> (Cv, i32, Vec<Zone>) {
     let items = v.items();
-    let mut cv = Cv::new(WIDTH, 496, s);
+    let mut cv = Cv::themed(WIDTH, 496, s, p);
     let mut zones = vec![];
     cv.rrect(0., 0., 460., 496., 9., p.panel);
     cv.ring(0., 0., 460., 496., 9., p.line);

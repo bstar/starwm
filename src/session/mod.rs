@@ -262,7 +262,7 @@ fn start_x(state: &mut State) {
 /// Tell the user's services where the session is, so the desktop portal,
 /// notifications and the like reach it.
 pub fn announce(socket: &str, x: bool) {
-    let mut vars = vec!["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP"];
+    let mut vars = vec!["XCURSOR_THEME", "XCURSOR_SIZE", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP"];
     if x {
         vars.push("DISPLAY");
     }
@@ -311,6 +311,10 @@ pub fn autostart(socket: &str, x_display: Option<&str>) {
 }
 
 pub fn run(args: &[String]) -> Res<()> {
+    // Establish one theme before starting the desktop, Xwayland or any services.
+    let (theme, size) = crate::cursors::settings();
+    std::env::set_var("XCURSOR_THEME", theme);
+    std::env::set_var("XCURSOR_SIZE", size.to_string());
     let mut windowed = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
     let mut command = Vec::new();
     let mut bare = false;
@@ -362,6 +366,7 @@ pub fn run(args: &[String]) -> Res<()> {
         })
         .map_err(|e| e.to_string())?;
 
+    smithay::wayland::cursor_shape::CursorShapeManagerState::new::<State>(&dh);
     let mut seat_state = SeatState::new();
     let mut seat = seat_state.new_wl_seat(&dh, "seat0");
     seat.add_keyboard(XkbConfig::default(), 600, 25).map_err(|e| format!("keyboard: {e:?}"))?;

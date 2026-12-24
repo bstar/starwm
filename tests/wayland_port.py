@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from wayland_outputs import BUILD, STAR, until
@@ -17,7 +18,9 @@ def run(root):
                XDG_STATE_HOME=str(root/"state"), XDG_DATA_HOME=str(root/"data"),
                XDG_CACHE_HOME=str(root/"cache"), DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/none",
                WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_HEADLESS_OUTPUTS="1",
-               LD_LIBRARY_PATH=f"{BUILD}:{BUILD/'deps'}")
+               LIBGL_ALWAYS_SOFTWARE="1",
+               LD_LIBRARY_PATH=os.pathsep.join(filter(None, (
+                   str(BUILD), str(BUILD/'deps'), env.get("LD_LIBRARY_PATH")))))
     env["STARWM_SCREENSHOT_DIR"] = str(root/"shots")
     config = root/"sway.conf"
     # Keep Sway's resize command in client pixels, independent of its font and frame.
@@ -42,6 +45,112 @@ def run(root):
         env["WAYLAND_DISPLAY"] = until(lambda: next(
             (p.name for p in root.glob("wayland-*") if p.is_socket()), None))
         sway_display = env["WAYLAND_DISPLAY"]
+        if "--named" in sys.argv:
+            env.setdefault("CARGO_TARGET_DIR", str(BUILD.parent))
+            launcher = [sys.executable, "-B", Path(__file__).with_name("named_port.py")]
+            # Stand in only for the external session broker. Exec a real client
+            # so a parent or sibling display leak also fails the window check.
+            broker = root / "starport"
+            broker.write_text(f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+keys = ("XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "STARWM_SOCKET", "DISPLAY", "WAYLAND_SOCKET")
+record = [sys.argv[1:], {{k: os.environ[k] for k in keys if k in os.environ}}]
+(runtime / "argv.tmp").write_text(json.dumps(record))
+(runtime / "argv.tmp").rename(runtime / "argv.json")
+os.execlp("foot", "foot", "--app-id=probe-" + sys.argv[2], "sleep", "90")
+""")
+            broker.chmod(0o700)
+            env["STARPORT_BIN"] = str(broker)
+            viewers = []
+            for name in ("alpha", "beta"):
+                args = ["--start-starflux-session", name]
+                if name == "beta":
+                    args.extend(["--scheme", "two words", "", "--", "--port"])
+                viewers.append(start(*launcher, "start", name, "--", "starport", *args))
+                folder = root / f"starwm-{name}"
+                sock = until(lambda: next(folder.glob("starport-wayland-*.sock"), None))
+                display = sock.stem.removeprefix("starport-")
+                until(lambda: (folder / "argv.json").exists())
+                assert json.loads((folder / "argv.json").read_text()) == [args, {
+                    "XDG_RUNTIME_DIR": str(folder), "WAYLAND_DISPLAY": display, "STARWM_SOCKET": str(sock),
+                }]
+                assert (folder / display).is_socket()
+                until(lambda: f"STAR/PORT · {name}" in call("swaymsg", "-t", "get_tree").decode())
+            del env["STARPORT_BIN"]
+
+            def named(name):
+                return json.loads(call(*launcher, "status", name))
+
+            for name in ("alpha", "beta"):
+                until(lambda: [w["app"] for w in named(name)["windows"]] == ["probe-" + name])
+                until(lambda: named(name)["windows"][0]["w"] > 0)
+                assert named(name)["outputs"][0]["rect"] == [0, 0, 1920, 1080]
+            alpha_socket = next((root / "starwm-alpha").glob("starport-wayland-*.sock"))
+
+            def control(*args):
+                subprocess.check_output([STAR, *args], env=dict(env, STARWM_SOCKET=str(alpha_socket)), timeout=5)
+
+            def fits(width, height):
+                state = named("alpha")
+                output, = state["outputs"]
+                client, = state["windows"]
+                # Maximized windows extend under the dock.
+                title = 36 if client["header"] else 0
+                expected = (0, 36 + title, width, height - 36 - title)
+                return (output["rect"] == [0, 0, width, height]
+                        and output["work"] == [0, 36, width, height - 96]
+                        and client["visible"]
+                        and tuple(client[k] for k in ("x", "y", "w", "h")) == expected)
+
+            target = '[app_id="^starport[.]desktop$" title="^STAR/PORT · alpha$"]'
+            slot = named("alpha")["windows"][0]["slot"]
+
+            def floating(width, height, w, h):
+                state = named("alpha")
+                client, = state["windows"]
+                x, y = client["x"], client["y"]
+                top, bottom = (37, 6) if client["header"] else (1, 1)
+                return (state["outputs"][0]["rect"] == [0, 0, width, height]
+                        and (client["w"], client["h"]) == (w, h)
+                        and 1 <= x <= width - w - 1
+                        and 36 + top <= y <= height - 60 - bottom - h)
+
+            beta = named("beta")["windows"]
+            control("win", "move", slot, "700,450", "--size", "1104x461")
+            until(lambda: floating(1920, 1080, 1104, 461))
+            for user_resize in (False, True):
+                call("swaymsg", f"{target} resize set 1202 648")
+                until(lambda: floating(1202, 648, 1104, 461))
+                call("swaymsg", f"{target} resize set 600 650")
+                until(lambda: floating(600, 650, 598, 461))
+                if user_resize:
+                    control("win", "move", slot, "20,90", "--size", "480x330")
+                    until(lambda: floating(600, 650, 480, 330))
+                call("swaymsg", f"{target} resize set 1920 1080")
+                size = (480, 330) if user_resize else (1104, 461)
+                until(lambda: floating(1920, 1080, *size))
+                assert named("beta")["windows"] == beta
+
+            control("win", "maximize", slot, "on")
+            until(lambda: fits(1920, 1080))
+            for width, height in ((1280, 720), (1920, 1080), (1279, 721), (1920, 1080)):
+                call("swaymsg", f"{target} resize set {width} {height}")
+                until(lambda: fits(width, height))
+                assert named("beta")["outputs"][0]["rect"] == [0, 0, 1920, 1080]
+            # No status barriers between these requests. Sway may coalesce.
+            for width, height in ((800, 600), (1600, 900), (1278, 720)):
+                call("swaymsg", f"{target} resize set {width} {height}")
+            until(lambda: fits(1278, 720))
+            call("swaymsg", f"{target} resize set 1920 1080")
+            until(lambda: fits(1920, 1080))
+            for name, viewer in zip(("alpha", "beta"), viewers):
+                call("swaymsg", f'[title="^STAR/PORT · {name}$"] kill')
+                assert viewer.wait(timeout=5) == 0
+                if name == "alpha":
+                    assert [w["app"] for w in named("beta")["windows"]] == ["probe-beta"]
+            print("Independent named viewer resize and shutdown passed.")
         # Host preferences and existing workspaces must be ignored and preserved.
         saved = root/"state/starwm/playtronics/workspace-themes"
         saved.parent.mkdir(parents=True)
@@ -160,8 +269,7 @@ def run(root):
         call(STAR, "win", "maximize", slot, "off")
         until(lambda: window().get("w") == 1920)
         assert window()["h"] == 1080
-        # Crop the body at the edges, keeping the title between the top panel
-        # and the bottom of the viewer, even after resizing the viewer.
+        # Manual moves may crop the body. A viewer resize must refit it.
         inner = until(lambda: next(root.glob("starport-wayland-*.sock"), None))
 
         def inside(*args):
@@ -172,7 +280,8 @@ def run(root):
                          if w["app"] == app and w["w"] > 0), {})
 
         def launch(app, color):
-            inside("run", "foot", f"--app-id={app}", "-o", f"colors-dark.background={color}",
+            # This test asserts pixel-exact sizes, including partial terminal cells.
+            inside("run", "foot", f"--app-id={app}", "-o", "resize-by-cells=no", "-o", f"colors-dark.background={color}",
                    "--window-size-pixels=700x480", "sleep", "60")
             return until(lambda: terminal(app))
 
@@ -210,12 +319,13 @@ def run(root):
             assert (terminal()["w"], terminal()["h"]) == (initial["w"], initial["h"])
         call(STAR, "win", "move", slot, "500,400", "--size", "600x420")
         until(lambda: json.loads(inside("status", "--json"))["outputs"][0]["rect"] == [0, 0, 600, 420])
-        # Output relocation may pull the window farther up for accessibility.
-        until(lambda: (w := terminal()) and 73 <= w["y"] <= 420)
+        fitted = (min(initial["w"], 598), min(initial["h"], 420 - 73 - 60 - 6))
+        until(lambda: (w := terminal()) and (w["w"], w["h"]) == fitted
+              and 1 <= w["x"] <= 599 - w["w"] and 73 <= w["y"] <= 354 - w["h"])
         inside("win", "move", child, "100,800")
         until(lambda: terminal().get("y") == 420)
         w = terminal()
-        assert (w["w"], w["h"]) == (initial["w"], initial["h"]), w
+        assert (w["w"], w["h"]) == fitted, w
         # A new window must fit the smaller viewer, even when its saved
         # geometry is larger. The existing, manually moved window stays put.
         inside("run", "foot", "--app-id=oversize", "--window-size-pixels=1337x2080", "sleep", "60")

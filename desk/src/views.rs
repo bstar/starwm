@@ -79,8 +79,8 @@ impl Desk {
                 let theme = &self.themes.rows[ws];
                 let (period, pal) = self.look(ws);
                 let ink = if period.is_none() && theme.color_pattern {
-                    pattern::accent_ink(pal.line, pal.acc)
-                } else { pal.line };
+                    pattern::accent_ink(pal.pattern_line(), pal.acc)
+                } else { pal.pattern_line() };
                 (m.rect, pal.desk, ink, period.map_or(settings::ID, |s| s.id), theme.pattern, if period.is_none() { theme.picture.clone() } else { None })
             })
             .collect()
@@ -93,10 +93,10 @@ impl Desk {
             let accent = t.accent.as_deref().unwrap_or(&self.cfg.palette);
             (
                 None,
-                if self.scheme == settings::ID && accent == self.pal_name {
+                if self.scheme == settings::ID && accent == self.pal_name && self.pal.variant == t.variant {
                     self.pal
                 } else {
-                    palette::named(accent).unwrap_or(palette::PALETTES[0])
+                    palette::named(accent).unwrap_or(palette::PALETTES[0]).with_variant(t.variant)
                 },
             )
         }
@@ -140,7 +140,6 @@ pub(super) fn reconcile(state: &mut State) {
             if i == primary || bank(ws) == 0 { continue; }
             let old = local(ws);
             d.themes.rows.swap(old, ws);
-            d.layout.modes.swap(old, ws);
             for w in &mut state.windows {
                 if w.shell.workspace == old { w.shell.workspace = ws; }
             }
@@ -186,7 +185,6 @@ pub(super) fn activate(state: &mut State, ws: usize) {
     if ws == d.workspace {
         return;
     }
-    d.swallow |= d.layout.cancel_drag();
     d.workspace = ws;
     d.menu_scope = workspaces::Scope::Current;
     d.menu_open = false;

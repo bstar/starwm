@@ -1,11 +1,31 @@
-//! Playtronics accents on fixed Graphite surfaces.
+//! Playtronics desktop surfaces and accents.
 
 
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Variant {
+    #[default]
+    Graphite,
+    Newsprint,
+}
+
+impl Variant {
+    pub const ALL: [Self; 2] = [Self::Graphite, Self::Newsprint];
+
+    pub fn name(self) -> &'static str {
+        match self { Self::Graphite => "graphite", Self::Newsprint => "newsprint" }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(name))
+    }
+}
+
 /// Colours are opaque ARGB.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Palette {
+    pub variant: Variant,
     pub name: &'static str,
     /// The ground windows sit on.
     pub desk: u32,
@@ -25,16 +45,47 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub fn is_newsprint(&self) -> bool { self.variant == Variant::Newsprint }
+
+    /// Resolve a raw accent against the selected surfaces. Preserve the
+    /// accent name so returning to Graphite recovers its original color.
+    pub fn with_variant(self, variant: Variant) -> Self {
+        match variant {
+            Variant::Graphite => self,
+            Variant::Newsprint => {
+                let acc = if self.name == "graphite" {
+                    0xff843820
+                } else {
+                    // Pastel accents need darker ink on warm gray.
+                    let brightness = luma(self.acc).max(1);
+                    0xff000000 | mix(0, self.acc, (75 * 255 / brightness).min(255))
+                };
+                Self {
+                    variant, name: self.name, acc,
+                    desk: 0xff989895, panel: 0xffc6c5bf, raise: 0xffdddcd5, line: 0xffa4a39f,
+                    fg: 0xff292b2b, dim: 0xff484b4a, on: 0xfff2eee5,
+                }
+            }
+        }
+    }
+
+    /// Pattern strokes sit on the desktop, not on the lighter panel surfaces.
+    pub fn pattern_line(&self) -> u32 {
+        if self.is_newsprint() { 0xff727270 } else { self.line }
+    }
+
+    pub fn alert(&self) -> u32 { if self.is_newsprint() { 0xff852536 } else { 0xffff8996 } }
+
     // Keep secondary cues distinct on neutral palettes as well as Auto.
     // A fifth of the workspace accent ties them to the active scheme.
-    pub fn mint(&self) -> u32 { 0xff00_0000 | mix(0xa3ebcf, self.acc, 51) }
-    pub fn lilac(&self) -> u32 { 0xff00_0000 | mix(0xd0bcff, self.acc, 51) }
-    pub fn peach(&self) -> u32 { 0xff00_0000 | mix(0xffc399, self.acc, 51) }
+    pub fn mint(&self) -> u32 { if self.is_newsprint() { 0xff244b40 } else { 0xff00_0000 | mix(0xa3ebcf, self.acc, 51) } }
+    pub fn lilac(&self) -> u32 { if self.is_newsprint() { 0xff493858 } else { 0xff00_0000 | mix(0xd0bcff, self.acc, 51) } }
+    pub fn peach(&self) -> u32 { if self.is_newsprint() { 0xff66351e } else { 0xff00_0000 | mix(0xffc399, self.acc, 51) } }
 }
 
 const fn accent(name: &'static str, rgb: u32) -> Palette {
     Palette {
-        name, desk: 0xFF16181A, panel: 0xFF1E2124, raise: 0xFF272B2F, line: 0xFF3A4046,
+        variant: Variant::Graphite, name, desk: 0xFF16181A, panel: 0xFF1E2124, raise: 0xFF272B2F, line: 0xFF3A4046,
         fg: 0xFFE6E8EA, dim: 0xFF9AA3AB, acc: 0xFF000000 | rgb, on: 0xFF16181A,
     }
 }
@@ -138,18 +189,29 @@ mod tests {
         for name in NAMES {
             let p = named(name).unwrap();
             assert_eq!(p, Palette { name: p.name, acc: p.acc, ..PALETTES[0] });
-            assert!(luma(p.acc) > luma(p.panel) + 85, "{name}");
+            let light = p.with_variant(Variant::Newsprint);
+            assert_eq!(light.name, p.name);
+            assert!(luma(light.pattern_line()) < luma(light.desk));
+            assert_eq!(p.pattern_line(), p.line);
+            assert!(luma(light.panel) > luma(light.acc) + 100);
+            assert!(luma(light.on) > luma(light.acc) + 120);
+            assert!(luma(light.panel) > luma(light.dim) + 100);
+            for tint in [light.mint(), light.lilac(), light.peach(), light.alert()] {
+                assert!(luma(light.raise) > luma(tint) + 110);
+            }
+            assert!(luma(p.acc).abs_diff(luma(p.panel)) > 85, "{name}");
             // Text on its ground, and on the accent, can be told from it.
             let far = |a: u32, b: u32| luma(a & 0xFFFFFF).abs_diff(luma(b & 0xFFFFFF));
             assert!(far(p.fg, p.panel) > 100, "{name}");
             assert!(far(p.on, p.acc) > 70, "{name}");
             assert!(far(p.dim, p.panel) > 50, "{name}");
-            for tint in [p.mint(), p.lilac(), p.peach()] {
+            for tint in [p.mint(), p.lilac(), p.peach(), p.alert()] {
                 assert_eq!(tint >> 24, 255);
                 assert!(far(tint, p.raise) > 110, "{name}");
             }
         }
         assert!(named("mauve").is_none());
+        assert!(named("newsprint").is_none());
     }
 
     #[test]

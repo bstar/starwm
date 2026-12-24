@@ -81,6 +81,7 @@ use wayland_protocols::xdg::decoration::zv1::client::{
 };
 pub use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+mod child;
 pub mod deskhost;
 pub mod outputs;
 mod presentation;
@@ -312,6 +313,7 @@ pub struct Host {
     pub xdg_surface: xdg_surface::XdgSurface,
     pub size: (i32, i32),
     pub configured: bool,
+    pending_size: Option<(i32, i32)>,
     port_initial: bool,
     pub background: Option<ShmBuf>,
     pub formats: Vec<Format>,
@@ -350,6 +352,11 @@ impl Host {
     /// Show one of the host's own pointers.
     pub fn set_shape(&mut self, shape: hshape_device::Shape) {
         let (Some(device), Some((_, serial))) = (&self.shape_device, &self.pointer_over) else { return };
+        let shape = match (device.version(), shape) {
+            (1, hshape_device::Shape::DndAsk) => hshape_device::Shape::Copy,
+            (1, hshape_device::Shape::AllResize) => hshape_device::Shape::Move,
+            _ => shape,
+        };
         if self.shape != Some(shape) {
             device.set_shape(*serial, shape);
             self.shape = Some(shape);
@@ -984,7 +991,7 @@ impl State {
                     p.set_cursor(*serial, Some(&m.host), hot.x, hot.y);
                 }
             }
-            // A named cursor: the host's own, as it was on entering.
+            // The desktop resolves named roles after checking decoration hit zones.
             CursorImageStatus::Named(_) => {}
         }
     }
@@ -1587,6 +1594,8 @@ delegate_compositor!(State);
 delegate_shm!(State);
 delegate_dmabuf!(State);
 delegate_xdg_shell!(State);
+impl smithay::wayland::tablet_manager::TabletSeatHandler for State {}
+smithay::delegate_cursor_shape!(State);
 delegate_seat!(State);
 delegate_output!(State);
 delegate_viewporter!(State);
@@ -1833,11 +1842,25 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
     }
 }
 
+fn configured_size(current: (i32, i32), pending: Option<(i32, i32)>, spanning: bool) -> Option<(i32, i32)> {
+    let (w, h) = pending?;
+    // Each zero dimension independently leaves the choice to the client.
+    let next = (if w > 0 { w } else { current.0 }, if h > 0 { h } else { current.1 });
+    (!spanning && current != next).then_some(next)
+}
+
 impl Dispatch<xdg_surface::XdgSurface, ()> for State {
     fn event(state: &mut Self, s: &xdg_surface::XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let xdg_surface::Event::Configure { serial } = event {
             s.ack_configure(serial);
             state.host.configured = true;
+            // set_screens can commit a background. Apply the batch only after ack.
+            if let Some(size) = configured_size(state.host.size, state.host.pending_size.take(), state.spanning) {
+                state.host.size = size;
+                state.host.background = None;
+                state.output_size();
+                state.desk_mark();
+            }
             state.paint_background();
         }
     }
@@ -1846,13 +1869,8 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
     fn event(state: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => {
-                if !state.spanning && state.host.size != (width, height) {
-                    state.host.size = (width, height);
-                    state.host.background = None;
-                    state.output_size();
-                    state.desk_mark();
-                }
+            xdg_toplevel::Event::Configure { width, height, .. } => {
+                state.host.pending_size = Some((width, height));
             }
             xdg_toplevel::Event::Close => state.running = false,
             _ => {}
@@ -2042,7 +2060,7 @@ impl State {
         }
         let s = self.client_of(host)?;
         let (dx, dy) = self.mirrors.get(&s.id())?.crop_offset;
-        Some((s, (-(dx as f64), -(dy as f64)).into()))
+        Some((s, mirror_origin((dx, dy))))
     }
 
     pub fn paint_background(&mut self) {
@@ -2228,7 +2246,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
         }
     }
 
-    let shapes: Option<hshapes::WpCursorShapeManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+    let shapes: Option<hshapes::WpCursorShapeManagerV1> = globals.bind(&qh, 1..=2, ()).ok();
     let fractional: Option<hfracmgr::WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
     let _ = deskhost::library();
     let port = crate::config::port();
@@ -2251,7 +2269,10 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
         None
     };
     if port {
-        toplevel.set_title("STAR/PORT · Playtronics".into());
+        let title = std::env::var("STARWM_PORT_NAME")
+            .map(|name| format!("STAR/PORT · {name}"))
+            .unwrap_or_else(|_| "STAR/PORT · Playtronics".into());
+        toplevel.set_title(title);
         toplevel.set_app_id("starport.desktop".into());
         // Request a floating, full-HD client area. Release the constraints
         // after mapping so a viewer can resize the desktop.
@@ -2267,6 +2288,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     let mut event_loop: EventLoop<State> = EventLoop::try_new().map_err(|e| e.to_string())?;
     let display: Display<State> = Display::new().map_err(|e| e.to_string())?;
     let dh = display.handle();
+    smithay::wayland::cursor_shape::CursorShapeManagerState::new::<State>(&dh);
     let mut seat_state = SeatState::new();
     let mut seat = seat_state.new_wl_seat(&dh, "seat0");
     let keyboard = seat.add_keyboard(XkbConfig::default(), 600, 25).map_err(|e| format!("keyboard: {e:?}"))?;
@@ -2315,6 +2337,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
             xdg_surface,
             size: initial_size,
             configured: false,
+            pending_size: None,
             port_initial: port,
             background: None,
             formats: Vec::new(),
@@ -2451,13 +2474,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
     if autostart {
         crate::session::autostart(&name, None);
     }
-    let mut child = match command.split_first() {
-        Some((program, args)) => {
-            Some(deskhost::client_command(program, &name).args(args)
-                .spawn().map_err(|e| format!("{program}: {e}"))?)
-        }
-        None => None,
-    };
+    let mut child = child::initial_child(command, &name)?;
     let stats = std::env::var_os("STARWM_WL_STATS").is_some();
     while state.running {
         let wait = state.show_in().unwrap_or(std::time::Duration::from_millis(250));
@@ -2514,4 +2531,11 @@ pub fn render_node() -> Option<libc::dev_t> {
     let mut nodes: Vec<_> = dir.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD"))).collect();
     nodes.sort();
     Some(std::fs::metadata(nodes.first()?).ok()?.rdev() as libc::dev_t)
+}
+
+
+// Wayland pointer events already use logical surface coordinates. Smithay
+// subtracts this origin from the event location before delivering it.
+fn mirror_origin((dx, dy): (i32, i32)) -> smithay::utils::Point<f64, smithay::utils::Logical> {
+    (-(dx as f64), -(dy as f64)).into()
 }

@@ -14,7 +14,7 @@ use smithay::backend::renderer::element::surface::{render_elements_from_surface_
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::space::{space_render_elements, SpaceRenderElements};
-use smithay::input::pointer::{CursorImageStatus, CursorImageSurfaceData};
+use smithay::input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData};
 use smithay::output::Output;
 use smithay::render_elements;
 use smithay::utils::{Point, Transform};
@@ -31,40 +31,32 @@ render_elements! {
 
 /// The pointer's pictures from the cursor theme, by name and size.
 pub struct Cursors {
-    theme: xcursor::CursorTheme,
-    size: u32,
+    theme: crate::cursors::Theme,
     loaded: HashMap<(String, u32), Option<(MemoryRenderBuffer, Point<i32, smithay::utils::Logical>)>>,
 }
 
 impl Cursors {
     pub fn load() -> Self {
-        let name = std::env::var("XCURSOR_THEME").ok().filter(|t| !t.is_empty()).unwrap_or_else(|| "default".into());
-        let size = std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(24);
-        Cursors { theme: xcursor::CursorTheme::load(&name), size, loaded: HashMap::new() }
+        Cursors { theme: crate::cursors::Theme::load(), loaded: HashMap::new() }
     }
 
     /// A cursor's picture and hot spot at a scale, the arrow when the theme
     /// lacks the one asked for.
-    fn get(&mut self, name: &str, scale: u32) -> Option<(MemoryRenderBuffer, Point<i32, smithay::utils::Logical>)> {
-        let key = (name.to_string(), scale);
+    fn get(&mut self, icon: CursorIcon, scale: u32) -> Option<(MemoryRenderBuffer, Point<i32, smithay::utils::Logical>)> {
+        let key = (icon.name().to_string(), scale);
         if !self.loaded.contains_key(&key) {
-            let found = self.read(name, scale).or_else(|| self.read("default", scale)).or_else(|| self.read("left_ptr", scale));
+            let found = self.read(icon, scale).or_else(|| self.read(CursorIcon::Default, scale));
             let found = found.or_else(|| Some(arrow(scale)));
             self.loaded.insert(key.clone(), found);
         }
         self.loaded.get(&key).cloned().flatten()
     }
 
-    fn read(&self, name: &str, scale: u32) -> Option<(MemoryRenderBuffer, Point<i32, smithay::utils::Logical>)> {
-        let path = self.theme.load_icon(name)?;
-        let bytes = std::fs::read(path).ok()?;
-        let images = xcursor::parser::parse_xcursor(&bytes)?;
-        let want = self.size * scale;
-        let best = images.iter().min_by_key(|i| (i.size as i64 - want as i64).abs())?.size;
-        let image = images.iter().find(|i| i.size == best && i.delay == images.iter().find(|j| j.size == best).map_or(0, |j| j.delay))?;
+    fn read(&self, icon: CursorIcon, scale: u32) -> Option<(MemoryRenderBuffer, Point<i32, smithay::utils::Logical>)> {
+        let image = self.theme.image(icon, scale)?;
         let buffer = MemoryRenderBuffer::from_slice(
             &image.pixels_rgba,
-            Fourcc::Abgr8888,
+            Fourcc::Argb8888,
             (image.width as i32, image.height as i32),
             scale as i32,
             Transform::Normal,
@@ -139,7 +131,7 @@ pub fn elements(state: &mut State, renderer: &mut GlesRenderer, output: &Output,
             }
             CursorImageStatus::Named(icon) => {
                 let s = scale.ceil().max(1.0) as u32;
-                if let Some((buffer, hot)) = state.cursor_images.get(icon.name(), s) {
+                if let Some((buffer, hot)) = state.cursor_images.get(*icon, s) {
                     let p = (at - hot.to_f64()).to_physical(scale);
                     if let Ok(e) = MemoryRenderBufferRenderElement::from_buffer(renderer, p, &buffer, None, None, None, Kind::Cursor) {
                         out.push(Element::Memory(e));

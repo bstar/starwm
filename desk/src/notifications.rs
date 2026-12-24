@@ -354,7 +354,7 @@ pub(super) fn sync(d: &mut Desk, host: &Host, screens: &[Monitor], active: usize
     let hover = d.hover.as_ref().filter(|v| v.0 == c.layer.id()).map(|v| v.1);
     let key = format!("{} {w} {h} {s} {p:?} {hover:?}", c.revision);
     if c.key != key {
-        let mut cv = Cv::new(w, h, s);
+        let mut cv = Cv::themed(w, h, s, &p);
         let mut zones = vec![];
         let mut chip = |cv: &mut Cv, x: f32, y: f32, width: f32, label: &str, b: Button, selected: bool| {
             let act = Act::Notify(b);

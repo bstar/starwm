@@ -1,0 +1,11 @@
+#!/bin/sh
+# Keep the Google popup and X in one real browser profile, separate from
+# normal browsing. STAR/WM docks the first window in the launch group.
+set -eu
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+theme=$root/share/startwitter
+profile=${XDG_DATA_HOME:-"$HOME/.local/share"}/startwitter/chromium
+mkdir -p -m 700 "$profile"
+exec chromium --ozone-platform=wayland --user-data-dir="$profile" \
+    --no-first-run --no-default-browser-check --force-dark-mode \
+    --load-extension="$theme" --app=https://x.com/home

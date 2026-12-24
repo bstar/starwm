@@ -100,7 +100,7 @@ fn rate(bytes: u64) -> String {
     }
 }
 pub fn details(v: &Vpn, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
-    let mut cv = Cv::new(352, 300, s);
+    let mut cv = Cv::themed(352, 300, s, p);
     let mut zones = vec![];
     cv.rrect(0., 0., 352., 300., 7., p.panel);
     cv.ring(0., 0., 352., 300., 7., p.line);

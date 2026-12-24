@@ -274,9 +274,11 @@ pub enum Ask {
     /// Start a program, by a shell command.
     Run(String),
     Launcher,
+    Campfire,
     Workspace(usize),
     WorkspaceOn(usize, String),
     Palette(String),
+    Variant(String),
     Pattern(Option<String>),
     /// The clock's ways, or one of them set: the config's key and value.
     Clock(Option<(&'static str, String)>),
@@ -293,16 +295,8 @@ dock kill APP                force quit a panel app and retain its pin
 dock toggle APP              put it away, or back where it was
 dock list [--json]           what is docked, where, how big
 undock APP                   back to a window among the others
-mode [floating|scrolling|tiling|next]
-mode focus|move|monitor left|right|up|down
-mode focus parent|child
-mode tabbed|stacking|toggle-float
+mode focus|monitor left|right|up|down
 notifications [status|toggle|quiet|clear]
-mode resize [left|right|up|down]
-mode split horizontal|vertical  choose next split
-mode horizontal|vertical|rotate  change focused group
-mode balance                    equalize tile sizes
-mode grow|shrink
 outputs [--json]             monitors and their logical work areas
 win output WHO NAME          move a window to a monitor
 win list [--json]            letter, workspace, app, place and title
@@ -318,11 +312,13 @@ win snap WHO PART            left, right, top, bottom, top-left, top-right,
 win wait WHO [--timeout S]   answer with its letter once there is such a
                              window (10 seconds unless told), fail if none
 run COMMAND...               start a program here, by a shell command
+campfire                     toggle the daily story reader
 launcher                     open the launcher, or put it away
 screenshot [pick|window|screen|all|OUTPUT|cancel] [both|save|copy]
 ws N [OUTPUT]                switch workspace 1–10 on the active or named monitor
 pattern [NAME]               list patterns or set the active Playtronics workspace
-palette NAME                 Playtronics palette from the desktop menu, or auto
+palette NAME                 Playtronics accent from the desktop menu, or auto
+variant NAME                 Playtronics surfaces: graphite or newsprint
 clock                        how the clock reads
 clock 12|24                  twelve hours with AM and PM, or twenty-four
 clock seconds on|off
@@ -453,6 +449,7 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         ["win", "snap", _, part] => snap_named(part).map(|p| Ask::WinSnap { who: rest[2].to_string(), part: p.to_string() }).ok_or(format!("no part `{part}`: {}", SNAPS.join(", "))),
         ["win", "snap", ..] => Err(format!("win snap WHO PART: {}", SNAPS.join(", "))),
         ["win", "wait", ..] => Ok(Ask::WinWait { who: who(2, "win wait")?, seconds: timeout.unwrap_or(10) }),
+        ["campfire"] => Ok(Ask::Campfire),
         ["launcher"] => Ok(Ask::Launcher),
         ["win", "move", ..] => {
             let at = match rest.get(3) {
@@ -472,6 +469,7 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         ["ws", n] => n.parse::<usize>().ok().filter(|n| *n > 0).map(|n| Ask::Workspace(n - 1)).ok_or(format!("no workspace `{n}`")),
         ["pattern"] => Ok(Ask::Pattern(None)),
         ["pattern", name] => Ok(Ask::Pattern(Some(name.to_string()))),
+        ["variant", name] => Ok(Ask::Variant(name.to_lowercase())),
         ["palette", name] => Ok(Ask::Palette(name.to_lowercase())),
         ["clock"] => Ok(Ask::Clock(None)),
         ["clock", hours @ ("12" | "24")] => Ok(Ask::Clock(Some(("clock", hours.to_string())))),

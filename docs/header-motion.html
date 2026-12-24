@@ -1,0 +1,83 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Playtronics · Header motion</title>
+<style>
+@font-face{font-family:Plex;src:local("IBM Plex Sans Medium"),url(../fonts/IBMPlexSans-Medium.ttf)}
+@font-face{font-family:Mono;src:local("IBM Plex Mono Medium"),url(../fonts/IBMPlexMono-Medium.ttf)}
+*{box-sizing:border-box}body{margin:0;background:#101114;color:#ececf0;font:14px Plex,system-ui;--surface:#202328;--text:#eee;--edge:#3d4249;--pin:#d4b6ff;--min:#ffc49f;--max:#99e7cc;--close:#ff8996;--accent:#efafd6}
+main{width:min(1210px,94%);margin:4vh auto}header,nav,.meta,.bar,footer{display:flex;align-items:center}header,footer{justify-content:space-between;flex-wrap:wrap;gap:16px}small,b,footer,button{font:12px Mono,monospace}small{letter-spacing:2px;color:var(--accent)}h1{font-size:clamp(26px,3vw,38px);font-weight:500;letter-spacing:-1.5px;margin:6px 0 0}nav{flex-wrap:wrap;gap:6px}button{cursor:pointer;color:inherit;background:#1a1c20;border:1px solid #36383f;padding:9px 13px;border-radius:7px}button:hover{border-color:#aaa}button[aria-pressed=true]{background:#efafd6;color:#201920;border-color:transparent}button:focus-visible{outline:2px solid #93dec7;outline-offset:1px}
+section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 4%;margin:24px 0}article{border-top:1px solid #313338;padding:16px 0 20px}.meta{gap:11px;margin-bottom:12px}b{color:var(--accent)}strong{font-size:16px;font-weight:500}em{font:13px Plex,system-ui;color:#a3a6b1;margin-left:auto;text-align:right}
+.bar{height:38px;background:linear-gradient(#ffffff04,#00000005),var(--surface);color:var(--text);border:1px solid var(--edge);border-radius:9px 9px 0 0;position:relative;isolation:isolate}.bar:before{content:"";position:absolute;inset:0;background:radial-gradient(#8882 .6px,transparent .7px) 0 0/3px 3px;z-index:-1}.title{flex:1;font:13px Plex,system-ui;margin-left:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bar button{padding:0;width:34px;height:36px;border:none;background:transparent;position:relative;flex:none;touch-action:manipulation}.bar button:focus-visible{outline-offset:-3px}canvas{display:block;width:34px;height:36px;pointer-events:none}.paper{--surface:#d5d0c6;--text:#29272a;--edge:#96928c;--pin:#493858;--min:#66351e;--max:#244b40;--close:#852536}footer{border-top:1px solid #313338;padding-top:16px;color:#aaaeb7;line-height:1.6}.large section{grid-template-columns:1fr}.large .bar{zoom:2}@media(max-width:880px){section{grid-template-columns:1fr}.large .bar{zoom:1.4}em{font-size:11px}}@media(max-width:500px){.meta{flex-wrap:wrap}em{width:100%;text-align:left}.large .bar{zoom:1.25}}
+</style>
+<main><header><div><small>PLAYTRONICS &nbsp; / &nbsp; STAR·WM</small><h1>Window controls</h1></div>
+<nav><button id="play">Auto preview</button><button id="slow">Slow motion</button><button id="zoom">Enlarge</button><button id="theme">Newsprint</button></nav></header>
+<section></section><footer><span>Hover or focus a button to take over. Press to feel the click.</span><span>01 — 10 &nbsp; / &nbsp; Motion studies</span></footer></main>
+<script>
+const ideas=[
+['Magnetic ink','The mark leans toward your pointer.'],
+['Split signal','Two color echoes snap into register.'],
+['Orbit','A spark draws a fine broken halo.'],
+['Paper fold','A corner turns over to reveal the mark.'],
+['Afterimage','A second stroke trails the action.'],
+['Viewfinder','Four corners lock onto the icon.'],
+['Starburst','A short flare leaves a luminous center.'],
+['Tide','A curved wave reverses the ink.'],
+['Kinetic type','Each glyph acts out its command.'],
+['Constellation','Fine lines connect a set of tiny stars.']
+]
+const names=['Pin','Minimize','Maximize','Close'],vars=['pin','min','max','close']
+const paths=[
+'M9.41 -.2 16.2 6.59 15.07 7.72 14.36 7.01 11.63 9.75 11.63 12.57 10.12 14.08 6.59 10.55 3.05 14.08 1.92 12.95 5.45 9.41 1.92 5.88 3.43 4.37 6.25 4.37 8.99 1.64 8.28 .93Z M10.12 2.77 6.92 5.97 4.27 5.97 10.03 11.73 10.03 9.08 13.23 5.88Z',
+'M2.36 6.64 3.64 5.36 8 9.73 12.36 5.36 13.64 6.64 8 12.27Z',
+'M2.36 9.36 8 3.73 13.64 9.36 12.36 10.64 8 6.27 3.64 10.64Z',
+'M3.36 4.64 4.64 3.36 12.64 11.36 11.36 12.64Z M3.36 11.36 11.36 3.36 12.64 4.64 4.64 12.64Z'].map(d=>new Path2D(d))
+const all=[],tau=2*Math.PI,reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+let auto=!reduced,speed=1,clock=0,last=performance.now(),manual=null,keyboard=null
+const $=id=>document.getElementById(id)
+function toggle(id,on,fn){const el=$(id);el.setAttribute('aria-pressed',on);el.onclick=()=>{on=!on;el.setAttribute('aria-pressed',on);fn(on)}}
+toggle('play',auto,v=>{auto=v;clock=0});toggle('slow',false,v=>speed=v?.32:1);toggle('zoom',false,v=>document.body.classList.toggle('large',v));toggle('theme',false,v=>{document.body.classList.toggle('paper',v);colors()})
+ideas.forEach(([name,desc],i)=>{
+const a=document.createElement('article');a.innerHTML='<div class="meta"><b>'+String(i+1).padStart(2,'0')+'</b><strong>'+name+'</strong><em>'+desc+'</em></div><div class="bar"></div>'
+document.querySelector('section').append(a);const bar=a.lastChild
+names.forEach((n,j)=>{
+const el=document.createElement('button');el.setAttribute('aria-label',name+' — '+n);el.innerHTML='<canvas width="136" height="144"></canvas>';bar.append(el)
+if(!j)bar.insertAdjacentHTML('beforeend','<span class="title">STAR/Fold</span>')
+const o={el,i,j,c:el.firstChild.getContext('2d'),t:0,x:0,y:0,down:false,dirty:true};all.push(o)
+el.onpointerenter=()=>manual=o;el.onpointermove=e=>{const r=el.getBoundingClientRect();o.x=e.clientX/r.width-r.left/r.width-.5;o.y=(e.clientY-r.top)/r.height-.5;o.dirty=true}
+el.onpointerleave=el.onpointercancel=()=>{manual=null;o.down=false;o.dirty=true}
+el.onfocus=()=>{if(el.matches(':focus-visible'))keyboard=o};el.onblur=()=>{keyboard=null;o.down=false;o.dirty=true}
+el.onpointerdown=()=>{o.down=true;o.dirty=true};el.onpointerup=()=>{o.down=false;o.dirty=true}
+el.onkeydown=e=>{if([' ','Enter'].includes(e.key)){o.down=true;o.dirty=true}};el.onkeyup=el.onpointerup
+})})
+let pal,bg
+function colors(){const css=getComputedStyle(document.body);pal=vars.map(v=>css.getPropertyValue('--'+v).trim());bg=css.getPropertyValue('--surface').trim();all.forEach(o=>o.dirty=true)}colors()
+function paint(o){
+const {i,j,c,t}=o,col=pal[j],u=t*t*(3-2*t),peak=Math.sin(Math.PI*t),dir=[1,1,-1,1][j]
+c.setTransform(4,0,0,4,68,72);c.clearRect(-17,-18,34,36);c.lineCap='round';c.lineJoin='round'
+if(o.down){c.translate(0,1);c.scale(.87,.87)}
+function glyph(x=0,y=0,s=1,r=0,color=col,alpha=1){c.save();c.translate(x,y);c.rotate(r);c.scale(s,s);c.translate(-8,-8);c.fillStyle=color;c.globalAlpha=alpha;c.fill(paths[j],j?'nonzero':'evenodd');c.restore()}
+function line(points,a=1,w=1,color=col){c.beginPath();points.forEach(([x,y])=>c.lineTo(x,y));c.strokeStyle=color;c.globalAlpha=a;c.lineWidth=w;c.stroke();c.globalAlpha=1}
+function dot(x,y,r,a=1){c.fillStyle=col;c.globalAlpha=a;c.beginPath();c.arc(x,y,r,0,tau);c.fill();c.globalAlpha=1}
+function polar(a,r){return [Math.cos(a)*r,Math.sin(a)*r]}
+function cut(shape){glyph();c.save();c.clip(shape);c.fillStyle=col;c.fillRect(-17,-18,34,36);glyph(0,0,1,0,bg);c.restore()}
+if(!t)return glyph()
+switch(i){
+case 0:{const x=o.x*7*u,y=o.y*7*u;const g=c.createRadialGradient(x,y,0,x,y,16);g.addColorStop(0,col+'46');g.addColorStop(1,col+'00');c.fillStyle=g;c.fillRect(-17,-18,34,36);glyph(x,y,1+.18*u+.14*peak);break}
+case 1:for(let k of [-1,1])glyph(k*(5*peak+1*u),-k*peak,1,0,k<0?pal[2]:pal[3],.7*peak+.24*u);glyph(0,0,1+.12*u);break
+case 2:{let end=-1.57+u*5.45;for(let k=0;k<2;k++){c.beginPath();c.arc(0,0,12,end-u*2.48+k*Math.PI,end+k*Math.PI);c.lineWidth=1;c.strokeStyle=col;c.globalAlpha=.78*u;c.stroke();c.globalAlpha=1;dot(...polar(end+k*Math.PI,12),1.5*u)}glyph(0,0,1+.08*u);break}
+case 3:{let p=new Path2D();p.roundRect(-13,-13,26,26,4);c.save();c.clip(p);const a=26-52*u;let fold=new Path2D();fold.moveTo(13,-13);fold.lineTo(13,13-a);fold.lineTo(a-13,-13);fold.closePath();cut(fold);line([[13,13-a],[a-13,-13]],peak,3,bg);c.restore();break}
+case 4:for(let n=2;n>0;n--)glyph(0,-dir*n*(3+peak)*u,1-n*.09,0,col,(.33/n)*u);glyph(0,dir*3*u,1+.08*peak);break
+case 5:for(let x of [-1,1])for(let y of [-1,1]){let r=16-5*u-1.5*peak;line([[x*(r-4),y*r],[x*r,y*r],[x*r,y*(r-4)]],u,1.35)}glyph(0,0,1-.12*peak);break
+case 6:for(let k=0;k<8;k++){let a=k*tau/8+.28*u;line([polar(a,8+5*t),polar(a,8+5*t+3*peak)],peak,1.4)}c.shadowColor=col;c.shadowBlur=18*u;glyph(0,0,1+.25*peak+.14*u);c.shadowBlur=0;break
+case 7:{const wave=new Path2D(),y=15-30*u;wave.moveTo(-15,y);wave.bezierCurveTo(-6,y-12*peak,5,y+12*peak,15,y);wave.lineTo(15,16);wave.lineTo(-15,16);wave.closePath();c.save();c.beginPath();c.arc(0,0,13,0,tau);c.clip();cut(wave);c.restore();break}
+case 8:if(j===0)glyph(0,2*u,1,-Math.PI*u/4);if(j===1){glyph(0,3*u,1-.15*u);line([[-6,10],[6,10]],u,1.5)}if(j===2){glyph(0,-3*u,1+.22*u);line([[-7,7],[0,2],[7,7]],u,1.75)}if(j===3)glyph(0,0,1+.25*peak+.12*u,Math.PI*u/2);break
+case 9:{const pts=[[-13,5],[-9,-9],[4,-13],[13,-3],[9,10],[-5,13],[-13,5]];for(let k=0;k<6;k++){const q=Math.min(1,Math.max(0,u*7-k)),[x,y]=pts[k],[a,b]=pts[k+1];line([[x,y],[x+(a-x)*q,y+(b-y)*q]],.4*u,.85);dot(x,y,q*(k%2?1.7:1.15))}glyph(0,0,1+.1*u);break}
+}}
+function frame(now){const dt=Math.min(50,now-last)*speed;last=now;const hand=manual||keyboard;if(!hand&&auto)clock+=dt
+const j=[2,3,1,0][Math.floor(clock/1360)%4]
+for(const o of all){const on=hand?hand===o:auto&&o.j===j&&clock%1360<940
+let t=Math.max(0,Math.min(1,o.t+(on?dt/245:-dt/205)))
+if(reduced&&!auto)t=+on
+if(!o.dirty&&t===o.t)continue
+if(on&&!hand){o.x=.28*Math.sin(t*4);o.y=-.26*t}
+o.t=t;o.dirty=false;paint(o)}requestAnimationFrame(frame)}requestAnimationFrame(frame)
+</script></html>

@@ -137,7 +137,7 @@ impl ClassicArt {
 pub(super) fn native(img: Image, s: f32) -> Cv {
     let (w, h) = ((img.w as f32 * s).round().max(1.) as i32, (img.h as f32 * s).round().max(1.) as i32);
     let img = if (w, h) == (img.w, img.h) { img } else { img.scaled(w, h) };
-    Cv { w, h, s, px: img.px }
+    Cv { w, h, s, px: img.px, heavier: false }
 }
 impl Shell {
     pub(super) fn windows_bar(&self, rect: ctl::Rect, s: f32, entries: &[Entry], hot: Option<Act>, press: Option<Act>) -> Option<Part> {

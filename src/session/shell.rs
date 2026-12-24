@@ -677,6 +677,8 @@ delegate_dmabuf!(State);
 delegate_xdg_shell!(State);
 delegate_xdg_decoration!(State);
 delegate_layer_shell!(State);
+impl smithay::wayland::tablet_manager::TabletSeatHandler for State {}
+smithay::delegate_cursor_shape!(State);
 delegate_seat!(State);
 delegate_output!(State);
 delegate_data_device!(State);

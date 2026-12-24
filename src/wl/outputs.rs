@@ -89,15 +89,7 @@ impl State {
                     Published { output, global }
                 })
                 .output;
-            let (a, b, w, h) = s.rect;
-            let scale = if s.scale.fract() == 0. { Scale::Integer(s.scale as i32) } else { Scale::Fractional(s.scale) };
-            let mode =
-                OutputMode { size: ((w as f64 * s.scale).round() as i32, (h as f64 * s.scale).round() as i32).into(), refresh: s.refresh };
-            if let Some(previous) = o.current_mode().filter(|m| *m != mode) {
-                o.delete_mode(previous);
-            }
-            o.change_current_state(Some(mode), Some(Transform::Normal), Some(scale), Some((a, b).into()));
-            o.set_preferred(mode);
+            publish_mode(o, s);
         }
         if old.is_empty() {
             return;
@@ -105,24 +97,22 @@ impl State {
         self.host.background = None;
         self.drag = None;
         let mut moves = vec![];
-        for w in &mut self.windows {
+        for i in 0..self.windows.len() {
+            let g = self.bounds(self.windows[i].toplevel.wl_surface()).unwrap_or_default();
+            let w = &mut self.windows[i];
             let s = w.toplevel.wl_surface();
-            let g = geometry(s).unwrap_or_default();
             let r = (w.x + g.loc.x, w.y + g.loc.y, g.size.w.max(1), g.size.h.max(1));
-            let (mut x, mut y) = relocate(&old, &self.screens, r);
+            let full = w.toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Fullscreen));
+            let (x, y, width, height) = placement(&old, &self.screens, r, full);
             if let Some((a, b)) = w.saved.as_mut() {
                 (*a, *b) = relocate(&old, &self.screens, (*a, *b, 1, 1));
             }
             if let Some((a, b, c, d)) = w.shell.restore.as_mut() {
                 (*a, *b) = relocate(&old, &self.screens, (*a, *b, *c, *d));
             }
-            let i = select(&self.screens, (x, y, 1, 1));
-            let screen = &self.screens[i];
-            if w.toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Fullscreen)) {
-                let (a, b, c, d) = screen.rect;
-                (x, y) = (a, b);
+            if full {
                 w.toplevel.with_pending_state(|s| {
-                    s.size = Some((c, d).into());
+                    s.size = Some((width, height).into());
                     s.fullscreen_output = None;
                 });
                 w.toplevel.send_pending_configure();
@@ -136,3 +126,73 @@ impl State {
         self.paint_background();
     }
 }
+
+fn publish_mode(o: &Output, s: &Monitor) {
+    let (a, b, w, h) = s.rect;
+    let scale = if s.scale.fract() == 0. { Scale::Integer(s.scale as i32) } else { Scale::Fractional(s.scale) };
+    let mode = OutputMode { size: mode_size((w, h), s.scale).into(), refresh: s.refresh };
+    if let Some(previous) = o.current_mode().filter(|m| *m != mode) {
+        o.delete_mode(previous);
+    }
+    // Smithay computes wl_output.mode flags during change_current_state.
+    // set_preferred alone sends no update to clients already bound.
+    o.set_preferred(mode);
+    o.change_current_state(Some(mode), Some(Transform::Normal), Some(scale), Some((a, b).into()));
+}
+
+fn placement(old: &[Monitor], new: &[Monitor], r: Rect, full: bool) -> Rect {
+    let (x, y) = relocate(old, new, r);
+    if full {
+        new[select(new, (x, y, 1, 1))].rect
+    } else {
+        (x, y, r.2, r.3)
+    }
+}
+
+fn mode_size((w, h): (i32, i32), scale: f64) -> (i32, i32) {
+    ((w as f64 * scale).round() as i32, (h as f64 * scale).round() as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_resize_and_fractional_input() {
+        let mut alpha = Monitor { name: "STAR-1".into(), rect: (0, 0, 1920, 1080), scale: 1., refresh: 60000 };
+        let mut beta = alpha.clone();
+        let mut floating = (1500, 850, 360, 180);
+        let mut full = alpha.rect;
+        for (size, scale, pixels) in [
+            ((1280, 720), 1.25, (1600, 900)),
+            ((1920, 1080), 1.25, (2400, 1350)),
+            ((1279, 721), 1.5, (1919, 1082)),
+        ] {
+            let old = [alpha.clone()];
+            let (w, h) = configured_size((alpha.rect.2, alpha.rect.3), Some(size), false).unwrap();
+            alpha.rect = (0, 0, w, h);
+            alpha.scale = scale;
+            assert_eq!(mode_size((w, h), alpha.scale), pixels);
+            let new = std::slice::from_ref(&alpha);
+            full = placement(&old, new, full, true);
+            floating = placement(&old, new, floating, false);
+            assert_eq!(full, (0, 0, size.0, size.1));
+            assert_eq!(floating, ((w - 360).min(920), 656, 360, 180));
+            let click = smithay::utils::Point::from((31.75, 18.25));
+            let local = click - mirror_origin((11, 7));
+            assert_eq!((local.x, local.y), (42.75, 25.25));
+            assert_eq!(beta.rect, (0, 0, 1920, 1080));
+            assert_eq!(beta.scale, 1.);
+        }
+        let (w, h) = configured_size((beta.rect.2, beta.rect.3), Some((0, 900)), false).unwrap();
+        beta.rect = (0, 0, w, h);
+        assert_eq!(beta.rect, (0, 0, 1920, 900));
+        assert_eq!(alpha.rect, (0, 0, 1279, 721));
+        assert_eq!(configured_size((w, h), Some((800, 0)), false), Some((800, 900)));
+        assert_eq!(configured_size((w, h), Some((0, 0)), false), None);
+        assert_eq!(configured_size((w, h), Some((800, 600)), true), None);
+    }
+}
+
+#[cfg(test)]
+mod wire;

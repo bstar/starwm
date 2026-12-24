@@ -40,11 +40,13 @@ def run(directory):
         if key in ("SWAYSOCK", "DISPLAY", "WAYLAND_SOCKET", "WAYLAND_DISPLAY", "NIRI_SOCKET") or key.startswith("STARWM_"):
             del env[key]
     env.update(
+        HOME=str(directory), DBUS_SESSION_BUS_ADDRESS=f"unix:path={directory}/none",
         STARWM_SCREENSHOT_DIR=str(directory / "shots"),
         XDG_RUNTIME_DIR=str(directory), XDG_CONFIG_HOME=str(directory / "config"),
         XDG_STATE_HOME=str(directory / "state"), XDG_DATA_HOME=str(directory / "data"),
         XDG_CACHE_HOME=str(directory / "cache"), LIBGL_ALWAYS_SOFTWARE="1",
-        LD_LIBRARY_PATH=f"{BUILD}:{BUILD / 'deps'}", WLR_BACKENDS="headless",
+        LD_LIBRARY_PATH=os.pathsep.join(filter(None, (
+            str(BUILD), str(BUILD / "deps"), env.get("LD_LIBRARY_PATH")))), WLR_BACKENDS="headless",
         WLR_HEADLESS_OUTPUTS="2", WLR_RENDERER="pixman", STARWM_WL_EXIT_WITH_CHILD="1",
     )
     config = directory / "sway.conf"
@@ -114,10 +116,16 @@ def run(directory):
                 until(lambda: status()["focus"] == "A")
                 until(lambda: host_windows(json.loads(call("swaymsg", "-rt", "get_tree"))) == 1)
                 call("swaymsg", '[app_id="starwm"] focus')
-                for key, expected in (("t", "tiling"), ("r", "scrolling"), ("f", "floating"),
-                                      ("m", "scrolling"), ("f", "floating")):
+                call(STAR, "msg", "campfire")
+                prefs = directory / "state/starwm/playtronics/campfire.json"
+                call("wtype", "-s", "350", "-k", "d", "-s", "150", "-k", "Right", "-s", "150", "-k", "Escape", "-s", "100")
+                until(prefs.exists)
+                saved = json.loads(prefs.read_text())
+                assert not saved["dots"] and saved[saved["last"]] > 0, saved
+                assert status()["focus"] == "A"
+                for key in ("t", "r", "f", "m"):
                     call("wtype", "-s", "100", "-M", "logo", "-k", key, "-m", "logo", "-s", "100")
-                    assert status()["mode"] == expected, key
+                    assert status()["mode"] == "floating", key
                 def super_key(key, focus=None):
                     call("wtype", "-s", "100", "-M", "logo", "-k", key, "-m", "logo", "-s", "100")
                     if focus:
@@ -162,39 +170,13 @@ def run(directory):
                 until(lambda: any(w["app"] == "shortcut-test" for w in status()["windows"]))
                 super_key("h", "A")
                 super_key("l", "B")
-                def check_width(slot):
-                    def width():
-                        return next(w["w"] for w in status()["windows"] if w["slot"] == slot)
-                    original = width()
-                    super_key("equal")
-                    until(lambda: 22 <= width() - original <= 26)
-                    super_key("minus")
-                    until(lambda: abs(width() - original) <= 2)
-                    call("wtype", "-s", "100", "-M", "logo", "-P", "equal", "-s", "650", "-p", "equal", "-m", "logo", "-s", "100")
-                    until(lambda: width() >= original + 46)
-                    time.sleep(0.3)
-                    released = width()
-                    time.sleep(0.2)
-                    assert width() == released
-
-                super_key("t")
-                check_width("B")
-                super_key("v")
                 super_key("KP_Enter", "C")
                 super_key("k", "B")
                 super_key("j", "C")
-                super_key("e")
-                until(lambda: len({w["y"] for w in status()["windows"]}) == 1)
-                super_key("e")
-                until(lambda: len({w["y"] for w in status()["windows"]}) == 2)
-                super_key("h", "A")
-                super_key("r")
-                check_width("A")
-                super_key("l", "B")
-                super_key("l", "C")
-                super_key("h", "B")
-                super_key("h", "A")
-                super_key("f")
+                super_key("0")
+                until(lambda: status()["workspace"] == 10)
+                super_key("1")
+                until(lambda: status()["workspace"] == 1)
                 for slot in ("C", "B"):
                     call(STAR, "win", "close", slot)
                 until(lambda: len(status()["windows"]) == 1 and status()["focus"] == "A")
@@ -222,27 +204,24 @@ def run(directory):
         call(STAR, "ws", "1", "HEADLESS-1")
         until(lambda: first()["visible"])
         reopen_windows()
-        # Keep the same clients alive across layout, workspace and library changes.
+        # Keep the same clients alive across theme, workspace and library changes.
         inner = Path(env["STARWM_SOCKET"]).name.removeprefix("starwm-").removesuffix(".sock")
         original = first()
         for count in (2, 3):
             children.append(subprocess.Popen(["foot", "sleep", "120"], env=dict(env, WAYLAND_DISPLAY=inner)))
             until(lambda: len(status()["windows"]) == count and all(w["w"] > 0 for w in status()["windows"]))
-        call(STAR, "mode", "tiling")
-        until(lambda: all(w["w"] < 400 for w in status()["windows"]))
+        for mode in ("tiling", "scrolling", "next"):
+            result = subprocess.run([STAR, "mode", mode], env=env, capture_output=True, timeout=4)
+            assert result.returncode != 0 and b"floating" in result.stderr, result
         call(STAR, "scheme", "nextstep")
         until(lambda: status()["desktop"] == "nextstep" and status()["mode"] == "floating")
         until(lambda: first()["w"] == original["w"])
         call(STAR, "scheme", "playtronics")
-        until(lambda: status()["desktop"] == "playtronics" and status()["mode"] == "tiling")
-        until(lambda: all(w["w"] < 400 for w in status()["windows"]))
-        widths = [w["w"] for w in status()["windows"]]
-        assert max(widths) - min(widths) <= 1
+        until(lambda: status()["desktop"] == "playtronics" and status()["mode"] == "floating")
         call(STAR, "ws", "2", "HEADLESS-2")
-        call(STAR, "mode", "tiling")
         call(STAR, "ws", "1", "HEADLESS-1")
         call(STAR, "win", "output", "B", "HEADLESS-2")
-        until(lambda: any(w["slot"] == "B" and w["x"] > 1024 and w["w"] > 1100 for w in status()["windows"]))
+        until(lambda: any(w["slot"] == "B" and w["x"] > 1024 for w in status()["windows"]))
         assert next(w for w in status()["windows"] if w["slot"] == "B")["workspace"] == 2
         call(STAR, "ws", "2", "HEADLESS-2")
         call(STAR, "ws", "3")
@@ -252,27 +231,24 @@ def run(directory):
         assert [o["workspace"] for o in status()["outputs"]] == [1, 3]
         call(STAR, "ws", "2", "HEADLESS-2")
         call(STAR, "ws", "1", "HEADLESS-1")
-        call(STAR, "mode", "focus", "right")
+        call(STAR, "mode", "monitor", "right")
         assert status()["focus"] == "B" and status()["workspace"] == 2
-        call(STAR, "mode", "focus", "left")
-        assert status()["focus"] == "C"
+        call(STAR, "mode", "monitor", "left")
+        assert status()["workspace"] == 1 and status()["focus"] in ("A", "C")
         call(STAR, "win", "output", "B", "HEADLESS-1")
         until(lambda: all(w["x"] < 1024 for w in status()["windows"]))
         call(STAR, "ws", "2", "HEADLESS-2")
-        call(STAR, "mode", "floating")
         call(STAR, "ws", "1", "HEADLESS-1")
-        call(STAR, "mode", "scrolling")
-        until(lambda: sum(w["visible"] for w in status()["windows"]) == 2)
+        until(lambda: sum(w["visible"] for w in status()["windows"]) == 3)
         call(STAR, "palette", "graphite")
         call(STAR, "ws", "2", "HEADLESS-2")
         assert status()["mode"] == "floating"
         call(STAR, "palette", "midnight")
-        call(STAR, "mode", "tiling")
         call(STAR, "scheme", "warp")
         until(lambda: status()["desktop"] == "warp")
         assert status()["mode"] == "floating"
         assert [(o["workspace"], o["desktop"], o["mode"]) for o in status()["outputs"]] == [
-            (1, "playtronics", "scrolling"), (2, "warp", "floating")]
+            (1, "playtronics", "floating"), (2, "warp", "floating")]
         for mode in ("tiling", "scrolling", "next"):
             result = subprocess.run([STAR, "mode", mode], env=env, capture_output=True, timeout=4)
             assert result.returncode != 0 and b"floating" in result.stderr, result
@@ -280,20 +256,19 @@ def run(directory):
         assert status()["desktop"] == "warp" and status()["mode"] == "floating"
         call(STAR, "ws", "1", "HEADLESS-1")
         until(lambda: status()["desktop"] == "playtronics")
-        assert status()["mode"] == "scrolling" and status()["palette"] == "graphite"
+        assert status()["mode"] == "floating" and status()["palette"] == "graphite"
         call(STAR, "ws", "2", "HEADLESS-2")
         until(lambda: status()["desktop"] == "warp")
         call(STAR, "scheme", "playtronics")
         until(lambda: status()["desktop"] == "playtronics")
-        assert status()["mode"] == "tiling" and status()["palette"] == "midnight"
+        assert status()["mode"] == "floating" and status()["palette"] == "midnight"
         call(STAR, "ws", "1", "HEADLESS-1")
         for args in [("restart", "--config"), ("restart",), ("reload",)]:
             call(STAR, *args)
-            assert status()["mode"] == "scrolling" and len(status()["windows"]) == 3
-        assert status()["mode"] == "scrolling"
+            assert status()["mode"] == "floating" and len(status()["windows"]) == 3
+        assert status()["mode"] == "floating"
         call(STAR, "win", "focus", "A")
         until(lambda: any(w["slot"] == "A" and w["visible"] for w in status()["windows"]))
-        call(STAR, "mode", "floating")
         for w in status()["windows"]:
             if w["slot"] != "A":
                 call(STAR, "win", "close", w["slot"])

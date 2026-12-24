@@ -255,30 +255,7 @@ pub fn ask_reload() -> Res<String> {
     Err("no `starwm wayland` answered".into())
 }
 
-/// Use the same display and browser profile for the initial client, RUN,
-/// and descendants such as shells opened in a terminal.
-pub fn client_command(program: &str, display: &str) -> std::process::Command {
-    let mut child = std::process::Command::new(program);
-    child.env("WAYLAND_DISPLAY", display).env_remove("DISPLAY");
-    if crate::config::port() {
-        // Chromium forwards launches to the process owning its profile,
-        // even when that process is connected to another Wayland display.
-        // Keep the browser's own product subdirectory under each viewer.
-        child.env("STARWM_SOCKET", socket_path(display))
-            .env_remove("STARPORT_DRAG_SOCKET")
-            .env_remove("STARPORT_RECORDER_DOCK")
-            .env_remove("CHROME_USER_DATA_DIR")
-            .env("CHROME_CONFIG_HOME", crate::config::config_home().join("starport").join(display));
-    }
-    child
-}
-
-/// Where the compositor on a display listens for commands.
-pub fn socket_path(display: &str) -> PathBuf {
-    // Exclude viewer instances from the login desktop's fallback search.
-    let prefix = if crate::config::port() { "starport" } else { "starwm" };
-    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join(format!("{prefix}-{display}.sock"))
-}
+pub use super::child::{client_command, socket_path};
 
 /// A running compositor to talk to: the one named, the one this program
 /// runs in, or the one started last that still answers.

@@ -317,7 +317,7 @@ pub fn details(a: &Audio, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32, 
     } else {
         270
     };
-    let mut cv = Cv::new(WIDTH, h, s);
+    let mut cv = Cv::themed(WIDTH, h, s, p);
     let mut zones = vec![];
     let v = &a.state;
     cv.rrect(0., 0., 492., h as f32, 9., p.panel);

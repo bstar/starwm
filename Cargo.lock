@@ -1946,6 +1946,7 @@ dependencies = [
  "ttf-parser",
  "wayland-client",
  "wayland-protocols",
+ "xcursor",
  "zbus",
 ]
 

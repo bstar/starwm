@@ -16,6 +16,7 @@ fn blend(a: u32, b: u32, n: u32) -> u32 {
 pub(super) fn palette(s: &'static Scheme) -> Palette {
     let l = &s.look;
     Palette {
+        variant: palette::Variant::Graphite,
         name: s.id,
         desk: opaque(l.desktop),
         panel: opaque(l.face),

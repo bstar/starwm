@@ -31,7 +31,6 @@ impl Default for Recovery {
 struct Pending {
     start: Instant,
     rows: Vec<Row>,
-    layout: String,
     matched: HashSet<ObjectId>,
 }
 
@@ -43,7 +42,6 @@ struct Row {
     pinned: bool,
     minimized: bool,
     rect: (i32, i32, i32, i32),
-    member: String,
 }
 
 fn path(name: &str) -> PathBuf {
@@ -58,7 +56,7 @@ fn valid(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
 }
 
-fn decode(text: &str) -> Option<(usize, String, Vec<Row>)> {
+fn decode(text: &str) -> Option<(usize, Vec<Row>)> {
     let mut lines = text.lines();
     let mut header = lines.next()?.splitn(3, '\t');
     if header.next()? != "star-session-1" {
@@ -69,7 +67,7 @@ fn decode(text: &str) -> Option<(usize, String, Vec<Row>)> {
         .parse::<usize>()
         .ok()
         .filter(|w| *w < SLOTS)?;
-    let layout = header.next()?.to_owned();
+    let layout = header.next()?;
     if layout.len() > 32768 || layout.split_whitespace().count() > 1024 {
         return None;
     }
@@ -97,7 +95,7 @@ fn decode(text: &str) -> Option<(usize, String, Vec<Row>)> {
         if rect.2 <= 0 || rect.3 <= 0 {
             return None;
         }
-        let member = f.next()?.to_owned();
+        let member = f.next()?;
         if member.len() > 300 || f.next().is_some() {
             return None;
         }
@@ -108,10 +106,9 @@ fn decode(text: &str) -> Option<(usize, String, Vec<Row>)> {
             pinned,
             minimized,
             rect,
-            member,
         });
     }
-    Some((ws, layout, rows))
+    Some((ws, rows))
 }
 
 fn store(file: PathBuf, data: &str) -> std::io::Result<()> {
@@ -133,8 +130,7 @@ fn store(file: PathBuf, data: &str) -> std::io::Result<()> {
 
 fn save(state: &mut State, name: &str) -> Result<usize, String> {
     let d = desk!(state).as_mut().ok_or("desktop unavailable")?;
-    let layout = save_layout(d, &mut state.windows);
-    let mut data = format!("star-session-1\t{}\t{layout}\n", d.workspace);
+    let mut data = format!("star-session-1\t{}\t\n", d.workspace);
     let mut count = 0;
     for w in &state.windows {
         let s = w.toplevel.wl_surface();
@@ -152,9 +148,8 @@ fn save(state: &mut State, name: &str) -> Result<usize, String> {
         let (x, y, width, height) = state.window_rect(s);
         let (x, y) = (x - o.rect.0, y - o.rect.1);
         let sh = &w.shell;
-        let member = sh.kept.get("layout").map(String::as_str).unwrap_or("");
         data.push_str(&format!(
-            "{app}\t{}\t{}\t{}\t{}\t{x}\t{y}\t{width}\t{height}\t{member}\n",
+            "{app}\t{}\t{}\t{}\t{}\t{x}\t{y}\t{width}\t{height}\t\n",
             o.name, sh.workspace, sh.pinned, sh.minimized
         ));
         count += 1;
@@ -195,7 +190,7 @@ fn restore(state: &mut State, file: PathBuf, cfg: &str) -> Result<String, String
     if text.len() > 131072 {
         return Err("checkpoint too large".into());
     }
-    let (ws, layout, rows) = decode(&text).ok_or("invalid session checkpoint")?;
+    let (ws, rows) = decode(&text).ok_or("invalid session checkpoint")?;
     let mut running: HashSet<_> = state
         .windows
         .iter()
@@ -226,7 +221,6 @@ fn restore(state: &mut State, file: PathBuf, cfg: &str) -> Result<String, String
     d.recovery.pending = Some(Pending {
         start: Instant::now(),
         rows,
-        layout,
         matched: HashSet::new(),
     });
     state.desk_slot(ws);
@@ -285,7 +279,6 @@ fn apply(state: &mut State) {
         w.shell.workspace = bank(d.views.on(output)) + local(r.ws);
         w.shell.pinned = r.pinned;
         w.shell.minimized = r.minimized;
-        w.shell.kept.insert("cold-member".into(), r.member);
         w.toplevel
             .with_pending_state(|st| st.size = Some((width, height).into()));
         w.toplevel.send_pending_configure();
@@ -294,14 +287,7 @@ fn apply(state: &mut State) {
     }
     let matched_any = !p.matched.is_empty();
     let finished = p.rows.is_empty() || p.start.elapsed() >= Duration::from_secs(30);
-    if finished {
-        if !p.matched.is_empty() {
-            restore_layout(state, &p.layout);
-        }
-        for w in &mut state.windows {
-            w.shell.kept.remove("cold-member");
-        }
-    } else {
+    if !finished {
         desk!(state).as_mut().unwrap().recovery.pending = Some(p);
     }
     if changed || (finished && matched_any) {
@@ -388,38 +374,12 @@ mod tests {
     #[test]
     fn checkpoint_validation() {
         let row = "star-session-1\t0\t\nfoot\tDP-4\t0\tfalse\tfalse\t-5\t100\t800\t600\t\n";
-        assert_eq!(decode(row).unwrap().2[0].rect, (-5, 100, 800, 600));
+        assert_eq!(decode(row).unwrap().1[0].rect, (-5, 100, 800, 600));
         for bad in ["-option", "a/b", "foo;exit", "x\ny", "foo bar", "app$(id)"] {
             assert!(decode(&row.replace("foot", bad)).is_none());
         }
         assert!(decode(&row.replace("800", "-1")).is_none());
         assert!(decode(&row.replace("800", "9999999999")).is_none());
         assert!(decode(&row.repeat(200)).is_none());
-    }
-}
-
-fn save_layout(d: &Desk, windows: &mut [Window]) -> String {
-    for w in windows.iter_mut() {
-        w.shell.kept.remove("layout");
-    }
-    d.layout.save(windows)
-}
-
-fn restore_layout(state: &mut State, record: &str) {
-    if record.is_empty() {
-        return;
-    }
-    for w in &mut state.windows {
-        w.shell.kept.remove("layout");
-        if let Some(value) = w.shell.kept.remove("cold-member").filter(|s| !s.is_empty()) {
-            w.shell.kept.insert("layout".into(), value);
-        }
-    }
-    let mut restored = layout::Layout::default();
-    if restored
-        .restore(&mut state.windows, record.split_whitespace())
-        .is_some()
-    {
-        desk!(state).as_mut().unwrap().layout = restored;
     }
 }

@@ -79,15 +79,12 @@ struct Pose {
     bounds: Rect,
     screen: Rect,
     hidden: bool,
-    parked: i32,
-    managed: bool,
-    cropped: bool,
     viewer_clip: bool,
     sliding: bool,
 }
 impl Pose {
-    fn floating_resize(&self, bounds: Rect, managed: bool, hidden: bool) -> bool {
-        !self.hidden && !hidden && !managed && !self.managed
+    fn floating_resize(&self, bounds: Rect, hidden: bool) -> bool {
+        !self.hidden && !hidden
             && (self.bounds.2 != bounds.2 || self.bounds.3 != bounds.3)
     }
 }
@@ -96,11 +93,9 @@ fn inset((x, y, w, h): Rect) -> Rect {
     let (dx, dy) = (w / 24, h / 24);
     (x + dx, y + dy, w - 2 * dx, h - 2 * dy)
 }
-fn outside(mut r: Rect, screen: Rect, side: i32, vertical: i32) -> Rect {
+fn outside(mut r: Rect, screen: Rect, vertical: i32) -> Rect {
     if vertical != 0 {
         r.1 += vertical * screen.3;
-    } else if side != 0 {
-        r.0 = if side < 0 { screen.0 - r.2 + 1 } else { screen.0 + screen.2 + 1 };
     } else {
         return inset(r);
     }
@@ -131,7 +126,7 @@ impl Motion {
         self.enabled = enabled();
     }
     pub fn clipped(&self) -> bool {
-        self.last.values().any(|p| p.cropped)
+        self.last.values().any(|p| p.viewer_clip)
     }
     pub fn active(&self) -> bool {
         !self.flights.is_empty() || self.closing.is_some()
@@ -365,48 +360,26 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             .map_or((w.x, w.y, m.size.0, m.size.1), |g| {
                 (w.x + g.loc.x, w.y + g.loc.y, g.size.w, g.size.h)
             });
-        let natural = bounds;
-        let bounds = if let Some((width, height)) = d.layout.size(s) {
-            (natural.0, natural.1, width, height)
-        } else {
-            natural
-        };
         let output = select(&state.screens, bounds);
         let screen = state.screens[output].rect;
         let hidden = w.shell.hidden;
-        let parked = d.layout.park_side(&id, w.shell.workspace);
-        let managed = d.layout.managed(s);
-        // A client can draw a larger buffer than its allocated tile, even
-        // after acknowledging a resize. Clip that excess at the host.
         let can_clip = !stop && !hidden && state.host.viewporter.is_some();
-        let tile_crop = can_clip && managed && (natural.2 > bounds.2 || natural.3 > bounds.3);
         // Wayland subsurfaces can extend outside their parent. Keep the old
         // buffer and its frame inside a shrinking viewer until the app catches up.
         let viewer_clip = can_clip && starwm::config::port()
             && (tree_exceeds(&state.mirrors, s, (w.x, w.y), screen)
                 || d.frames.get(&id).is_some_and(|f| exceeds(f.outer, screen)));
-        let cropped = tile_crop || viewer_clip;
         if viewer_clip {
             if let Some(sub) = &m.sub {
                 if d.latched.insert(id.clone()) { sub.set_sync(); }
             }
         }
-        // Preserve the surface origin, including client-side decoration
-        // offsets. Pointer events are relative to this origin.
-        let clip_origin = (w.x.min(bounds.0), w.y.min(bounds.1));
-        let tile_clip = (
-            clip_origin.0,
-            clip_origin.1,
-            bounds.0 + bounds.2 - clip_origin.0,
-            bounds.1 + bounds.3 - clip_origin.1,
-        );
-        let tile_clip = if !tile_crop { screen } else if starwm::config::port() { intersect(tile_clip, screen) } else { tile_clip };
         let old = a.last.get(&id).copied();
         let previous_flight = a.flights.get(&id);
         // A floating client has already laid out its new frame. Present it
         // and the decorations together, without reprojecting either one.
         // Mark an interrupted flight ineligible so its viewports reset too.
-        let floating_resize = old.is_some_and(|p| p.floating_resize(bounds, managed, hidden))
+        let floating_resize = old.is_some_and(|p| p.floating_resize(bounds, hidden))
             && d.themes.rows[d.views.on(output)].scheme == settings::ID;
         let eligible = enabled && !floating_resize
             && docked(&w.shell).is_none()
@@ -420,23 +393,20 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             match old {
                 None if !hidden && previous.is_some() => transition = Some((inset(bounds), bounds, Curve::Open)),
                 Some(p) if p.hidden != hidden => {
-                    let side = if hidden { parked } else { p.parked };
                     let curve = if vertical != 0 {
                         Curve::Workspace
-                    } else if side != 0 {
-                        Curve::Move
                     } else if hidden {
                         Curve::Close
                     } else {
                         Curve::Open
                     };
                     transition = Some(if hidden {
-                        (p.bounds, outside(p.bounds, p.screen, side, -vertical), curve)
+                        (p.bounds, outside(p.bounds, p.screen, -vertical), curve)
                     } else {
-                        (outside(bounds, screen, side, vertical), bounds, curve)
+                        (outside(bounds, screen, vertical), bounds, curve)
                     });
                 }
-                Some(p) if !hidden && p.bounds != bounds && (managed || p.managed || p.bounds.2 != bounds.2 || p.bounds.3 != bounds.3) => {
+                Some(p) if !hidden && p.bounds != bounds && (p.bounds.2 != bounds.2 || p.bounds.3 != bounds.3) => {
                     let start = if screen != p.screen { inset(bounds) } else { p.bounds };
                     transition = Some((start, bounds, Curve::Move));
                 }
@@ -464,9 +434,6 @@ pub(super) fn sync(state: &mut State, stop: bool) {
                 bounds,
                 screen,
                 hidden,
-                parked,
-                managed,
-                cropped,
                 viewer_clip,
                 sliding: slide.is_some(),
             },
@@ -493,18 +460,11 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             let reset = done || !eligible;
             let to = rect(pos);
             let target = if reset { bounds } else { to };
-            let clip_to = if reset && cropped {
-                tile_clip
-            } else if tile_crop {
-                intersect(target, screen)
-            } else {
-                screen
-            };
             Transform {
                 base: bounds,
                 to: target,
-                screen: clip_to,
-                reset: reset && !cropped,
+                screen,
+                reset: reset && !viewer_clip,
             }
             .tree(&mut state.mirrors, s, (w.x, w.y));
             if let Some(f) = d.frames.get_mut(&id) {
@@ -517,16 +477,14 @@ pub(super) fn sync(state: &mut State, stop: bool) {
                 a.flights.remove(&id);
             }
         } else {
-            if cropped || old.is_some_and(|p| p.cropped) {
+            if viewer_clip || old.is_some_and(|p| p.viewer_clip) {
                 Transform {
                     base: bounds,
                     to: bounds,
-                    screen: tile_clip,
-                    reset: !cropped,
+                    screen,
+                    reset: !viewer_clip,
                 }
                 .tree(&mut state.mirrors, s, (w.x, w.y));
-            }
-            if viewer_clip || old.is_some_and(|p| p.viewer_clip) {
                 if let Some(f) = d.frames.get(&id) {
                     frame(f, bounds, bounds, screen, !viewer_clip);
                 }
@@ -549,7 +507,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
     }
     a.flights.retain(|id, _| last.contains_key(id));
     a.last = last;
-    let fading = !stop && (d.scrim_start.is_some()
+    let fading = !stop && (d.buttons_moving || d.scrim_start.is_some()
         || d.handles.iter().flatten().any(|(_, _, fade)| fade.last.is_some())
         || d.rail_fades.iter().any(|fade| fade.last.is_some()));
     if !a.active() && !fading && (stop || !d.notifications.animating()) {
@@ -585,6 +543,25 @@ pub(super) fn sync(state: &mut State, stop: bool) {
 // Only a WM close request has a last frame available before the client
 // tears down its role. Keep at most one bounded, private image. A save
 // prompt or a client that declines the close must remain interactive.
+const CLOSE_SECONDS: f64 = 0.180;
+
+fn close_opacity(seconds: f64) -> f64 {
+    let t = (seconds / CLOSE_SECONDS).clamp(0., 1.);
+    1. - t * t * (3. - 2. * t)
+}
+
+fn fade_pixels(out: &mut [u32], pixels: &[u32], step: u32) {
+    if step == 256 {
+        out.copy_from_slice(pixels);
+        return;
+    }
+    for (out, &p) in out.iter_mut().zip(pixels) {
+        let rb = ((p & 0x00ff00ff) * step >> 8) & 0x00ff00ff;
+        let ag = (((p >> 8) & 0x00ff00ff) * step) & 0xff00ff00;
+        *out = rb | ag;
+    }
+}
+
 struct Closing {
     id: ObjectId,
     workspace: usize,
@@ -617,19 +594,17 @@ pub(super) fn close(state: &mut State, s: &WlSurface) {
     if i64::from(width) * i64::from(height) > 4_200_000 {
         return;
     }
-    let Ok(image) = shot::scene::render(state, d, bounds, Some(&id)) else {
+    let Ok(image) = shot::scene::render_premultiplied(state, d, bounds, Some(&id)) else {
         return;
     };
     let pixels = image
         .px
         .chunks_exact(4)
-        .map(|p| {
-            let alpha = p[3] as u32;
-            let channel = |c: u8| (c as u32 * alpha + 127) / 255;
-            alpha << 24 | channel(p[0]) << 16 | channel(p[1]) << 8 | channel(p[2])
-        })
+        .map(|p| u32::from_be_bytes([p[3], p[0], p[1], p[2]]))
         .collect();
-    let layer = Layer::new(&state.host);
+    // Publish size and position together with the parent, including
+    // the handoff from the client to its last frame.
+    let layer = Layer::panel_layer(&state.host);
     let empty = state.host.compositor.create_region(&state.host.qh, ());
     layer.surface.set_input_region(Some(&empty));
     empty.destroy();
@@ -661,25 +636,29 @@ impl Motion {
             return;
         }
         let elapsed = c.start.get_or_insert_with(Instant::now).elapsed().as_secs_f64();
-        if elapsed >= 0.150 {
+        if elapsed >= CLOSE_SECONDS {
             self.closing = None;
             return;
         }
-        let opacity = (1. - elapsed / 0.150).powi(2);
+        let opacity = close_opacity(elapsed);
         let step = (opacity * 256.).round() as u32;
         if c.step != step {
-            c.step = step;
             let (x, y, w, h) = c.bounds;
             let dx = (w as f64 * (1. - opacity) / 24.).round() as i32;
             let dy = (h as f64 * (1. - opacity) / 24.).round() as i32;
-            let mut cv = Cv::new(w, h, 1.);
-            for (out, &p) in cv.px.iter_mut().zip(&c.pixels) {
-                let rb = ((p & 0x00ff00ff) * step >> 8) & 0x00ff00ff;
-                let ag = (((p >> 8) & 0x00ff00ff) * step) & 0xff00ff00;
-                *out = rb | ag;
+            // Drop a late sample instead of queuing extra full-window buffers.
+            if c.layer.bufs.len() < 3 || c.layer.bufs.iter().any(|b| !b.busy.load(Ordering::Acquire)) {
+                if let Some(i) = c.layer.buffer(host, w, h) {
+                    let buf = &c.layer.bufs[i];
+                    // buffer() selected a released, desk-owned mapping of w*h ARGB pixels.
+                    let out = unsafe { std::slice::from_raw_parts_mut(buf.ptr.cast::<u32>(), buf.len / 4) };
+                    fade_pixels(out, &c.pixels, step);
+                    c.layer.sub.set_position(x + dx, y + dy);
+                    c.layer.at = Some((x + dx, y + dy));
+                    c.layer.present(i, (w - 2 * dx).max(1), (h - 2 * dy).max(1));
+                    c.step = step;
+                }
             }
-            c.layer.show(host, &cv, (w - 2 * dx).max(1), (h - 2 * dy).max(1));
-            c.layer.put(x + dx, y + dy);
         }
         order.push((c.layer.sub.clone(), c.layer.surface.clone()));
     }
@@ -748,7 +727,29 @@ mod tests {
     }
 
     #[test]
-    fn opening_and_closing_finish_at_150ms() {
+    fn close_eases_both_ends_and_preserves_premultiplied_pixels() {
+        assert_eq!(close_opacity(0.), 1.);
+        assert_eq!(close_opacity(CLOSE_SECONDS), 0.);
+        for hz in [60., 144., 240.] {
+            let dt = 1. / hz;
+            assert!(close_opacity(dt) > 0.97);
+            assert!(close_opacity(CLOSE_SECONDS - dt) < 0.03);
+            for n in 1..=50 {
+                assert!(close_opacity(n as f64 * dt) <= close_opacity((n-1) as f64 * dt));
+            }
+        }
+        let pixels = [0xffabcdef, 0x80402010, 0];
+        let mut out = [0; 3];
+        fade_pixels(&mut out, &pixels, 256);
+        assert_eq!(out, pixels);
+        fade_pixels(&mut out, &pixels, 128);
+        assert_eq!(out, [0x7f556677, 0x40201008, 0]);
+        fade_pixels(&mut out, &pixels, 0);
+        assert_eq!(out, [0; 3]);
+    }
+
+    #[test]
+    fn opening_and_minimizing_finish_at_150ms() {
         let start = Instant::now();
         let bounds = (42, 56, 643, 480);
         for curve in [Curve::Open, Curve::Close] {
@@ -785,13 +786,12 @@ mod tests {
         let big = (0, 72, 3200, 1828);
         for (bounds, next) in [(small, big), (big, small)] {
             let pose = Pose {
-                bounds, screen: (0, 0, 3200, 1900), hidden: false, parked: 0,
-                managed: false, cropped: false, viewer_clip: false, sliding: false,
+                bounds, screen: (0, 0, 3200, 1900), hidden: false,
+                viewer_clip: false, sliding: false,
             };
-            assert!(pose.floating_resize(next, false, false));
-            assert!(!pose.floating_resize(next, true, false));
-            assert!(!pose.floating_resize(next, false, true));
-            assert!(!pose.floating_resize((10, 10, bounds.2, bounds.3), false, false));
+            assert!(pose.floating_resize(next, false));
+            assert!(!pose.floating_resize(next, true));
+            assert!(!pose.floating_resize((10, 10, bounds.2, bounds.3), false));
         }
     }
 

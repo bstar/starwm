@@ -232,57 +232,62 @@ fn graph(cv: &mut Cv, data: &[Option<f32>], x: f32, y: f32, w: f32, h: f32, colo
         cv.stroke(&lines, 1.35, color);
     }
 }
-pub fn bar(cv: &mut Cv, p: &Palette, b: &Bar, right: f32, available: f32, zones: &mut Vec<Zone>) -> f32 {
-    let Some(v) = b.stats.history.back() else { return right };
-    let colors = colors(p);
-    let mut slots = vec![0, 1];
-    if v.gpu.is_some() {
-        slots.push(2);
+fn meter_colors(p: &Palette, v: &Sample) -> [u32; 3] {
+    let [cool, warm, hot] = if p.fg & 255 < p.panel & 255 {
+        [0x00676b, 0x895000, 0xa62c35]
+    } else {
+        [0x83dcd5, 0xffc16c, 0xff7178]
+    };
+    let blend = |a, b, fraction: f32| {
+        0xff000000 | palette::mix(a, b, (fraction.clamp(0., 1.) * 255.).round() as u32)
+    };
+    let thermal = |temp: Option<f32>| {
+        temp.map_or(p.dim, |t| {
+            let base = blend(cool, warm, (t - 55.) / 20.);
+            blend(base, hot, (t - 75.) / 20.)
+        })
+    };
+    let ram = blend(colors(p)[1], hot, (v.ram.unwrap_or_default() - 70.) / 25.);
+    [thermal(v.cpu_temp), thermal(v.gpu_temp), ram]
+}
+
+fn meters(cv: &mut Cv, p: &Palette, v: &Sample, left: f32) {
+    const HEIGHT: f32 = 18.;
+    let top = (BAR as f32 - HEIGHT) / 2.;
+    let colors = meter_colors(p, v);
+    // Keep every slot in place, even on machines without a GPU sensor.
+    for (i, load) in [v.cpu, v.gpu, v.ram].into_iter().enumerate() {
+        let x = left + 6. + i as f32 * 12.;
+        let Some(load) = load else {
+            cv.ring(x, top, 8., HEIGHT, 2., p.line);
+            continue;
+        };
+        let ink = colors[i];
+        cv.rrect(x, top, 8., HEIGHT, 2., 0x30000000 | (ink & 0xffffff));
+        // Keep a visible temperature swatch even at zero utilization.
+        let height = (HEIGHT * load / 100.).round().clamp(2., HEIGHT);
+        cv.rrect(x, top + HEIGHT - height, 8., height, 2., ink);
     }
-    const TEMP_SPACE: f32 = 44.;
-    let temps = [v.cpu_temp, None, v.gpu_temp];
-    let count = slots.len().min((available / 68.) as usize);
-    if count == 0 {
+}
+
+pub fn bar(cv: &mut Cv, p: &Palette, b: &Bar, right: f32, available: f32, zones: &mut Vec<Zone>) -> f32 {
+    const WIDTH: f32 = 44.;
+    let Some(v) = b.stats.history.back() else { return right };
+    if available < WIDTH {
         return right;
     }
-    let base = count as f32 * 68.;
-    let extra = slots[..count].iter().filter(|&&i| temps[i].is_some()).count() as f32 * TEMP_SPACE;
-    let show_temps = available >= base + extra;
-    let left = right - base - if show_temps { extra } else { 0. };
-    let mut x = left;
+    let left = right - WIDTH;
     if b.hover == Some(Act::Monitor) || b.monitor_open {
-        cv.rrect(left - 5., 4., right - left + 6., 28., 5., p.raise);
+        cv.rrect(left, 4., WIDTH, 28., 5., p.raise);
     }
-    let labels = ["CPU", "RAM", "GPU"];
-    for (j, &i) in slots[..count].iter().enumerate() {
-        if j > 0 {
-            cv.vline(x - 5., 11., 14., p.line);
-        }
-        let text = pct(v.values()[i]);
-        cv.text(Font::MonoMedium, 10., x + 3., 22., labels[i], colors[i]);
-        cv.text_right(Font::MonoMedium, 12., x + 56., 22.5, &text, p.fg);
-        if let Some(t) = temps[i].filter(|_| show_temps) {
-            let [cool, warm, hot] = if p.fg & 255 < p.panel & 255 {
-                [0x00676b, 0x895000, 0xa62c35]
-            } else {
-                [0x83dcd5, 0xffc16c, 0xff8585]
-            };
-            let blend = |start: f32| (((t - start) / 20.).clamp(0., 1.) * 255.) as u32;
-            let ink = 0xff000000 | palette::mix(palette::mix(cool, warm, blend(55.)), hot, blend(75.));
-            cv.rrect(x + 62., 9., 38., 18., 5., 0x20000000 | (ink & 0xffffff));
-            let label = format!("{t:.0}°C");
-            let offset = (label.chars().count() as f32 * 3.3).round();
-            cv.text(Font::MonoMedium, 11., x + 81. - offset, 22., &label, ink);
-            x += TEMP_SPACE;
-        }
-        x += 68.;
-    }
-    zones.push(((left - 5., 0., right - left + 6., BAR as f32), Act::Monitor));
-    left - 12.
+    meters(cv, p, v, left);
+    zones.push(((left, 0., WIDTH, BAR as f32), Act::Monitor));
+    left - 6.
 }
+
 pub fn details(stats: &Stats, p: &Palette, s: f32) -> (Cv, i32, Vec<Zone>) {
     let h = 388;
-    let mut cv = Cv::new(WIDTH, h, s);
+    let mut cv = Cv::themed(WIDTH, h, s, p);
     cv.rrect(0., 0., WIDTH as f32, h as f32, 12., p.panel);
     cv.ring(0., 0., WIDTH as f32, h as f32, 12., p.line);
     let Some(v) = stats.history.back() else {
@@ -314,6 +319,31 @@ pub fn details(stats: &Stats, p: &Palette, s: f32) -> (Cv, i32, Vec<Zone>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_meters_keep_cpu_gpu_memory_order_and_scale_independently() {
+        let p = &palette::PALETTES[0];
+        let mut v = Sample {
+            cpu: Some(25.), gpu: Some(50.), ram: Some(100.),
+            cpu_temp: Some(55.), gpu_temp: Some(75.), ..Sample::default()
+        };
+        let [cpu, gpu, ram] = meter_colors(p, &v);
+        assert_eq!([cpu, gpu, ram], [0xff83dcd5, 0xffffc16c, 0xffff7178]);
+        for scale in [1., 1.5, 2.] {
+            let mut cv = Cv::new(44, BAR, scale);
+            meters(&mut cv, p, &v, 0.);
+            let pixel = |x: f32, y: f32| cv.px[(y * scale) as usize * cv.w as usize + (x * scale) as usize];
+            for (x, top, color) in [(10., 22., cpu), (22., 18., gpu), (34., 9., ram)] {
+                assert_eq!(pixel(x, top + 1.), color);
+                assert_ne!(pixel(x, top - 1.), color);
+                assert_eq!(pixel(x, 25.), color);
+            }
+        }
+        v.cpu_temp = None;
+        v.gpu_temp = Some(99.);
+        v.ram = Some(70.);
+        assert_eq!(meter_colors(p, &v), [p.dim, ram, colors(p)[1]]);
+    }
 
     #[test]
     fn cpu_excludes_guest_and_counts_wait_as_idle() {

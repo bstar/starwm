@@ -14,6 +14,7 @@ pub mod monitors;
 pub mod hostenv;
 pub mod refresh;
 pub mod scheme;
+mod cursors;
 pub mod session;
 pub mod settings;
 pub mod wl;
@@ -236,9 +237,18 @@ fn supervise_wm(exe: &Path) -> ExitCode {
 }
 
 pub fn main() -> ExitCode {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["wayland", "--help"] || args == ["wayland", "-h"] {
+        println!("Usage: starwm wayland [--all-outputs | --port] [-- COMMAND [ARG...]]
+  --port         Open a separate 1920x1080 Playtronics window.
+  --all-outputs  Run a session across all outputs.
+
+After --, COMMAND and its arguments are forwarded as child argv without
+shell parsing. Spaces, empty arguments, flags and subsequent -- are preserved.");
+        return ExitCode::SUCCESS;
+    }
     hostenv::scrub();
     config::migrate();
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Resolved now: after a rebuild this path names the new binary.
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("starwm"));
     let named = match scheme_arg(&mut args) {

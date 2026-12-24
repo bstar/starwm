@@ -132,6 +132,57 @@ fn client_room((x, y, w, h): Rect, framed: bool) -> Rect {
     (x + 1, y + top, (w - 2).max(1), (h - top - bottom).max(1))
 }
 
+type Size = (i32, i32);
+
+pub(super) struct ViewerFit {
+    intended: Size,
+    requested: Size,
+    drawn: Option<Size>,
+}
+
+impl ViewerFit {
+    pub fn keep_after_commit(&mut self, current: Option<Size>, size: Option<Size>) -> bool {
+        let Some(size) = size else { return false };
+        // Older buffers can arrive during a rapid series of output changes.
+        if current != Some(self.requested) {
+            return true;
+        }
+        // Accept the first response even when a terminal rounds to cells.
+        // A subsequent independent size change replaces the saved intent.
+        self.intended != self.requested && *self.drawn.get_or_insert(size) == size
+    }
+}
+
+pub(super) fn fit_viewer(
+    saved: &mut Option<ViewerFit>,
+    (left, top, width, height): Rect,
+    (x, y, w, h): Rect,
+    (mw, mh): Size,
+    pending: Option<Size>,
+) -> (i32, i32, Option<Size>) {
+    // A different pending configure (e.g. a pointer drag) supersedes ours.
+    let mut intended = (w, h);
+    let mut previous = intended;
+    if let Some(fit) = saved {
+        if pending == Some(fit.requested) {
+            intended = fit.intended;
+            previous = fit.requested;
+        } else {
+            *saved = None;
+            intended = pending.unwrap_or(intended);
+            previous = intended;
+        }
+    }
+    let w = intended.0.min(width).max(mw);
+    let h = intended.1.min(height).max(mh);
+    let requested = (w, h);
+    let configure = (previous != requested).then_some(requested);
+    if configure.is_some() {
+        *saved = Some(ViewerFit { intended, requested, drawn: None });
+    }
+    (x.clamp(left, left + (width - w).max(0)), y.clamp(top, top + (height - h).max(0)), configure)
+}
+
 fn center((x, y, w, h): Rect, (width, height): (i32, i32)) -> (i32, i32) {
     (x + ((w - width) / 2).max(0), y + ((h - height) / 2).max(0))
 }
@@ -182,6 +233,35 @@ pub(super) fn place(state: &mut State, surface: &WlSurface, output: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nested_resize_floating_recovery() {
+        let mut fit = None;
+        let small = client_room(area((0, 0, 600, 650)), true);
+        let large = client_room(area((0, 0, 1202, 648)), true);
+        let original = (49, 90, 1104, 461);
+        let target = Some((598, 461));
+        assert_eq!(fit_viewer(&mut fit, small, original, (0, 0), None), (1, 90, target));
+        assert_eq!(fit_viewer(&mut fit, small, original, (0, 0), target).2, None);
+        assert!(fit.as_mut().unwrap().keep_after_commit(target, Some((595, 460))));
+        assert_eq!(fit_viewer(&mut fit, large, (1, 90, 595, 460), (0, 0), target).2, Some((1104, 461)));
+        // Reverse again before the restored buffer arrives.
+        assert_eq!(fit_viewer(&mut fit, small, (1, 90, 595, 460), (0, 0), Some((1104, 461))).2, target);
+    }
+
+    #[test]
+    fn nested_resize_user_size_and_minimum() {
+        let mut fit = None;
+        let small = client_room(area((0, 0, 600, 420)), true);
+        let target = Some((640, 281));
+        assert_eq!(fit_viewer(&mut fit, small, (500, 500, 1104, 461), (640, 100), None), (1, 73, target));
+        let saved = fit.as_mut().unwrap();
+        assert!(saved.keep_after_commit(target, target));
+        assert!(!saved.keep_after_commit(target, Some((645, 220))));
+        let large = client_room(area((0, 0, 1202, 648)), true);
+        assert_eq!(fit_viewer(&mut fit, large, (1, 73, 640, 281), (640, 100), Some((700, 230))).2, None);
+        assert!(fit.is_none());
+    }
+
     #[test]
     fn panel_limits_include_frame_and_output_origin() {
         assert_eq!(below_panel(0, BAR, -200, TITLE + 1), BAR + TITLE + 1);

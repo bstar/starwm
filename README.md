@@ -12,7 +12,7 @@ See the [STAR/PORT design and SSH experiments](docs/starport.md) for remote desk
 Run `starwm scheme` to see the full list. Playtronics and all eleven period
 schemes use the shared native Wayland desktop in Wayland mode. They share
 window management, the launcher, ten workspaces per monitor, notifications and screenshots.
-Each Wayland workspace remembers its scheme, Playtronics accent and layout.
+Each Wayland workspace remembers its scheme, Playtronics variant, and accent.
 Open the desktop name in Playtronics or **Appearance** in a retro desktop
 menu. **Workspace N** changes only the numbered
 workspace shown on that display. Choose **All workspaces** to apply the next
@@ -20,7 +20,7 @@ scheme or accent to every workspace. A mixed section has no shared selection.
 The scope returns to the current workspace after a choice. Launcher and
 `starwm scheme ID` selections apply to the active workspace.
 Period schemes always use floating windows and their original palettes.
-Switching back to Playtronics restores that workspace's preferred mode and
+Switching back to Playtronics restores that workspace's preferred
 accent. Other workspaces keep their settings. The choices are stored in
 `$XDG_STATE_HOME/starwm/playtronics/workspace-themes`.
 On Wayland each output has its own desktop surfaces and work area.
@@ -119,9 +119,12 @@ git-ignored; imported icons live in your data directory).
 
 ## Build
 
-    nix shell nixpkgs#cargo nixpkgs#rustc -c cargo build --release
+For the locked Linux build, named viewers and isolated tests, see
+[Nix development](docs/nix.md). From the repository root run
 
-The binary is `target/release/starwm`. The Wayland desktop needs no X server.
+    nix --extra-experimental-features 'nix-command flakes' develop --offline --no-write-lock-file -i -k HOME -f shell.nix -c cargo build --workspace --release --frozen
+
+The Nix binary is `target/nix/release/starwm`. The Wayland desktop needs no X server.
 Beside it are `libstarwm.so`, which is nearly all of it, `libstarwm_desk.so`
 (the Wayland desktop), and a copy of Rust's standard library, which the three share:
 the four stay together. A link to the binary from elsewhere is enough.
@@ -326,19 +329,17 @@ To give it a workspace of its own under niri:
 
 Inside another Wayland compositor, `--all-outputs` requests a fullscreen
 window on each host monitor. The host controls placement, scale and refresh.
-Each display has workspaces **1–10** with independent windows, themes and
-layouts. Both monitors can show the same number. STAR/WM remembers the
+Each display has workspaces **1–10** with independent windows and themes.
+Both monitors can show the same number. STAR/WM remembers the
 selection by connector in `$XDG_STATE_HOME/starwm/playtronics/workspace-outputs`.
 The Playtronics bar shows the current workspace and those with windows on
 that monitor, keeping their original numbers. Minimized windows count, and
 side panel apps do not. Use a number shortcut to visit an empty workspace.
 Click a workspace on its own bar or use **Ctrl + command modifier + 1–9**
-and **0** for workspace 10. **Super + number** also works except that
-**Super + 0** balances splits in tiling mode. With the default Super modifier,
-**Ctrl + Super + 0** always selects workspace 10.
+and **0** for workspace 10. **Super + number** also works, including **Super + 0** for workspace 10.
 Use `starwm ws 2` on the active display or `starwm ws 2 DP-4` on a named
 display. `starwm win to A 2` uses window A's monitor.
-Use `starwm outputs --json` to check workspace, desktop, palette and layout.
+Use `starwm outputs --json` to check workspace, desktop, and palette.
 Drag a title strip between monitors. New windows open on the active display.
 Maximize, snap and fullscreen use the window's monitor. A fullscreen client
 can also request a particular output. Unplugging a monitor moves its windows
@@ -389,6 +390,17 @@ settings persist when the same display name is reused. An explicit
 Test with a release workspace build and
 `STARWM_TEST_PROFILE=release python3 tests/wayland_port.py` on Linux with
 Sway, swaymsg, grim and Foot installed.
+
+#### Pointer appearance
+
+STAR/WM uses the same Xcursor theme for its decorations and standard
+Wayland cursor roles. Set `XCURSOR_THEME` and `XCURSOR_SIZE` before starting
+the session to change them together. Defaults are `default` and 24.
+The session passes these settings to launched programs and activated services.
+Applications using `wp_cursor_shape_v1` can request a hand, text caret or
+resize cursor without supplying their own artwork. Applications that submit
+their own cursor images, including custom web and game cursors, retain control
+of those images. Hidden cursors stay hidden over application content.
 
 #### Running directly on the monitors
 
@@ -446,6 +458,17 @@ Choose **Workspace** or **All workspaces** before changing the background.
 **Pattern → Color mode** tints the strokes with the current accent at their original
 brightness. It starts off, and the background and panel colors stay unchanged.
 
+**Pattern → Fireflies** gently tints individual graphics on the built-in
+Playtronics patterns. Each copy fades independently back to its resting ink.
+The default is Aurora at 20% peak tint, medium density and rest, with about
+12 seconds per fade in and out. Choose Accent to follow your workspace,
+Ember for warmer colors, or Full chart to sample all 23 Playtronics accents.
+Each graphic keeps one hue for the entire pulse. Density changes how many graphics light up and
+Rest adjusts the spacing between pulses. Changes preview immediately.
+Use Animation to switch it off or Reset defaults to restore the preset.
+Covered graphics are skipped. Images, retro desktops and sessions with
+`animations = off` remain static.
+
 **Image → Choose image…** opens a Wayland file picker for PNG, JPEG or WebP
 on the machine running the desktop. **Fill** crops to cover the screen, **Fit**
 keeps the entire image visible, **Center** uses its original size, **Tile**
@@ -457,6 +480,13 @@ requires ImageMagick 7 (`magick`).
 
 Use `starwm palette NAME` or set `palette` in the configuration.
 
+- **Newsprint** uses warm gray surfaces, charcoal text and a rust accent.
+  Choose **Playtronics → Variant → Newsprint** or run `starwm msg variant newsprint`.
+  Use **Variant → Graphite** to restore dark surfaces. Each workspace keeps
+  its accent and wallpaper when you switch. To match the preview exactly,
+  select the Graphite accent and Isometric pattern separately.
+  For STAR/FOLD or STAR/AMP, copy [newsprint.toml](share/playtronics/newsprint.toml)
+  into the application's `themes/` directory and select Newsprint with Alt+T.
 - Available accents include graphite, paper, phosphor, cobalt, midnight, obsidian, ember, cherry, orchid, indigo, lagoon, pine, citron, amber, copper, petrol, plum, carbon, ivory, porcelain, mint, rose, lavender.
 - `auto` follows the current Omarchy accent, brightening dark colors for contrast.
 
@@ -476,7 +506,7 @@ applies to Playtronics.
     dock [NAME =] COMMAND
 
 The file is followed as it changes. The default `command_key = super` applies
-to mouse drags in all three modes and to the Ctrl + command key shortcuts.
+to mouse drags and to the Ctrl + command key shortcuts.
 Use `alt` to change the modifier or `none` to disable those combinations.
 Plain border dragging remains available.
 
@@ -489,10 +519,12 @@ at 1200x760, and other programs at the size they ask for.
 
 ### System monitor
 
-The Playtronics top bar shows CPU and RAM use, plus GPU use where available.
-Download and upload rates for the default interface appear in the dropdown.
-Both monitors share one sample per second. CPU and GPU temperatures appear when sensors and space are available.
-Click the readings for 60 seconds of history, memory use in GiB, separate
+The three top-bar meters show CPU, GPU and memory from left to right.
+Height shows utilization. CPU and GPU shift from teal at 55 °C through amber
+at 75 °C to red at 95 °C. Memory shifts from violet at 70% to red at 95%.
+An outline means usage is unavailable. Gray means temperature is unavailable.
+All outputs share one sample per second.
+Click the meters for 60 seconds of history, memory use in GiB, separate
 network rates and CPU and GPU temperatures when available. Click again,
 click outside, or press Escape to close. Network graphs scale independently.
 
@@ -523,17 +555,21 @@ Choose **Location**, type a city and full region (for example,
 Fahrenheit and Celsius. **Refresh** requests new data. Select any section
 header to fold or expand it. The hourly arrows page through 24 hours.
 Selecting a day changes the hourly forecast, daylight and moon sections.
-Conditions and radar always show the latest available observations.
+Selecting a forecast day leaves current conditions and radar unchanged.
 
 [Open-Meteo](https://open-meteo.com/) receives the city query and forecast
 coordinates. Forecasts refresh every 15 minutes and a cached forecast can
-be used for six hours offline. The map opens on **Rain**. **Clouds** shows estimated cloud cover in
-percent. Both layers interpolate a 9 × 5 grid of current Open-Meteo model
+be used for six hours offline. The map opens on **Rain**. **Temperature**
+interpolates a 9 × 5 grid of current Open-Meteo model
 values for the visible region. Temperature colors adapt to the local range.
 **Rain** shows recent radar echoes. The map requests area tiles from
 [OpenStreetMap](https://www.openstreetmap.org/copyright) and
 [RainViewer](https://www.rainviewer.com/api.html) for personal use.
-The radar time is the local frame generation time. A frame older than
+Select **Replay** on **Rain** to stream up to two hours of radar and play
+available frames in order. The timestamp uses the selected city's local
+time. Live and replay maps show radar alone. **Stop** or the end
+of playback returns to the latest map. Enable **Repeat** to loop cached
+frames with a brief pause on the latest map. A latest frame older than
 30 minutes is marked stale. A missing radar layer does not imply clear skies.
 
 [Moon images and phase estimates](share/starweather/README.md) use local
@@ -541,64 +577,65 @@ dates. Preferences and cached forecast data live in
 `$XDG_STATE_HOME/starwm/playtronics/`. Map tiles are cached separately
 under `$XDG_CACHE_HOME/starweather/`.
 
-### Wayland window layouts
+### STAR/TWITTER
 
-Each workspace starts in floating mode. Click the mode label in the bar or
-press **Super + M** to cycle. Each monitor arranges its own windows. Tiling and scrolling leave 16 logical
-pixels between windows and 8 around the layout. On Playtronics, Super + H/L wraps between the left panel,
+Run `starwm dock toggle startwitter` to show or hide the right panel.
+For first-time registration with Chromium installed, run
+
+    starwm dock startwitter right --size 658 --run "$PWD/bin/startwitter"
+
+The panel runs X in a Chromium app window with a dedicated profile under
+`$XDG_DATA_HOME/startwitter/chromium`. Sign in directly in the panel.
+The bundled extension adds STAR navigation on x.com only. Google sign-in
+opens in Chromium, sharing the panel profile. **+ Post** opens the composer.
+
+### Wayland windows
+
+The Playtronics menu lists Playtronics first, followed by **Retro themes**
+grouped by platform. Select a theme to apply it to the chosen workspace scope.
+
+In the Playtronics menu, **Window border** selects the focused window’s
+accent outline. Choose Solid, Dithered, Dashed, Dotted, Dash-dot or Corners.
+**Opacity** adjusts the outline independently, from 20% to 100%. The default
+is Solid at 40% opacity. **Border color** offers Accent, Rainbow and
+Animated rainbow independently of style and opacity. Rainbow stays still.
+For Animated rainbow, **Cycle time** sets the duration of one full turn.
+Choose 30 seconds, 1 minute, 2 minutes (default) or 5 minutes.
+Setting `animations = off` keeps both gradients still.
+To change multiple settings everywhere, select
+**All workspaces** before each choice.
+
+All windows float. Drag a title bar to move a window or drag its borders
+to resize it. Hold Super and drag anywhere with the left button to move
+or the right button to resize. Right-click a window header to send it
+to a side panel.
+
+On Playtronics, Super + H/L wraps between the left panel,
 center and right panel on the panel monitor. Entering a collapsed pinned panel
 reopens its last running app. Returning to the center restores the most
 recently focused visible window. Super + J/K cycles running apps on that
 side in rail order, or floating windows on this monitor in stable slot order.
-Minimized windows are skipped. In tiling and scrolling the layout gets
-first choice, so H/L enters a panel only at the horizontal edge.
-Use Super + Ctrl with a direction to go straight to a different monitor.
 
-| Shortcut | Action |
-| --- | --- |
-| Super + F | Restore floating positions and sizes |
-| Super + R | Scroll horizontally through columns, initially two visible |
-| Super + T | Tile in rows and columns |
-| Super + left drag | Move a floating window or preview a drop in tiling and scrolling |
-| Super + H / J / K / L or arrows | Navigate areas, cycle apps or follow layout neighbors |
-| Super + Ctrl + H / J / K / L or arrows | Focus the monitor left / down / up / right |
-| Super + Shift + H / J / K / L or arrows | Move a tile in that direction, or swap in scrolling mode |
-| Left drag a shared border | Resize adjacent tiles or scrolling columns and stacked rows |
-| Left drag a title bar | Move a tile without holding Super |
-| Super + right drag | Resize a floating window, a tiled split, or a scrolling column or row |
-| Super + Shift + R | Toggle resize mode. Use arrows or H/J/K/L, then Enter or Escape |
-| Super + A / Super + Shift + A | Select the parent group / return to its child |
-| Super + Y / U | Use clickable tabs / stacked titles for the focused group |
-| Super + Shift + Space | Float the focused window or return it to the layout |
-| Super + E | Toggle the focused group between a row and a column |
-| Super + Shift + B or V | Arrange the focused group side by side or top to bottom |
-| Super + 0 | Balance all splits on this monitor |
-| Super + B or V | Split the next tile side by side or top to bottom |
-| Super + plus or minus | Adjust the focused tile or scrolling column width by about 24 logical pixels per press. Hold to repeat |
+Use Super + Ctrl + H/J/K/L or the corresponding arrow key to focus
+another monitor. The equivalent commands include `starwm mode focus right`
+and `starwm mode monitor left`.
 
-Tiling starts with a row of equally sized windows. New windows join the
-focused group. To put two terminals on the right of a browser, start with
-the browser and a terminal side by side. Focus the terminal, press
-**Super + V**, then **Super + Enter**. The bar shows TILE V while the split
-is pending. Super + Shift + H moves the new terminal out of the column.
-Super + E changes an existing group immediately. To add a window beside
-the whole column, press Super + A before opening the next window. The bar
-shows GROUP while a parent is selected. Use Super + E to leave a tabbed
-or stacked layout.
+### Campfire
 
-In tiling mode, drag to an edge of another window to split it or to its
-center to swap places on the same monitor. In scrolling mode, drop on the
-upper or lower half to stack vertically. A side edge creates a separate
-column. You can drag across monitors in either mode. The highlighted block
-includes the frame. The tiler accounts for window minimum sizes. When the
-minimums cannot all fit, oversized buffers are clipped to their tiles. Use
-Super + Shift + Space to float a window that needs more room.
+Click the flame on the Playtronics bar or run `starwm msg campfire` to open
+the daily story on the current display. Click outside or press Escape to
+dismiss it. The reader remembers your story and reading position across
+restarts. A new local day starts with a fresh selection.
 
-Use `starwm mode` to read the current layout or pass `floating`, `scrolling`,
-`tiling` or `next`. Other commands include `starwm mode focus right`,
-`starwm mode move up`, `starwm mode split vertical` and `starwm mode grow`.
-The mode and window arrangements survive a desktop reload. In a nested
-session, the host compositor must pass through the shortcuts and mouse grabs.
+Use the arrows, Page Up and Page Down to turn pages. **L** opens the
+library, **T** switches between Ember and Paper, **D** toggles the dimming
+pattern, and **+** or **−** changes type size. Choose **Today** to return to
+the daily selection. Preferences and bookmarks live in
+`$XDG_STATE_HOME/starwm/playtronics/campfire.json`.
+
+The offline library contains 433 stories from [Standard Ebooks](https://standardebooks.org/).
+The source link opens the original edition’s XHTML file. Text credits
+and extraction notes are in [the library directory](desk/src/campfire/README.md).
 
 ### Notifications
 
@@ -633,8 +670,7 @@ StarWM leaves an existing notification service in control.
 
 ### Window animations
 
-Playtronics uses spring motion for horizontal scrolling, workspace
-changes, tile rearrangement and tile resizing. Workspaces slide vertically.
+Playtronics uses spring motion to slide workspaces vertically.
 Floating Playtronics windows switch to the client’s committed size together
 with their decorations. Maximize and restore skip the resize spring to keep
 text and video at their native scale.
@@ -642,7 +678,7 @@ Direct mouse movement follows the pointer. Panels stay on their monitor.
 The host needs Wayland viewporter support to display the transitions.
 
 Opening and minimizing take 150 ms. For a close requested through STAR/WM,
-the desktop briefly retains one window image in memory for the fade. It
+the desktop retains one window image in memory for a 180 ms fade. It
 discards the image if the app stays open for a save prompt. Windows that
 close themselves, lack a readable frame or exceed 4.2 million pixels skip
 the fade. No image is saved to disk.
@@ -768,7 +804,7 @@ A program can be kept at the left or right edge of the screen, from under
 the bar to the bottom. It has no title strip, is not marked when it has
 the focus, cannot be moved, closed from the frame or maximized, is there
 on every Playtronics workspace by default, and stays above windows on its configured monitor.
-Side panels overlay the layout in all three modes, including fullscreen.
+Side panels overlay windows, including fullscreen.
 Maximized floating windows follow the space between visible panels.
 
 Right-click an app icon in either panel rail to choose how that side
@@ -799,9 +835,10 @@ reopen the last app used on that side. Switch apps using the icons in the
 rail below the panel. The active app is highlighted. Clicking its icon
 hides the panel. The bottom dock can overlap the rail when it grows wide enough.
 
-Right-click an app pin or open window in the bottom dock and choose **Move to
-left panel** or **Move to right panel**. A pin reuses a matching window on this
-workspace when possible. Right-click the app icon below the panel to switch
+Right-click a Playtronics window’s title bar and choose **Move to left panel**
+or **Move to right panel**. This moves the window you clicked, even when another
+window has focus. The same commands are available on pins and open windows
+in the bottom dock. A pin reuses a matching window on this workspace when possible. Right-click the app icon below the panel to switch
 sides or choose **Return to dock**. STAR/PORT saves these choices separately
 from the host desktop.
 

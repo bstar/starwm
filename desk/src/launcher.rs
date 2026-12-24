@@ -31,6 +31,7 @@ pub enum Go {
     Window(char),
     Workspace(usize),
     Palette(usize),
+    Variant(crate::palette::Variant),
     Scheme(usize),
 }
 
@@ -361,6 +362,8 @@ impl Launcher {
             let does = (0..around.workspaces)
                 .map(|n| (format!("Workspace {}", n + 1), Go::Workspace(n)))
                 .chain(around.palettes.iter().enumerate().map(|(i, p)| (format!("Palette {p}"), Go::Palette(i))))
+                .chain(crate::palette::Variant::ALL.into_iter().filter(|_| !around.palettes.is_empty())
+                    .map(|v| (format!("Variant {}", crate::capital(v.name())), Go::Variant(v))))
                 .chain(around.schemes.iter().enumerate().map(|(i, s)| (format!("Desktop {s}"), Go::Scheme(i))));
             for (name, go) in does {
                 if let Some((score, marks)) = found(&q, &name) {
@@ -414,7 +417,7 @@ pub fn draw(p: &Palette, s: f32, w: i32, l: &Launcher, hover: Option<usize>) -> 
     let shown = l.items.len().saturating_sub(l.top).min(ROWS);
     let h = HEAD + ROW * shown.max(1) as i32 + 8 + FOOT;
     let (wf, hf, row) = (w as f32, h as f32, ROW as f32);
-    let mut cv = Cv::new(w, h, s);
+    let mut cv = Cv::themed(w, h, s, p);
     cv.rrect(0.0, 0.0, wf, hf, 6.0, p.panel);
     cv.ring(0.0, 0.0, wf, hf, 6.0, p.acc);
 
@@ -484,7 +487,7 @@ pub fn draw(p: &Palette, s: f32, w: i32, l: &Launcher, hover: Option<usize>) -> 
     // What the keys do.
     let fy = hf - FOOT as f32;
     cv.hline(1.0, fy, wf - 2.0, p.line);
-    let red = 0xffff8996;
+    let red = p.alert();
     let buttons = if l.confirming {
         zones.clear();
         let warning = if starwm::config::port() { "Close this viewer and its apps?" } else { "Log out? Unsaved work may be lost." };
@@ -560,6 +563,9 @@ mod tests {
         l.query = "fi".into();
         l.refresh(&around);
         assert_eq!(l.items[0].name, "Firefox");
+        l.query = "newsprint".into();
+        l.refresh(&around);
+        assert_eq!(l.items[0].go, Go::Variant(crate::palette::Variant::Newsprint));
         l.query = "work 3".into();
         l.refresh(&around);
         assert_eq!(l.items[0].go, Go::Workspace(2));

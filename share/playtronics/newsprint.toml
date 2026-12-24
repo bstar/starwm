@@ -1,0 +1,56 @@
+[meta]
+name = "Newsprint"
+id = "newsprint"
+variant = "light"
+
+[app]
+bg = "#dddcd5"
+fg = "#292b2b"
+dim = "#484b4a"
+accent = "#843820"
+ok = "#244b40"
+warn = "#66351e"
+error = "#852536"
+
+[chrome]
+titlebar_active_fg = "#843820"
+titlebar_active_bg = "#c6c5bf"
+titlebar_inactive_fg = "#484b4a"
+titlebar_inactive_bg = "#c6c5bf"
+border = "#a4a39f"
+border_focused = "#843820"
+divider = "#a4a39f"
+
+[panel]
+bg = "#dddcd5"
+fg = "#292b2b"
+header_bg = "#c6c5bf"
+header_fg = "#292b2b"
+empty_fg = "#484b4a"
+
+[row]
+fg = "#292b2b"
+bg = "#dddcd5"
+selected_fg = "#292b2b"
+selected_bg = "#d7b9a6"
+cursor_fg = "#f2eee5"
+cursor_bg = "#843820"
+playing_fg = "#244b40"
+playing_bg = "#c6c5bf"
+
+[status]
+bg = "#c6c5bf"
+fg = "#292b2b"
+hint_key_bg = "#843820"
+hint_key_fg = "#f2eee5"
+hint_desc_fg = "#484b4a"
+
+[graphical]
+bg = "#c6c5bf"
+inset_bg = "#dddcd5"
+fg = "#292b2b"
+muted = "#484b4a"
+accent = "#843820"
+selected = "#d7b9a6"
+border = "#a4a39f"
+error = "#852536"

@@ -1,0 +1,67 @@
+#star-twitter {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 72px;
+  z-index: 2147483647;
+}
+html:has(> #star-twitter) body { padding-top: 72px !important; }
+html { scroll-padding-top: 72px; }
+@media (prefers-color-scheme: dark) {
+  body, #react-root, main, [data-testid="primaryColumn"],
+  article[data-testid="tweet"] { background-color: #16181a !important; }
+  article[data-testid="tweet"]:hover { background-color: #1e2124 !important; }
+  [data-testid="tweetText"] { color: #e6e9ed !important; font-family: "IBM Plex Sans",sans-serif !important; }
+  [data-testid="tweetText"] a { color: #c8afff !important; }
+}
+[data-testid="sidebarColumn"] { display: none !important; }
+[data-testid="primaryColumn"] { width: 100% !important; max-width: none !important; border: 0 !important; }
+
+/* Reserve one compact column for X's fixed navigation and its spacer. */
+html:has(> #star-twitter) header[role="banner"] {
+  flex: 0 0 46px !important;
+  width: 46px !important;
+}
+html:has(> #star-twitter) header[role="banner"] > div {
+  width: 46px !important;
+}
+header[role="banner"] > div > div:has(nav) {
+  top: 72px !important;
+  height: calc(100dvh - 72px) !important;
+  width: 46px !important;
+}
+header[role="banner"] > div > div > div:has(nav) {
+  width: 60px !important;
+  padding-inline: 0 !important;
+  zoom: .75;
+  align-items: center !important;
+}
+header[role="banner"] nav :is(a,button,[role="button"]) {
+  padding-block: 0 !important;
+}
+/* Keep the full compose hit target without the oversized white disc. */
+header[role="banner"] :is([data-testid="SideNav_NewTweet_Button"], a[href="/compose/post"]) {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: inherit !important;
+}
+header[role="banner"] :is([data-testid="SideNav_NewTweet_Button"], a[href="/compose/post"]):hover {
+  background: rgba(128, 128, 128, .16) !important;
+}
+header[role="banner"] :is([data-testid="SideNav_NewTweet_Button"], a[href="/compose/post"]) :is(div, svg) {
+  color: inherit !important;
+}
+header[role="banner"] :is(nav, [data-testid="SideNav_NewTweet_Button"], a[href="/compose/post"]) svg {
+  width: 24px !important;
+  height: 24px !important;
+}
+html[data-star-rail="hidden"] header[role="banner"] { display: none !important; }
+main[role="main"]:has([data-testid="primaryColumn"]) {
+  flex: 1 1 0 !important;
+  min-width: 0 !important;
+  align-items: stretch !important;
+}
+main[role="main"] > div:has([data-testid="primaryColumn"]) {
+  width: 100% !important;
+  max-width: none !important;
+}

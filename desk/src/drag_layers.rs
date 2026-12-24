@@ -56,7 +56,7 @@ pub(super) fn report(state: &mut State) {
         return;
     };
     let moving = state.drag.as_ref().and_then(|drag| {
-        if drag.edges.is_some() || d.layout.managed(&drag.surface) || state.screens.len() != 1 {
+        if drag.edges.is_some() || state.screens.len() != 1 {
             return None;
         }
         let id = drag.surface.id();

@@ -661,7 +661,6 @@ mod tests {
         let stats = monitor::Stats::default();
         let clock = ("12:34".into(), "Wednesday".into());
         let b = Bar {
-            mode: "FLOAT",
             workspace: 1,
             occupied: [false; WORKSPACES],
             focus: Some("Editor"),
@@ -710,7 +709,7 @@ mod tests {
                     _ => shell.top(rect, scale, &p, &b, None).unwrap(),
                 };
                 assert!(part.zones.iter().any(|z| z.1 == Act::Programs), "{}", sc.id);
-                assert!(part.zones.iter().all(|z| !matches!(z.1, Act::Handle(_) | Act::CycleMode)));
+                assert!(part.zones.iter().all(|z| !matches!(z.1, Act::Handle(_))));
                 for kind in [Act::DesktopMenu, Act::Tasks, Act::Spaces, Act::Places, Act::SessionMenu] {
                     let (_, h, z) = shell.popup(kind, 1, &p, scale, None, 656);
                     assert!(h > 0 && z.iter().all(|(r, _)| r.1 >= 0. && r.1 + r.3 <= h as f32));

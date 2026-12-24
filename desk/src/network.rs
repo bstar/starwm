@@ -155,7 +155,7 @@ pub fn bar(cv: &mut Cv, p: &Palette, right: f32, hover: bool, zones: &mut Vec<Zo
 }
 pub fn details(n: &Network, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
     let h = 278;
-    let mut cv = Cv::new(WIDTH, h, s);
+    let mut cv = Cv::themed(WIDTH, h, s, p);
     let mut zones = vec![];
     cv.rrect(0., 0., 352., 278., 7., p.panel);
     cv.ring(0., 0., 352., 278., 7., p.line);

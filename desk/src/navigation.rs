@@ -1,6 +1,6 @@
 //! Keyboard focus follows the focused output, independently of pointer hover.
 use super::*;
-use ctl::Edge;
+use ctl::{Edge, Rect};
 
 fn step<'a, T: PartialEq>(items: &'a [T], current: Option<&T>, back: bool) -> Option<&'a T> {
     let n = items.len();
@@ -57,11 +57,10 @@ pub(super) fn monitor(state: &mut State, dir: &str) -> Result<String, String> {
 }
 
 // None passes the key through to normal spatial navigation.
-pub(super) fn area(
+pub(super) fn panel_focus(
     state: &mut State,
     from: Option<&WlSurface>,
     dir: &str,
-    neighbor: bool,
 ) -> Option<Result<String, String>> {
     let d = desk_ref!(state).as_ref()?;
     let i = output(state, from);
@@ -100,9 +99,6 @@ pub(super) fn area(
                 .collect();
             *step(&apps, Some(&k), back)?
         } else {
-            if d.layout.modes[ws] != Style::Floating {
-                return None;
-            }
             let mut windows: Vec<_> = center()
                 .map(|w| (w.shell.slot, w.toplevel.wl_surface().clone()))
                 .collect();
@@ -112,7 +108,7 @@ pub(super) fn area(
             return Some(activate(state, i, Some(target)));
         }
     } else {
-        if !panels || (current.is_none() && neighbor && from.is_some()) {
+        if !panels {
             return None;
         }
         let selected = |edge: Edge| {
@@ -178,4 +174,84 @@ mod tests {
         assert_eq!(step(&[1, 2, 3], Some(&4), true), Some(&3));
         assert_eq!(step(&[1, 2, 3], None, false), Some(&1));
     }
+}
+fn direction((x, y, w, h): Rect, (a, b, c, d): Rect, dir: &str) -> Option<(i32, i32, i32)> {
+    let dx = (a + c / 2) - (x + w / 2);
+    let dy = (b + d / 2) - (y + h / 2);
+    let (along, across, gap) = match dir {
+        "left" | "right" => (if dir == "left" { -dx } else { dx }, dy.abs(), (b - y - h).max(y - b - d)),
+        "up" | "down" => (if dir == "up" { -dy } else { dy }, dx.abs(), (a - x - w).max(x - a - c)),
+        _ => return None,
+    };
+    (along > 0).then_some((gap.max(0), along, across))
+}
+
+fn focus_neighbor(state: &mut State, dir: &str) -> Result<String, String> {
+    let from = state.keyboard.current_focus().and_then(|s| state.toplevel_of(&s));
+    if let Some(result) = panel_focus(state, from.as_ref(), dir) {
+        return result;
+    }
+    let visible = || {
+        state
+            .windows
+            .iter()
+            .rev()
+            .filter(|w| !w.shell.hidden && docked(&w.shell).is_none())
+            .map(|w| w.toplevel.wl_surface())
+    };
+    let target = if let Some(s) = from.as_ref() {
+        let origin = state.window_rect(s);
+        // Coincident floating windows have no spatial order. Use the stable
+        // slot order so raising one doesn't reverse the next shortcut.
+        let slot = |surface: &WlSurface| {
+            state.windows.iter().find(|w| w.toplevel.wl_surface() == surface).map(|w| w.shell.slot as i32)
+        };
+        let center = |(x, y, w, h): Rect| (x + w / 2, y + h / 2);
+        let (x, y) = center(origin);
+        visible()
+            .filter_map(|candidate| {
+                let rect = state.window_rect(candidate);
+                let (a, b) = center(rect);
+                if (a - x).abs() <= 1 && (b - y).abs() <= 1 {
+                    let delta = slot(candidate)? - slot(s)?;
+                    let step = if matches!(dir, "left" | "up") { -delta } else { delta };
+                    return (step > 0).then_some(((0, 0, step), candidate));
+                }
+                direction(origin, rect, dir).map(|score| (score, candidate))
+            })
+            .min_by_key(|(score, _)| *score)
+            .map(|(_, s)| s)
+    } else {
+        visible().next()
+    }
+    .cloned()
+    .ok_or("no window in that direction")?;
+    state.active = state.monitor_for(&target);
+    state.desk_show(&target);
+    state.desk_sync();
+    Ok(String::new())
+}
+
+pub(super) fn command(state: &mut State, words: &[&str]) -> Result<String, String> {
+    match words {
+        [] | ["floating"] => Ok("floating".into()),
+        ["focus", dir @ ("left" | "right" | "up" | "down")] => focus_neighbor(state, dir),
+        ["monitor", dir @ ("left" | "right" | "up" | "down")] => monitor(state, dir),
+        _ => Err("Windows are floating. Use mode focus|monitor left|right|up|down.".into()),
+    }
+}
+
+pub(super) fn shortcut(state: &State, d: &Desk, sym: u32) -> Option<&'static str> {
+    let mods = state.keyboard.modifier_state();
+    if d.launcher.is_some() || !mods.logo || mods.alt || mods.shift {
+        return None;
+    }
+    let (focus, monitor) = match sym {
+        0xff51 | 0x68 | 0x48 => ("focus left", "monitor left"),
+        0xff53 | 0x6c | 0x4c => ("focus right", "monitor right"),
+        0xff52 | 0x6b | 0x4b => ("focus up", "monitor up"),
+        0xff54 | 0x6a | 0x4a => ("focus down", "monitor down"),
+        _ => return None,
+    };
+    Some(if mods.ctrl { monitor } else { focus })
 }

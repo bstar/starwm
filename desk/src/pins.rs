@@ -6,6 +6,7 @@ use ctl::Edge;
 pub(super) enum Source {
     Pin(usize),
     Window(char),
+    Title(char),
     Rail(usize),
     Side(Edge),
     Tray(Edge),
@@ -100,7 +101,18 @@ pub(super) fn force_quit(state: &mut State, name: &str, expected: Option<&WlSurf
     Ok(format!("{app} stopped"))
 }
 
+pub(super) fn header_menu_y(click: i32, height: i32, top: i32, bottom: i32) -> i32 {
+    let below = click + 6;
+    let y = if below + height <= bottom { below } else { click - height - 6 };
+    y.clamp(top, top.max(bottom - height))
+}
+
 pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
+    if let (Source::Title(_), Some(target)) = (source, &d.panel_target) {
+        if let Some(error) = &target.error {
+            return draw_menu(palette, scale, super::MENU_W, &[("CANNOT MOVE WINDOW", vec![(error.clone(), false, Act::DismissPanel)])], hover, None);
+        }
+    }
     let panel = match source {
         Source::Rail(i) => d.docks.get(i),
         _ => None,
@@ -143,10 +155,10 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
     }
     if let (Source::Rail(_), Some(target)) = (source, &d.panel_target) {
         if let Some(error) = &target.error {
-            return draw_menu(palette, scale, &[("CANNOT FORCE QUIT", vec![(error.clone(), false, Act::DismissPanel)])], hover, None);
+            return draw_menu(palette, scale, super::MENU_W, &[("CANNOT FORCE QUIT", vec![(error.clone(), false, Act::DismissPanel)])], hover, None);
         }
         if target.confirm {
-            return draw_menu(palette, scale, &[("UNSAVED WORK MAY BE LOST", vec![
+            return draw_menu(palette, scale, super::MENU_W, &[("UNSAVED WORK MAY BE LOST", vec![
                 (format!("Force quit {}", target.app), false, Act::ForcePanel(true)),
                 ("Cancel".into(), false, Act::DismissPanel),
             ])], hover, None);
@@ -155,7 +167,7 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
             sections.push(("APPLICATION", vec![(format!("Force quit {}…", target.app), false, Act::ForcePanel(false))]));
         }
     }
-    draw_menu(palette, scale, &sections, hover, None)
+    draw_menu(palette, scale, super::MENU_W, &sections, hover, None)
 }
 
 pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), String> {
@@ -178,11 +190,21 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), Strin
             };
             (app, slot, Some(run))
         }
-        Source::Window(slot) => {
+        Source::Window(slot) | Source::Title(slot) => {
             let Some(w) = state.windows.iter().find(|w| w.shell.slot == slot) else { return Ok(()) };
             let app = window_id(w.toplevel.wl_surface());
+            if matches!(source, Source::Title(_)) {
+                let expected = d.panel_target.as_ref().and_then(|target| target.surface.as_ref());
+                if expected != Some(w.toplevel.wl_surface()) || docked(&w.shell).is_some() {
+                    return Ok(());
+                }
+                if state.windows.iter().any(|other| docked(&other.shell) == Some(app.as_str())) {
+                    return Err("App already in a panel".into());
+                }
+            }
             let run = d.cfg.dock.iter().find(|(label, cmd)| app_id(label, cmd) == app)
                 .map(|(_, cmd)| cmd.clone());
+            let run = run.or_else(|| d.docks.iter().find(|k| k.app == app).map(|k| k.run.clone()));
             (app, Some(slot), run)
         }
         Source::Rail(i) => {
@@ -197,7 +219,7 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), Strin
             "starflux" => 900,
             _ => 720,
         });
-        let who = if existing.is_some() { app } else { slot.map(|c| c.to_string()).unwrap_or(app) };
+        let who = if existing.is_some() && !matches!(source, Source::Title(_)) { app } else { slot.map(|c| c.to_string()).unwrap_or(app) };
         ctl::Ask::Dock { app: who, edge: Some(edge), size: Some(size), span: None, below: None, run }
     } else {
         ctl::Ask::Undock(app)
@@ -212,6 +234,14 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_menu_opens_below_the_pointer_or_flips_at_the_bottom() {
+        assert_eq!(header_menu_y(52, 94, 36, 800), 58);
+        assert_eq!(header_menu_y(782, 94, 36, 800), 682);
+        assert_eq!(header_menu_y(-24, 94, -764, 0), -124);
+        assert_eq!(header_menu_y(50, 94, 36, 100), 36);
+    }
 
     #[test]
     fn force_quit_targets_only_the_requested_process() {

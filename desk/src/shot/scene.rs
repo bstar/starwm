@@ -67,6 +67,18 @@ struct Pixels<'a> {
     opaque: bool,
 }
 
+fn composite(out: &mut [u8], s: &[u8], rgba: bool, alpha: u8) {
+    if alpha == 0 { return; }
+    let (r, b) = if rgba { (s[0], s[2]) } else { (s[2], s[0]) };
+    if alpha == 255 {
+        out.copy_from_slice(&[r, s[1], b, 255]);
+    } else {
+        for (d, c) in out.iter_mut().zip([r, s[1], b, alpha]) {
+            *d = c.saturating_add(((u16::from(*d) * u16::from(255 - alpha) + 127) / 255) as u8);
+        }
+    }
+}
+
 impl Image {
     fn paint(
         &mut self,
@@ -85,7 +97,7 @@ impl Image {
         }
         // Opaque, unscaled background and client buffers need only a row copy
         // with channel conversion. Skip resampling the entire desktop.
-        if p.opaque && src.is_none() && transform == STransform::Normal && !invert && (w as usize, h as usize) == (p.width, p.height) {
+        if src.is_none_or(|r| r == (0., 0., w as f64, h as f64)) && transform == STransform::Normal && !invert && (w as usize, h as usize) == (p.width, p.height) {
             let start = x.max(ax);
             let end = x.saturating_add(w).min(ax + aw);
             if start >= end {
@@ -95,10 +107,14 @@ impl Image {
             for j in y.max(ay)..y.saturating_add(h).min(ay + ah) {
                 let from = (j - y) as usize * p.stride + (start - x) as usize * 4;
                 let to = ((j - ay) as usize * self.data.w + (start - ax) as usize) * 4;
-                for (out, pixel) in self.data.px[to..to + len]
-                    .chunks_exact_mut(4)
-                    .zip(p.bytes[from..from + len].chunks_exact(4))
-                {
+                let row = &p.bytes[from..from + len];
+                if !p.opaque && row.chunks_exact(4).any(|px| px[3] != 255) {
+                    for (out, px) in self.data.px[to..to + len].chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+                        composite(out, px, p.rgba, px[3]);
+                    }
+                    continue;
+                }
+                for (out, pixel) in self.data.px[to..to + len].chunks_exact_mut(4).zip(row.chunks_exact(4)) {
                     if p.rgba {
                         out.copy_from_slice(&[pixel[0], pixel[1], pixel[2], 255])
                     } else {
@@ -137,14 +153,7 @@ impl Image {
                 }
                 let dst = 4 * ((j - ay) as usize * self.data.w + (i - ax) as usize);
                 let out = &mut self.data.px[dst..dst + 4];
-                let (r, b) = if p.rgba { (s[0], s[2]) } else { (s[2], s[0]) };
-                if alpha == 255 {
-                    out.copy_from_slice(&[r, s[1], b, 255]);
-                } else {
-                    for (d, c) in out.iter_mut().zip([r, s[1], b, alpha]) {
-                        *d = c.saturating_add(((u16::from(*d) * u16::from(255 - alpha) + 127) / 255) as u8);
-                    }
-                }
+                composite(out, s, p.rgba, alpha);
             }
         }
         Ok(())
@@ -319,6 +328,45 @@ impl Image {
 }
 
 pub(crate) fn render(state: &State, d: &Desk, area: Rect, only: Option<&ObjectId>) -> Result<Rgba, String> {
+    let mut data = render_premultiplied(state, d, area, only)?;
+    let w = area.2;
+    // Gaps between unequal displays have no visible pixels. PNG uses straight alpha.
+    for (j, line) in data.px.chunks_exact_mut(w as usize * 4).enumerate() {
+        if only.is_none() {
+            let y = area.1 + j as i32;
+            let mut spans: Vec<_> = state
+                .screens
+                .iter()
+                .map(|m| m.rect)
+                .filter(|r| y >= r.1 && y < r.1 + r.3)
+                .map(|r| ((r.0 - area.0).clamp(0, w), (r.0 + r.2 - area.0).clamp(0, w)))
+                .collect();
+            spans.sort_unstable();
+            let mut end = 0;
+            for (a, b) in spans {
+                if a > end {
+                    line[end as usize * 4..a as usize * 4].fill(0)
+                }
+                end = end.max(b);
+            }
+            line[end as usize * 4..].fill(0);
+        } else {
+            for p in line.chunks_exact_mut(4) {
+                let a = u32::from(p[3]);
+                if a > 0 && a < 255 {
+                    for c in &mut p[..3] {
+                        *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                    }
+                }
+            }
+        }
+    }
+    Ok(data)
+}
+
+// Animation buffers already use premultiplied alpha. Only PNG export
+// needs to convert back to straight alpha and mask display gaps.
+pub(crate) fn render_premultiplied(state: &State, d: &Desk, area: Rect, only: Option<&ObjectId>) -> Result<Rgba, String> {
     let (_, _, w, h) = area;
     if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 100_000_000 {
         return Err("invalid screenshot dimensions".into());
@@ -341,7 +389,7 @@ pub(crate) fn render(state: &State, d: &Desk, area: Rect, only: Option<&ObjectId
             .iter()
             .flat_map(|p| [&p.bar, &p.dock])
             .chain(d.panels.iter().filter_map(|p| p.shell.as_ref()).flat_map(|shell| shell.objects.iter().map(|(layer, _)| layer)))
-            .chain(d.layout.tabs.iter().map(|r| &r.0))
+            .chain(d.fireflies.layers())
             .chain(d.rails.iter().map(|r| &r.0))
             .chain(d.handles.iter().flatten().map(|v| &v.0))
             .chain([&d.notifications.layer, &d.menu, &d.scrim, &d.launch])
@@ -370,37 +418,6 @@ pub(crate) fn render(state: &State, d: &Desk, area: Rect, only: Option<&ObjectId
             if let Some(at) = state.mirrors.get(&s.id()).and_then(|m| m.at) {
                 if at != (AWAY, AWAY) {
                     image.tree(state, s, at, 0)?;
-                }
-            }
-        }
-    }
-    // Gaps between unequal displays have no visible pixels. PNG uses straight alpha.
-    for (j, line) in image.data.px.chunks_exact_mut(w as usize * 4).enumerate() {
-        if only.is_none() {
-            let y = area.1 + j as i32;
-            let mut spans: Vec<_> = state
-                .screens
-                .iter()
-                .map(|m| m.rect)
-                .filter(|r| y >= r.1 && y < r.1 + r.3)
-                .map(|r| ((r.0 - area.0).clamp(0, w), (r.0 + r.2 - area.0).clamp(0, w)))
-                .collect();
-            spans.sort_unstable();
-            let mut end = 0;
-            for (a, b) in spans {
-                if a > end {
-                    line[end as usize * 4..a as usize * 4].fill(0)
-                }
-                end = end.max(b);
-            }
-            line[end as usize * 4..].fill(0);
-        } else {
-            for p in line.chunks_exact_mut(4) {
-                let a = u32::from(p[3]);
-                if a > 0 && a < 255 {
-                    for c in &mut p[..3] {
-                        *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
-                    }
                 }
             }
         }
