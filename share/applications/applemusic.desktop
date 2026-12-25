@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Apple Music
+Comment=Open the Apple Music right panel
+Exec=starwm dock toggle applemusic
+Icon=multimedia-player
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=Music;Apple;Streaming;

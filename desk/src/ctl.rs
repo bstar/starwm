@@ -61,6 +61,9 @@ pub fn command(app: &str) -> String {
     if app == "starmessages" {
         return "starmessages --native --dock".into();
     }
+    if app == "applemusic" {
+        return app.into();
+    }
     terminal_command(app)
 }
 
@@ -289,7 +292,7 @@ pub enum Ask {
 pub const HELP: &str = "\
 dock APP left|right [--size N] [--span N] [--below APP] [--run COMMAND]
                              keep a program at an edge (staramp, starmessages,
-                             starcord, or an open window by its letter)
+                             starcord, applemusic, or an open window by its letter)
 dock pin left|right on|here|off   pin globally, here, or remember per workspace
 dock kill APP                force quit a panel app and retain its pin
 dock toggle APP              put it away, or back where it was
@@ -503,6 +506,11 @@ pub fn quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_music_launches_without_a_terminal() {
+        assert_eq!(command("applemusic"), "applemusic");
+    }
 
     fn dock(app: &str, edge: Edge, size: i32, span: Option<i32>) -> Dock {
         Dock { app: app.into(), edge, size, span, shown: true, run: command(app) }

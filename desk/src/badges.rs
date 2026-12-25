@@ -30,6 +30,7 @@ fn suggested(app: &str) -> usize {
     let id = match key.trim_end_matches(".desktop") {
         "startwitter" | "twitter" => "brand-x",
         "whatsapp" => "brand-whatsapp",
+        "applemusic" => "music",
         "legcord" | "discord" => "brand-discord",
         "chromium" => "brand-chrome",
         "messages" => "starmessages",
@@ -118,7 +119,9 @@ impl Library {
         Self { saved, edit: None }
     }
     pub(super) fn get(&self, app: &str) -> Option<Badge> {
-        self.saved.get(app).copied()
+        self.saved.get(app).copied().or_else(|| {
+            (app == "applemusic").then(|| Badge(suggested(app), 0xff7189))
+        })
     }
     fn save(&mut self, app: &str, badge: Option<Badge>) -> std::io::Result<()> {
         let path = ctl::path().with_file_name("panel-icons");

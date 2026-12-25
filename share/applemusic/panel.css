@@ -1,0 +1,62 @@
+.app-container.pt-panel {
+  --pt-bg: #16191c;
+  --pt-line: #363d43;
+  --pt-ink: #e6eaed;
+  --pt-accent: #ff8096;
+  --pt-height: 48px;
+  --systemPrimary: var(--pt-ink);
+  --systemBackground: var(--pt-bg);
+  --systemAccent: var(--pt-accent);
+  color-scheme: dark;
+  background: var(--pt-bg);
+  grid-template-columns: 0 minmax(0,1fr) !important;
+  padding-top: var(--pt-height);
+  box-sizing: border-box;
+  scrollbar-color: #424b52 transparent;
+  scrollbar-width: thin;
+}
+#pt-music {
+  position: fixed; inset: 0 0 auto; z-index: 12;
+  display: flex; align-items: center; gap: 3px; padding: 0 12px;
+  height: var(--pt-height); box-sizing: border-box;
+  background: #1e2225; border-bottom: 1px solid var(--pt-line);
+}
+#pt-music button {
+  border: 0; background: transparent; border-radius: 8px;
+  color: #b8c1c9; padding: 0 clamp(6px,1.65vw,14px); height: 31px;
+  font: 500 13px system-ui,sans-serif; cursor: pointer; white-space: nowrap;
+  transition: color .15s, background-color .15s;
+}
+#pt-music button:first-child {font-size: 17px; color: var(--pt-ink)}
+#pt-music button:hover, #pt-music button[aria-expanded=true] {color: white; background: #33393e}
+#pt-music button:focus-visible {outline: 2px solid #85cffa}
+#pt-music .pt-sign {margin-left:auto; background:#402c35; color:#ff9aac}
+.pt-panel:not(:has(.navigation button.signin)) .pt-sign {display:none}
+.pt-panel:has(.navigation-item__new.navigation-item--selected) [data-tab=new],
+.pt-panel:has(.navigation-item__home.navigation-item--selected) [data-tab=home],
+.pt-panel:has(.navigation-item__radio.navigation-item--selected) [data-tab=radio],
+.pt-panel:has(.navigation-item__search.navigation-item--selected) [data-tab=search] {
+  color: #fff !important; background-color: #343136 !important;
+  background-image: radial-gradient(#ff93a424 .7px,transparent 1px),linear-gradient(0deg,#f86b821c,transparent) !important;
+  background-size: 4px 4px,100% 100% !important;
+}
+.pt-panel > .header {
+  position: fixed !important; inset: var(--pt-height) 0 auto !important;
+  width: 100% !important; height: min(72vh,560px) !important;
+  background: #1e2225 !important; z-index: 11 !important;
+  box-shadow: 0 14px 36px #0006;
+}
+.pt-panel > .header[inert], .pt-panel .native-cta, .pt-panel .navigation__header {display:none !important}
+.pt-panel .header .navigation {width:100% !important; height:100% !important; background:#1e2225 !important}
+.pt-panel .scrollable-page {padding-left:0 !important; padding-inline-start:0 !important; background:var(--pt-bg) !important; scrollbar-width:thin}
+.pt-panel .player-bar {grid-column:1/-1 !important; width:100% !important; box-sizing:border-box}
+.pt-panel .mini-player__body {background:#23292e !important; border:1px solid #414b52; border-radius:14px}
+.pt-panel :is(button,a,[role=button]) {cursor:pointer}
+@media(max-width:420px) {
+  #pt-music {padding:0 4px; gap:0}
+  #pt-music button {font-size:12px;padding:0 5px}
+}
+/* Shelves also reserve the desktop sidebar inside their scroll padding. */
+.pt-panel .scrollable-page { --web-navigation-width: 0px !important }
+.pt-panel > .upsell-banner {display:none !important}
+.pt-panel > .header:has(.signin) {height:min(52vh,300px) !important}

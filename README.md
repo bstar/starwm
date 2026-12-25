@@ -577,6 +577,17 @@ dates. Preferences and cached forecast data live in
 `$XDG_STATE_HOME/starwm/playtronics/`. Map tiles are cached separately
 under `$XDG_CACHE_HOME/starweather/`.
 
+### Apple Music
+
+Apple Music runs independently of STAR/AMP. Use the registration command
+below to put it in the right panel, then `starwm dock toggle applemusic`.
+Sign in directly with Apple. The menu at the top opens the library and
+account controls. Playback uses Chromium's web player and needs protected
+content support for full songs. The separate Chromium profile lives in
+`$XDG_DATA_HOME/applemusic/chromium`. No STAR/TUNES credentials are imported.
+
+    starwm dock applemusic right --size 599 --run "$PWD/bin/applemusic"
+
 ### STAR/TWITTER
 
 Run `starwm dock toggle startwitter` to show or hide the right panel.

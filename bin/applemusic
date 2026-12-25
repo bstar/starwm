@@ -1,0 +1,21 @@
+#!/bin/sh
+# Apple handles authentication and playback in a dedicated Chromium profile.
+set -eu
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+profile=${XDG_DATA_HOME:-"$HOME/.local/share"}/applemusic/chromium
+umask 077
+mkdir -p "$profile"
+# Let the new profile find the installed browser component on its first
+# launch. Only the component path is shared, never the browser session.
+hint=WidevineCdm/latest-component-updated-widevine-cdm
+installed=${XDG_CONFIG_HOME:-"$HOME/.config"}/chromium/$hint
+if [ -r "$installed" ] && [ ! -e "$profile/$hint" ]; then
+    mkdir -p "$profile/WidevineCdm"
+    cp "$installed" "$profile/$hint"
+fi
+browser=chromium
+if [ -x /usr/lib/chromium/chromium ]; then browser=/usr/lib/chromium/chromium; fi
+exec "$browser" --ozone-platform=wayland --user-data-dir="$profile" \
+    --no-first-run --no-default-browser-check --disable-background-mode --force-dark-mode \
+    --disable-extensions-except="$root/share/applemusic" \
+    --load-extension="$root/share/applemusic" --app=https://music.apple.com/
