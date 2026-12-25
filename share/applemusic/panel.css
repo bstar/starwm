@@ -60,3 +60,34 @@
 .pt-panel .scrollable-page { --web-navigation-width: 0px !important }
 .pt-panel > .upsell-banner {display:none !important}
 .pt-panel > .header:has(.signin) {height:min(52vh,300px) !important}
+
+/* Fit complete cards inside the scrollport, excluding the scrollbar.
+   Apple uses viewport-wide shelves with a partial next item on desktop. */
+.pt-panel .scrollable-page { grid-column: 1/-1 !important; min-width: 0; container-type: inline-size }
+.pt-panel :is(.section--full-width,.shelf-grid,.shelf-grid__body) {
+  min-width: 0 !important; max-width: 100% !important; box-sizing: border-box;
+}
+.pt-panel .shelf-grid--full-width {
+  padding-inline: clamp(12px, 3.8cqi, 25px) !important;
+}
+.pt-panel .shelf-grid__body {margin-inline: 0 !important; padding-inline: 0 !important}
+.pt-panel .shelf-grid__list {
+  --pt-columns: 4;
+  --pt-gap: 10px;
+  width: 100% !important; min-width: 0 !important;
+  margin-inline: 0 !important; padding-inline: 0 !important;
+  scroll-padding-inline: 0 !important;
+  column-gap: var(--pt-gap) !important;
+  grid-auto-columns: calc((100% + var(--pt-gap)) / var(--pt-columns) - var(--pt-gap)) !important;
+}
+.pt-panel .shelf-grid__list-item {min-width:0 !important}
+.pt-panel .shelf-grid__list--grid-type-C {--pt-columns:3}
+.pt-panel :is(.shelf-grid__list--grid-type-A,.shelf-grid__list--grid-type-TrackLockupsShelf) {--pt-columns:2}
+@container (width < 570px) {
+  .pt-panel .shelf-grid__list {--pt-columns:3}
+  .pt-panel .shelf-grid__list--grid-type-C {--pt-columns:2}
+  .pt-panel :is(.shelf-grid__list--grid-type-A,.shelf-grid__list--grid-type-TrackLockupsShelf) {--pt-columns:1}
+}
+@container (width < 410px) {
+  .pt-panel .shelf-grid__list--grid-type-G {--pt-columns:2}
+}

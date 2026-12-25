@@ -11,13 +11,21 @@ try {
   fs.writeFileSync(page, `<!doctype html><style>
     body{margin:0}.app-container{display:grid;grid-template-columns:203px 1fr}
     .scrollable-page{grid-column:1/-1;padding-left:203px}
+    .shelf-grid__list{display:grid;grid-auto-flow:column;grid-auto-columns:144px;
+      overflow-x:auto;width:100vw;margin-left:-25px;padding:0 25px}
     ${source('panel.css')}</style>
     <div class="app-container">
       <div class="header"><nav class="navigation">
         <div class="navigation-item__search"><a href="#search" class="navigation-item__link">Search</a></div>
         <button class="signin">Sign In</button>
       </nav></div>
-      <div class="scrollable-page"><main>Music</main></div>
+      <div class="scrollable-page"><main>
+        <div class="shelf-grid shelf-grid--full-width"><div class="shelf-grid__body">
+          <div class="shelf-grid__list shelf-grid__list--grid-type-G">
+            ${'<div class="shelf-grid__list-item">Music</div>'.repeat(8)}
+          </div>
+        </div></div>
+      </main></div>
     </div>
     <script>${source('panel.js')}</script>
     <script>
@@ -26,6 +34,17 @@ try {
       const header=q('.header'), toggle=q('#pt-music button')
       check(header.inert && q('main').offsetWidth===innerWidth)
       check(q('#pt-music').scrollWidth<=innerWidth)
+      const page=q('.scrollable-page'), row=q('.shelf-grid__list')
+      for (const width of [360,480,599,658]) {
+        page.style.width=width+'px'
+        const count=width<410?2:width<570?3:4
+        const box=row.getBoundingClientRect()
+        check(page.scrollWidth===page.clientWidth && page.clientWidth===width)
+        check(Math.abs(row.children[count-1].getBoundingClientRect().right-box.right)<1)
+        check(row.children[count].getBoundingClientRect().left>=box.right)
+        check(row.scrollWidth>row.clientWidth)
+      }
+      page.style.width=''
       toggle.click()
       check(!header.inert && header.offsetWidth===innerWidth)
       toggle.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
