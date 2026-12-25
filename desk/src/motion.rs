@@ -515,7 +515,8 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             // Clip against the configured connector, even when most of the
             // translated surface would lie on the neighboring monitor.
             a.flights.remove(&id);
-            let screen = state.screens[dock_output(&state.screens, &d.dock_output)].rect;
+            let screen = docked(&w.shell).and_then(|app| d.docks.iter().find(|k| k.app == app))
+                .and_then(|k| state.screens.iter().find(|s| s.name == k.output)).map_or(screen, |s| s.rect);
             let to = (bounds.0 + slide.unwrap_or(0), bounds.1, bounds.2, bounds.3);
             let reset = slide.is_none();
             if let Some(sub) = &m.sub {

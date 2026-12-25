@@ -303,12 +303,12 @@ def run(directory):
         call("swaymsg", "output", "HEADLESS-2", "enable")
         until(lambda: len(status()["outputs"]) == 2)
         until(lambda: host_windows(json.loads(call("swaymsg", "-rt", "get_tree"))) == 2)
-        # Side panels overlay windows without reserving space on either connector.
+        # Panels reserve only their own display.
         call(STAR, "win", "maximize", "A", "off")
         call(STAR, "ws", "1", "HEADLESS-1")
         call(STAR, "scheme", "playtronics")
         until(lambda: status()["desktop"] == "playtronics")
-        call(STAR, "dock", "A", "right", "--size", "240")
+        call(STAR, "dock", "A", "right", "--size", "240", "--output", "HEADLESS-1")
         until(lambda: first()["output"] == "HEADLESS-1")
         until(lambda: first()["visible"])
         # The panel follows its configured output, even when the other
@@ -323,17 +323,23 @@ def run(directory):
         call(STAR, "ws", "1", "HEADLESS-1")
         call(STAR, "scheme", "playtronics")
         until(lambda: first()["visible"] and first()["slot"] == "A")
-        config = directory / "config/starwm/playtronics/config"
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text("dock_output = HEADLESS-2\n")
+        call(STAR, "clock", "12")
+        call(STAR, "ws", "2", "HEADLESS-2")
+        call(STAR, "scheme", "playtronics")
+        call(STAR, "clock", "24")
+        call(STAR, "dock", first()["docked"], "right", "--output", "HEADLESS-2", "--run", "foot")
         until(lambda: first()["output"] == "HEADLESS-2")
-        until(lambda: [o["work"][2] for o in status()["outputs"]] == [1024, 1024])
+        until(lambda: [o["work"][2] for o in status()["outputs"]] == [1024, 784])
         call(STAR, "reload")
         until(lambda: first()["output"] == "HEADLESS-2")
+        for output, hours in [("HEADLESS-1", "12"), ("HEADLESS-2", "24")]:
+            call(STAR, "ws", "1" if output == "HEADLESS-1" else "2", output)
+            assert "clock " + hours in call(STAR, "clock")
         call("swaymsg", "output", "HEADLESS-2", "disable")
-        until(lambda: first()["output"] == "HEADLESS-1")
+        until(lambda: len(status()["outputs"]) == 1 and not first()["visible"])
+        assert status()["outputs"][0]["work"][2] == 1024
         call("swaymsg", "output", "HEADLESS-2", "enable")
-        until(lambda: first()["output"] == "HEADLESS-2")
+        until(lambda: first()["visible"] and first()["output"] == "HEADLESS-2")
         call(STAR, "win", "close", "A")
         assert multi.wait(timeout=8) == 0
         # A host can disappear without sending a close event to each window.

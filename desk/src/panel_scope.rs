@@ -35,13 +35,6 @@ impl PanelScope {
     pub fn toggle_tray(&mut self, edge: Edge) {
         let side = usize::from(edge == Edge::Right);
         self.trays[side] = !self.trays[side];
-        let path = Self::path().with_file_name("icon-trays.json");
-        let tmp = path.with_extension("tmp");
-        if let Err(e) = std::fs::write(&tmp, serde_json::to_vec(&self.trays).unwrap())
-            .and_then(|_| std::fs::rename(&tmp, &path))
-        {
-            eprintln!("starwm: cannot save icon tray pins: {e}");
-        }
     }
 
     pub fn owner(&self, edge: Edge) -> Option<usize> {
@@ -104,59 +97,140 @@ impl PanelScope {
     }
 }
 
+pub(super) const MODULES: [&str; 7] = ["Monitor", "Audio", "Network", "VPN", "Transfers", "Campfire", "Window title"];
+
+pub(super) struct Profile {
+    pub scope: PanelScope,
+    pub last: [String; 2],
+    pub config: Config,
+    pub clock: (String, String),
+    pub hidden: u8,
+    path: std::path::PathBuf,
+    // Missing overrides inherit the common Playtronics defaults.
+    overrides: BTreeMap<String, String>,
+}
+
+impl Profile {
+    fn load(name: &str, legacy: bool, cfg: &Config) -> Self {
+        let key: String = name.bytes().map(|b| format!("{b:02x}")).collect();
+        let path = ctl::path().with_file_name(format!("panels-{key}.json"));
+        let mut scope = if legacy { PanelScope::load() } else { PanelScope::default() };
+        let mut last = ["left", "right"].map(|side| if legacy {
+            std::fs::read_to_string(ctl::path().with_file_name(format!("last-{side}"))).unwrap_or_default()
+        } else { String::new() });
+        let mut overrides = BTreeMap::new();
+        let mut hidden = 0;
+        if let Some(data) = std::fs::read(&path).ok().and_then(|s| serde_json::from_slice(&s).ok()) {
+            (scope.local, scope.owner, scope.trays, last, overrides, hidden) = data;
+        }
+        let mut p = Self { scope, last, overrides, hidden, path, config: cfg.clone(), clock: Default::default() };
+        p.refresh(cfg);
+        p
+    }
+
+    pub fn refresh(&mut self, defaults: &Config) {
+        self.config = defaults.clone();
+        for (key, value) in &self.overrides {
+            match key.as_str() {
+                "clock" => self.config.hours12 = value == "12",
+                "seconds" => self.config.seconds = value == "on",
+                "date" => self.config.date = value.clone(),
+                _ => {}
+            }
+        }
+        self.clock = clock::At::now().shown(&self.config);
+    }
+
+    pub fn set_clock(&mut self, defaults: &Config, key: &str, value: &str) {
+        self.overrides.insert(key.into(), value.into());
+        self.refresh(defaults);
+        self.save();
+    }
+
+    pub fn save(&self) {
+        let tmp = self.path.with_extension("tmp");
+        let data = (&self.scope.local, self.scope.owner, self.scope.trays, &self.last, &self.overrides, self.hidden);
+        if let Err(e) = std::fs::create_dir_all(self.path.parent().unwrap())
+            .and_then(|_| std::fs::write(&tmp, serde_json::to_vec(&data).unwrap()))
+            .and_then(|_| std::fs::rename(&tmp, &self.path)) {
+            eprintln!("starwm: saving {}: {e}", self.path.display());
+        }
+    }
+}
+
 impl Desk {
+    pub(super) fn configure_outputs(&mut self, screens: &[Monitor]) {
+        if screens.is_empty() { return; }
+        let legacy = if self.dock_output.is_empty() { screens[0].name.clone() } else { self.dock_output.clone() };
+        let mut migrated = false;
+        for k in &mut self.docks {
+            if k.output.is_empty() {
+                k.output = screens.iter().find(|s| s.name.eq_ignore_ascii_case(&legacy))
+                    .map_or_else(|| legacy.clone(), |s| s.name.clone());
+                migrated = true;
+            }
+        }
+        if migrated {
+            ctl::only(&mut self.docks, None);
+            save_docks(&self.docks);
+        }
+        self.profiles = screens.iter().map(|s| Profile::load(&s.name, s.name.eq_ignore_ascii_case(&legacy), &self.cfg)).collect();
+        self.dock_start = true;
+        self.rail_over = None;
+        self.rail_dragged = false;
+        self.menu_open = false;
+        self.menu_output = self.menu_output.min(screens.len()-1);
+    }
+
+    pub(super) fn enabled(&self, output: usize) -> bool {
+        self.themes.rows[self.views.on(output)].scheme == settings::ID
+    }
+
+    pub(super) fn local_docks(&self, screen: &Monitor) -> Vec<Dock> {
+        self.docks.iter().filter(|k| k.output == screen.name).cloned().collect()
+    }
+
     pub(super) fn save_panels(&mut self, screens: &[Monitor]) {
         save_docks(&self.docks);
-        let ws = self.views.on(dock_output(screens, &self.dock_output));
-        self.panel_scope.remember(ws, &self.docks, &self.last_panel);
-        let path = PanelScope::path();
-        if self.panel_scope.local == [None, None] && !path.exists() {
-            return;
-        }
-        let tmp = path.with_extension("tmp");
-        if let Err(e) = std::fs::write(
-            &tmp,
-            serde_json::to_vec(&(&self.panel_scope.local, self.panel_scope.owner)).unwrap(),
-        )
-        .and_then(|_| std::fs::rename(&tmp, &path))
-        {
-            eprintln!("starwm: cannot save panel workspace choices: {e}");
+        for (i, screen) in screens.iter().enumerate() {
+            let docks = self.local_docks(screen);
+            let profile = &mut self.profiles[i];
+            profile.scope.remember(self.views.on(i), &docks, &profile.last);
+            profile.save();
         }
     }
 
-    pub(super) fn panel_allowed(&self, screens: &[Monitor], edge: Edge) -> bool {
-        self.panel_scope
-            .owner(edge)
-            .is_none_or(|ws| ws == self.views.on(dock_output(screens, &self.dock_output)))
+    pub(super) fn panel_allowed(&self, i: usize, edge: Edge) -> bool {
+        self.enabled(i) && self.profiles[i].scope.owner(edge).is_none_or(|ws| ws == self.views.on(i))
     }
 
-    pub(super) fn pin_panel(&mut self, screens: &[Monitor], edge: Edge, mode: ctl::Pin) {
-        if self.panel_scope.mode(edge) == mode {
-            return;
-        }
+    pub(super) fn pin_panel(&mut self, screens: &[Monitor], i: usize, edge: Edge, mode: ctl::Pin) {
+        let scope = &mut self.profiles[i].scope;
+        if scope.mode(edge) == mode { return; }
         let side = usize::from(edge == Edge::Right);
-        let ws = self.views.on(dock_output(screens, &self.dock_output));
-        self.panel_scope.owner[side] = (mode == ctl::Pin::Here).then_some(ws);
-        self.panel_scope.local[side] = (mode != ctl::Pin::All).then(Choices::new);
+        scope.owner[side] = (mode == ctl::Pin::Here).then(|| self.views.on(i));
+        scope.local[side] = (mode != ctl::Pin::All).then(Choices::new);
         self.save_panels(screens);
         self.menu_key.clear();
         self.dirty = true;
     }
 
-    pub(super) fn restore_panels(&mut self, screens: &[Monitor]) {
-        let ws = self.views.on(dock_output(screens, &self.dock_output));
-        self.dock_start |= self
-            .panel_scope
-            .restore(ws, &mut self.docks, &mut self.last_panel);
-        self.slides.retain(|app, _| {
-            self.docks
-                .iter()
-                .any(|k| k.app == *app && self.panel_scope.pinned(k.edge))
-        });
+    pub(super) fn restore_output(&mut self, screens: &[Monitor], i: usize) {
+        let screen = &screens[i];
+        let mut docks = self.local_docks(screen);
+        let p = &mut self.profiles[i];
+        self.dock_start |= p.scope.restore(self.views.on(i), &mut docks, &mut p.last);
+        for (k, restored) in self.docks.iter_mut().filter(|k| k.output == screen.name).zip(docks) {
+            k.shown = restored.shown;
+            if !p.scope.pinned(k.edge) { self.slides.remove(&k.app); }
+        }
         self.sash = None;
     }
-}
 
+    pub(super) fn restore_panels(&mut self, screens: &[Monitor]) {
+        for i in 0..screens.len() { self.restore_output(screens, i); }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -87,6 +87,7 @@ enum Act {
     ForcePanel(bool),
     DismissPanel,
     MovePanel(Option<ctl::Edge>),
+    MoveDisplay(usize, ctl::Edge),
     PinPanel(ctl::Edge, ctl::Pin),
     PinTray(ctl::Edge),
     DesktopMenu,
@@ -147,6 +148,7 @@ enum Act {
     ImageMode(Placement),
     /// The clock, whose menu sets how it reads, and what is on that.
     Clock,
+    TopModule(usize),
     Hours12(bool),
     Seconds,
     Date(usize),
@@ -502,6 +504,7 @@ fn maximize_room(area: ctl::Rect, free: ctl::Rect) -> ctl::Rect {
     (free.0, area.1, free.2, area.3)
 }
 
+#[cfg(test)]
 fn rooms(screens: &[Monitor], dock: usize, work: ctl::Rect) -> Vec<ctl::Rect> {
     screens.iter().enumerate().map(|(i, s)| if i == dock { work } else { area(s.rect) }).collect()
 }
@@ -669,14 +672,13 @@ pub struct Desk {
     views: views::Views,
     themes: workspaces::Themes,
     /// One persistent click target per edge, shared by all its applications.
-    handles: [Option<(Layer, String, TabFade)>; 2],
-    last_panel: [String; 2],
+    handles: Vec<Option<(Layer, String, TabFade)>>,
     /// The rails of the left edge and the right: what is drawn, and where a press lands.
-    rail_motion: [rail_order::Strip; 2],
+    rail_motion: Vec<rail_order::Strip>,
     rail_dragged: bool,
     rail_over: Option<usize>,
-    rail_fades: [TabFade; 2],
-    rails: [(Layer, String, Vec<Zone>); 2],
+    rail_fades: Vec<TabFade>,
+    rails: Vec<(Layer, String, Vec<Zone>)>,
     /// The strips along their inner edges.
     sashes: HashMap<String, Layer>,
     /// Start time, initial hidden fraction and direction for each moving panel.
@@ -722,7 +724,6 @@ pub struct Desk {
     /// What the ground was painted from.
     pictures: background::Pictures,
     ground: Option<(i32, i32, u32, u32, u32)>,
-    clock: (String, String),
     ticked: Instant,
     fireflies: fireflies::Scene,
     glow_menu: bool,
@@ -746,7 +747,7 @@ pub struct Desk {
     /// Counts the keys held: one that repeats stops when it moves on.
     held: u64,
     /// The programs kept at the screen's edges.
-    panel_scope: panel_scope::PanelScope,
+    profiles: Vec<panel_scope::Profile>,
     docks: Vec<ctl::Dock>,
     /// Those are still to be started: when the desktop comes up, not when
     /// one build of it takes over from another.
@@ -764,7 +765,6 @@ impl Desk {
     pub fn new(host: &Host) -> Desk {
         let cfg = settings::load();
         let shortcuts = pins::load(&cfg);
-        let shown = clock::At::now().shown(&cfg);
         let themes = workspaces::Themes::load();
         let pal_name = if palette::NAMES.contains(&cfg.palette.as_str()) { cfg.palette.clone() } else { "graphite".into() };
         Desk {
@@ -787,8 +787,7 @@ impl Desk {
             menu_output: 0,
             menu_at: (0,0),
             scheme: settings::ID,
-            handles: [None, None],
-            last_panel: ["left", "right"].map(|side| std::fs::read_to_string(ctl::path().with_file_name(format!("last-{side}"))).unwrap_or_default()),
+            handles: Vec::new(),
             sashes: HashMap::new(),
             cursor_theme: cursors::Theme::load(),
             cursors: HashMap::new(),
@@ -797,7 +796,7 @@ impl Desk {
             rail_dragged: false,
             rail_over: None,
             rail_fades: Default::default(),
-            rails: std::array::from_fn(|_| (Layer::panel_layer(host), String::new(), Vec::new())),
+            rails: Vec::new(),
             sash: None,
             slides: HashMap::new(),
             slide_offsets: HashMap::new(),
@@ -831,7 +830,6 @@ impl Desk {
             keys: HashSet::new(),
             pictures: Default::default(),
             ground: None,
-            clock: shown,
             ticked: Instant::now(),
             fireflies: Default::default(),
             glow_menu: false,
@@ -851,7 +849,7 @@ impl Desk {
             scrim_start: None,
             typed: Vec::new(),
             held: 0,
-            panel_scope: panel_scope::PanelScope::load(),
+            profiles: Vec::new(),
             docks: {
                 let mut docks = ctl::read(&std::fs::read_to_string(ctl::path()).unwrap_or_default());
                 ctl::only(&mut docks, None);
@@ -1110,7 +1108,10 @@ fn on_path(name: &str) -> bool {
 
 fn save_docks(docks: &[ctl::Dock]) {
     let at = ctl::path();
-    let done = at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&at, ctl::write(docks)));
+    let tmp = at.with_extension("tmp");
+    let done = at.parent().map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|_| std::fs::write(&tmp, ctl::write(docks)))
+        .and_then(|_| std::fs::rename(&tmp, &at));
     if let Err(e) = done {
         eprintln!("starwm: cannot write {}: {e}", at.display());
     }
@@ -1426,7 +1427,13 @@ fn bar_cursor(action: Option<Act>) -> Shape {
     }
 }
 
+#[cfg(test)]
 fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
+    draw_top(p, s, w, b, 0)
+}
+
+fn draw_top(p: &Palette, s: f32, w: i32, b: &Bar, hidden: u8) -> (Cv, Vec<Zone>) {
+    let show = |n: u8| hidden & (1 << n) == 0;
     let mut cv = Cv::themed(w, BAR, s, p);
     let wf = w as f32;
     cv.fill(0.0, 0.0, wf, BAR as f32, p.panel);
@@ -1483,8 +1490,8 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
     right -= 4.0;
     cv.vline(right, 10.0, 16.0, p.line);
     right -= 14.0;
-    right = monitor::bar(&mut cv, p, b, right, right - x - if b.transfers.is_empty() { 182. } else { 224. }, &mut zones);
-    if right - x >= 48. {
+    if show(0) { right = monitor::bar(&mut cv, p, b, right, right - x - if b.transfers.is_empty() { 182. } else { 224. }, &mut zones); }
+    if show(1) && right - x >= 48. {
         let act = Act::Audio(p.acc & 0xffffff);
         cv.vline(right, 10., 16., p.line);
         right -= 42.;
@@ -1497,17 +1504,17 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
         zones.push(((right, 0., 34., BAR as f32), act));
     }
 
-    if right - x >= 48. {
+    if show(2) && right - x >= 48. {
         right = network::bar(&mut cv, p, right, b.hover == Some(Act::Network), &mut zones);
     }
-    if right - x >= 62. {
+    if show(3) && right - x >= 62. {
         right = vpn::bar(&mut cv, p, right, b.vpn, b.hover == Some(Act::Vpn), &mut zones);
     }
-    if !b.transfers.is_empty() && right - x >= 42. {
+    if show(4) && !b.transfers.is_empty() && right - x >= 42. {
         right = torrents::bar(&mut cv, p, right, b.transfers, b.hover == Some(Act::Torrents), &mut zones);
     }
-    campfire::bar(&mut cv, p, x, &mut right, &mut zones, matches!(b.hover, Some(Act::Campfire(_))));
-    if let Some(title) = b.focus {
+    if show(5) { campfire::bar(&mut cv, p, x, &mut right, &mut zones, matches!(b.hover, Some(Act::Campfire(_)))); }
+    if let Some(title) = b.focus.filter(|_| show(6)) {
         let room = (right - x).min(wf * 0.4);
         if room > 24.0 {
             let text = fit(Font::Sans, 13.0, s, title, room);
@@ -1843,8 +1850,7 @@ trait Ext {
     fn launcher_go(&mut self, i: usize);
     fn desk_terminal(&mut self, run: Option<&str>);
     fn dock_screen(&self) -> usize;
-    fn desk_area(&self) -> ctl::Rect;
-    fn dock_cells(&self) -> (ctl::Rect, Vec<(String, ctl::Rect)>);
+    fn dock_cells(&self, output: usize) -> (ctl::Rect, Vec<(String, ctl::Rect)>);
     fn docks_settle(&mut self);
     fn slide_run(&mut self);
     fn desk_docked(&self, surface: &WlSurface) -> bool;
@@ -1868,15 +1874,11 @@ impl Ext for State {
     /// The room windows have: between the bar and the dock, and between
     /// the programs docked at the sides.
     fn desk_work(&self) -> (i32, i32, i32, i32) {
-        self.desk_area()
+        self.dock_cells(self.active).0
     }
 
     fn dock_screen(&self) -> usize {
         desk_ref!(self).as_ref().map_or(0, |d| dock_output(&self.screens, &d.dock_output))
-    }
-
-    fn desk_area(&self) -> ctl::Rect {
-        self.room_for(self.dock_screen())
     }
 
     fn room_for(&self, i: usize) -> ctl::Rect {
@@ -1885,14 +1887,14 @@ impl Ext for State {
     }
 
     /// Return the target maximize area and the currently displayed panel cells.
-    fn dock_cells(&self) -> (ctl::Rect, Vec<(String, ctl::Rect)>) {
-        let area = self.desk_area();
+    fn dock_cells(&self, output: usize) -> (ctl::Rect, Vec<(String, ctl::Rect)>) {
+        let area = self.room_for(output);
         let Some(d) = desk_ref!(self).as_ref() else { return (area, Vec::new()) };
-        if !d.panel_apps(&self.screens) {return (area,Vec::new())}
-        let running = |k: &&ctl::Dock| self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
+        if !d.enabled(output) {return (area,Vec::new())}
+        let running = |k: &&ctl::Dock| k.output == self.screens[output].name && self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
         let up: Vec<&ctl::Dock> = d.docks.iter().filter(|k| k.shown).filter(running).collect();
         // Only side panel width constrains maximize.
-        let (x, y, w, h) = self.screens[self.dock_screen()].rect;
+        let (x, y, w, h) = self.screens[output].rect;
         let (_, top, _, height) = tall((w, h));
         let beside = (x, y + top, w, height);
         let (free, mut cells) = ctl::layout(&up, beside);
@@ -1942,21 +1944,9 @@ impl Ext for State {
 
     /// Position panel content independently of normal windows.
     fn docks_settle(&mut self) {
-        let (work, cells) = self.dock_cells();
+        let (next, groups): (Vec<_>, Vec<_>) = (0..self.screens.len()).map(|i| self.dock_cells(i)).unzip();
+        let cells: Vec<_> = groups.into_iter().flatten().collect();
         let Some(d) = desk!(self).as_mut() else { return };
-        let dock = dock_output(&self.screens, &d.dock_output);
-        let panels_enabled = d.panel_apps(&self.screens);
-        if !panels_enabled {
-            d.sash = None;
-            d.slides.clear();
-        }
-        let mut next = rooms(&self.screens, dock, work);
-        for (i,screen) in self.screens.iter().enumerate() {
-            let id = d.themes.rows[d.views.on(i)].scheme;
-            if id != settings::ID {
-                next[i] = themes::room(id, screen.rect);
-            }
-        }
         let previous_rooms = std::mem::replace(&mut d.rooms, next);
         let refit = previous_rooms != d.rooms;
         let mut places = Vec::new();
@@ -2000,6 +1990,8 @@ impl Ext for State {
                 (w.shell.pinned, w.shell.minimized) = (false, false);
                 continue;
             };
+            let output = self.screens.iter().position(|s| s.name == k.output);
+            let panels_enabled = output.is_some_and(|i| d.enabled(i));
             (w.shell.pinned, w.shell.minimized) = (true, !panels_enabled || !k.shown && !d.slides.contains_key(&k.app));
             // The compositor places a fullscreen client on its requested output.
             // Forget the dock configure so exiting restores the current panel size.
@@ -2010,7 +2002,7 @@ impl Ext for State {
             let Some((_, (x, y, cw, ch))) = cells.iter().find(|c| c.0 == app) else { continue };
             // It has a line only where it meets the desktop, on its inner
             // side, and one above it where another is docked over it.
-            let (left, top) = (i32::from(k.edge != ctl::Edge::Left), i32::from(*y > self.screens[dock].rect.1 + BAR));
+            let (left, top) = (i32::from(k.edge != ctl::Edge::Left), i32::from(*y > self.screens[output.unwrap()].rect.1 + BAR));
             let want = (cw - 1, ch - top);
             let asked = format!("{}x{}", want.0, want.1);
             if w.shell.kept.get("dock.asked") != Some(&asked) {
@@ -2133,7 +2125,7 @@ impl Ext for State {
             .enumerate()
             .map(|(i, m)| {
                 let (x, y, w, h) = m.rect;
-                let (a, b, c, e) = self.room_for(i);
+                let (a, b, c, e) = self.dock_cells(i).0;
                 let profile = desk_ref!(self).as_ref().map(|d| {
                     let ws = d.views.on(i);
                     format!(r#","workspace":{},"desktop":{},"mode":{},"palette":{},"variant":{},"pattern":{}"#,local(ws)+1,ctl::quote(d.themes.rows[ws].scheme),
@@ -2194,13 +2186,13 @@ impl Ext for State {
             .map(|(k, label)| {
                 let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
                 format!(
-                    "{{\"label\":\"{label}\",\"app\":{},\"edge\":\"{}\",\"size\":{},\"span\":{},\"shown\":{},\"running\":{running},\"pinned\":{},\"pinned_workspace\":{}}}",
-                    ctl::quote(&k.app),
+                    "{{\"label\":\"{label}\",\"output\":{},\"app\":{},\"edge\":\"{}\",\"size\":{},\"span\":{},\"shown\":{},\"running\":{running},\"pinned\":{},\"pinned_workspace\":{}}}",
+                    ctl::quote(&k.output), ctl::quote(&k.app),
                     k.edge.name(),
                     k.size,
                     k.span.map_or("null".to_string(), |s| s.to_string()),
-                    k.shown && d.panel_apps(&self.screens), d.panel_scope.mode(k.edge) != ctl::Pin::Local,
-                    d.panel_scope.owner(k.edge).map_or("null".into(), |ws| (local(ws)+1).to_string())
+                    k.shown && self.screens.iter().position(|s| s.name == k.output).is_some_and(|i| d.enabled(i)), self.screens.iter().position(|s| s.name == k.output).is_some_and(|i| d.profiles[i].scope.mode(k.edge) != ctl::Pin::Local),
+                    self.screens.iter().position(|s| s.name == k.output).and_then(|i| d.profiles[i].scope.owner(k.edge)).map_or("null".into(), |ws| (local(ws)+1).to_string())
                 )
             })
             .collect();
@@ -2314,12 +2306,12 @@ impl Ext for State {
                 let d = desk_ref!(self).as_ref().ok_or("no desktop")?;
                 let lines = d.docks.iter().zip(ctl::labels(&d.docks)).map(|(k, label)| {
                     let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app));
-                    let state = if !running { "not running" } else if k.shown && d.panel_apps(&self.screens) { "shown" } else { "hidden" };
+                    let state = if !running { "not running" } else if k.shown && self.screens.iter().position(|s| s.name == k.output).is_some_and(|i| d.enabled(i)) { "shown" } else { "hidden" };
                     format!("{label:<3} {:<14} {:<6} {:<5} {state}\n", k.app, k.edge.name(), k.size)
                 });
                 Ok(lines.collect())
             }
-            Ask::Dock { app, edge, size, span, below, run } => {
+            Ask::Dock { app, edge, size, span, below, run, output } => {
                 if !desk_ref!(self).as_ref().is_some_and(|d|d.panel_apps(&self.screens)) {
                     return Err("Panel applications require Playtronics on the configured dock output.".into());
                 }
@@ -2336,7 +2328,17 @@ impl Ext for State {
                     None => None,
                 };
                 let edge = edge.or(after.map(|i| d.docks[i].edge)).or(old.as_ref().map(|k| k.edge)).ok_or("left or right?")?;
-                if !d.panel_allowed(&self.screens, edge) || old.as_ref().is_some_and(|k| !d.panel_allowed(&self.screens, k.edge)) {
+                let requested = output.as_deref().or_else(|| after.map(|i| d.docks[i].output.as_str()));
+                let dest = if let Some(name) = requested {
+                    self.screens.iter().position(|s| s.name.eq_ignore_ascii_case(name)).ok_or("Unknown panel display")?
+                } else if let Some(s) = &found {
+                    self.monitor_for(s)
+                } else if let Some(k) = &old {
+                    self.screens.iter().position(|s| s.name == k.output).ok_or("Panel display disconnected. Use --output NAME")?
+                } else { self.active };
+                let output = self.screens[dest].name.clone();
+                if after.is_some_and(|i| d.docks[i].output != output) { return Err("Panel is on another display".into()); }
+                if !d.panel_allowed(dest, edge) || old.as_ref().is_some_and(|k| self.screens.iter().position(|s| s.name == k.output).is_some_and(|i| !d.panel_allowed(i, k.edge))) {
                     return Err("Panel pinned to another workspace".into());
                 }
                 let run = match (run, &old, &found) {
@@ -2346,7 +2348,7 @@ impl Ext for State {
                     (None, _, None) if on_path(&name) => ctl::command(&name),
                     (None, _, None) => return Err(format!("no program `{name}` to run, and no window by that letter")),
                 };
-                let k = ctl::Dock { app: name.clone(), edge, size: size.or(old.as_ref().map(|k| k.size)).unwrap_or(ctl::SIZE), span: span.or(old.as_ref().and_then(|k| k.span)), shown: true, run: run.clone() };
+                let k = ctl::Dock { output, app: name.clone(), edge, size: size.or(old.as_ref().map(|k| k.size)).unwrap_or(ctl::SIZE), span: span.or(old.as_ref().and_then(|k| k.span)), shown: true, run: run.clone() };
                 let mut after = after;
                 if let Some(index) = d.docks.iter().position(|k| k.app == name) {
                     if after == Some(index) { return Err("Cannot dock below itself".into()); }
@@ -2361,6 +2363,8 @@ impl Ext for State {
                 // It is the one of its edge that is out.
                 let at = d.docks.iter().position(|k| k.app == name);
                 ctl::only(&mut d.docks, at);
+                d.profiles[dest].last[usize::from(edge == ctl::Edge::Right)] = name.clone();
+                d.slides.remove(&name);
                 d.save_panels(&self.screens);
                 if let Some(s) = &found {
                     if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == s) {
@@ -2373,9 +2377,9 @@ impl Ext for State {
             }
             Ask::DockPin(edge, mode) => {
                 let d = desk!(self).as_mut().ok_or("no desktop")?;
-                if !d.docks.iter().any(|k| k.edge == edge) { return Err("No panel on that side".into()); }
-                if !d.panel_allowed(&self.screens, edge) { return Err("Change the pin on its owning workspace".into()); }
-                d.pin_panel(&self.screens, edge, mode);
+                if !d.docks.iter().any(|k| k.edge == edge && k.output == self.screens[self.active].name) { return Err("No panel on that side".into()); }
+                if !d.panel_allowed(self.active, edge) { return Err("Change the pin on its owning workspace".into()); }
+                d.pin_panel(&self.screens, self.active, edge, mode);
                 Ok(format!("{} panel {}", edge.name(), match mode { ctl::Pin::All => "pinned", ctl::Pin::Here => "pinned here", ctl::Pin::Local => "workspace-specific" }))
             }
             Ask::DockKill(app) => pins::force_quit(self, &app, None),
@@ -2386,7 +2390,9 @@ impl Ext for State {
                 let d = desk!(self).as_mut().ok_or("no desktop")?;
                 let labels = ctl::labels(&d.docks);
                 let i = d.docks.iter().zip(&labels).position(|(k, l)| k.app == app || l.eq_ignore_ascii_case(&app)).ok_or(format!("`{app}` is not docked"))?;
-                if !d.panel_allowed(&self.screens, d.docks[i].edge) { return Err("Panel pinned to another workspace".into()); }
+                let output = self.screens.iter().position(|s| s.name == d.docks[i].output).ok_or("Panel display disconnected")?;
+                if !d.enabled(output) { return Err("Panels require Playtronics on this display".into()); }
+                if !d.panel_allowed(output, d.docks[i].edge) { return Err("Panel pinned to another workspace".into()); }
                 // A crashed client can leave a logically visible, empty panel.
                 let running = self.windows.iter().any(|w| docked(&w.shell) == Some(&d.docks[i].app));
                 d.docks[i].shown = !d.docks[i].shown || (!running && !d.docks[i].run.is_empty());
@@ -2394,18 +2400,14 @@ impl Ext for State {
                 let swapped = ctl::only(&mut d.docks, Some(i));
                 let k = d.docks[i].clone();
                 let side = usize::from(k.edge == ctl::Edge::Right);
-                d.last_panel[side] = k.app.clone();
+                d.profiles[output].last[side] = k.app.clone();
                 d.save_panels(&self.screens);
-                let path = ctl::path().with_file_name(format!("last-{}", k.edge.name()));
-                if let Err(e) = std::fs::write(path, &k.app) {
-                    eprintln!("starwm: cannot remember panel selection: {e}");
-                }
                 // Reverse from the current position, sharing the existing timer.
                 let ticking = !d.slides.is_empty();
                 let from = slide_at(&d.slides, &k.app).unwrap_or(if k.shown { 1.0 } else { 0.0 });
                 // A rail switch can interrupt a slide on the same edge.
-                d.slides.retain(|app, _| !d.docks.iter().any(|other| other.edge == k.edge && other.app == *app));
-                if running && !swapped && (self.host.viewporter.is_some() || clear_edge(&self.screens, self.dock_screen(), k.edge)) {
+                d.slides.retain(|app, _| !d.docks.iter().any(|other| other.output == k.output && other.edge == k.edge && other.app == *app));
+                if running && !swapped && (self.host.viewporter.is_some() || clear_edge(&self.screens, output, k.edge)) {
                     // It slides there.
                     if let Some(d) = desk!(self).as_mut() {
                         d.slides.insert(k.app.clone(), (Instant::now(), from, k.shown));
@@ -2423,13 +2425,14 @@ impl Ext for State {
                 Ok(format!("{} {}", k.app, if k.shown { "shown" } else { "hidden" }))
             }
             Ask::Undock(app) => {
-                let (wx, wy, ww, wh) = self.desk_area();
                 let d = desk!(self).as_mut().ok_or("no desktop")?;
                 let labels = ctl::labels(&d.docks);
                 let i = d.docks.iter().zip(&labels).position(|(k, l)| k.app == app || l.eq_ignore_ascii_case(&app)).ok_or(format!("`{app}` is not docked"))?;
                 let k = d.docks.remove(i);
                 d.save_panels(&self.screens);
-                let workspace = d.workspace;
+                let output = dock_output(&self.screens, &k.output);
+                let workspace = d.views.on(output);
+                let (wx, wy, ww, wh) = self.room_for(output);
                 let mut freed = None;
                 for w in self.windows.iter_mut().filter(|w| docked(&w.shell) == Some(&k.app)) {
                     w.shell.kept.remove("dock");
@@ -2547,7 +2550,7 @@ impl Ext for State {
                     return Ok(String::new());
                 }
                 self.desk_maximize(&s, Some(false));
-                let (x, y, w, h) = ctl::snap(&part, self.room_for(self.monitor_for(&s)));
+                let (x, y, w, h) = ctl::snap(&part, self.dock_cells(self.monitor_for(&s)).0);
                 let framed = self.windows.iter().find(|w| w.toplevel.wl_surface() == &s).is_some_and(|w| w.shell.framed);
                 // The part is the frame's: the window is what is inside it.
                 let (t, foot) = if framed { (TITLE, FOOT) } else { (0, 0) };
@@ -2604,10 +2607,13 @@ impl Ext for State {
             Ask::Workspace(n) => Err(format!("there are {WORKSPACES} workspaces, and no {}", n + 1)),
             Ask::Clock(None) => {
                 let d = desk_ref!(self).as_ref().ok_or("no desktop")?;
-                Ok(format!("clock {}\nseconds {}\ndate {}\n", if d.cfg.hours12 { 12 } else { 24 }, if d.cfg.seconds { "on" } else { "off" }, d.cfg.date))
+                let cfg = &d.profiles[self.active].config;
+                Ok(format!("clock {}\nseconds {}\ndate {}\n", if cfg.hours12 { 12 } else { 24 }, if cfg.seconds { "on" } else { "off" }, cfg.date))
             }
             Ask::Clock(Some((key, value))) => {
-                self.desk_clock(key, &value);
+                let d = desk!(self).as_mut().ok_or("no desktop")?;
+                d.profiles[self.active].set_clock(&d.cfg, key, &value);
+                d.dirty = true;
                 Ok(String::new())
             }
             Ask::Pattern(name) => {
@@ -2887,7 +2893,7 @@ impl Ext for State {
         // The docked programs are started once there is a display to give them.
         if d.dock_start && d.panel_apps(&self.screens) && !self.display_name.is_empty() {
             d.dock_start = false;
-            let runs: Vec<_> = d.docks.iter().filter(|k| k.shown && !k.run.is_empty() && !self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app))).map(|k| (k.app.clone(), k.run.clone())).collect();
+            let runs: Vec<_> = d.docks.iter().filter(|k| k.shown && self.screens.iter().position(|s| s.name == k.output).is_some_and(|i| d.enabled(i)) && !k.run.is_empty() && !self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app))).map(|k| (k.app.clone(), k.run.clone())).collect();
             for (app, run) in runs {
                 self.desk_spawn(&run, Some(app), None);
             }
@@ -2909,9 +2915,10 @@ impl Ext for State {
         let Some(d) = &mut desk!(self) else { return };
         d.waits = still;
         if d.stats.poll() && d.views.shown.iter().any(|&ws|d.themes.rows[ws].scheme == settings::ID) { d.dirty = true; }
-        let clock = clock::At::now().shown(&d.cfg);
-        if clock != d.clock {
-            (d.clock, d.dirty) = (clock, true);
+        let at = clock::At::now();
+        for p in &mut d.profiles {
+            let clock = at.shown(&p.config);
+            if clock != p.clock { (p.clock, d.dirty) = (clock, true); }
         }
         let stamp = settings::stamp();
         if stamp != d.cfg_stamp {
@@ -2920,7 +2927,7 @@ impl Ext for State {
             d.pin_icons = expanded_dock::pin_icons(&d.shortcuts);
             for panel in &mut d.panels { panel.dock_key.clear(); }
             if matches!(d.menu_kind, Act::PanelMenu(_)) { d.menu_open = false; }
-            d.dock_output = dock_setting();
+            for p in &mut d.profiles { p.refresh(&d.cfg); }
             d.motion.reload();
             let name = d.workspace_accent().to_owned();
             if name != d.pal_name {
@@ -3045,8 +3052,7 @@ impl Ext for State {
         let Some(d) = desk!(self).as_mut() else { return };
         let host = &self.host;
         let dock = dock_output(&self.screens, &d.dock_output);
-        let (sx, sy, sw, sh) = self.screens[dock].rect;
-        let s = self.screens[dock].scale as f32;
+        let (_, _, sw, sh) = self.screens[dock].rect;
         let looks: Vec<_> = d.views.shown.iter().map(|&ws|d.look(ws)).collect();
         d.panels.resize_with(self.screens.len(), || Panel::new(host));
         for (i, panel) in d.panels.iter_mut().enumerate() {
@@ -3056,7 +3062,6 @@ impl Ext for State {
                 }
             }
         }
-        let pal = looks[dock].1;
         let focus = self.keyboard.current_focus().filter(|f| f.is_alive());
         d.ghost.focus(focus.as_ref());
 
@@ -3111,9 +3116,10 @@ impl Ext for State {
             let active = focus.as_ref() == Some(surface);
             let fixed = docked(&w.shell).is_some();
             if !fixed {occupied[w.shell.workspace] = true;}
-            let output = if fixed {dock} else if w.shell.pinned {self.monitor_for(surface)}
+            let output = if fixed {docked(&w.shell).and_then(|app| d.docks.iter().find(|k| k.app == app)).and_then(|k| self.screens.iter().position(|s| s.name == k.output)).unwrap_or(dock)} else if w.shell.pinned {self.monitor_for(surface)}
                 else {d.views.output(w.shell.workspace).unwrap_or(dock)};
             let (period,pal) = looks[output];
+            let (sx, sy, sw, _) = self.screens[output].rect;
             let drawn = self.mirrors.get(&id).is_some_and(|m| m.size.0 > 0 && m.size.1 > 0);
             let selected = period.is_none() && !fixed && !w.shell.hidden && drawn && !dock_selected[output];
             dock_selected[output] |= selected;
@@ -3376,15 +3382,17 @@ impl Ext for State {
         d.input_regions.retain(|id, _| self.mirrors.contains_key(id));
 
         // Open panels carry their tabs. Closed panels leave a button at the screen edge.
-        let panels_enabled = d.panel_apps(&self.screens);
-        let running = |app: &str| panels_enabled && self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
-        let up: Vec<&ctl::Dock> =
-            d.docks.iter().filter(|k| (k.shown || d.slides.contains_key(&k.app)) && running(&k.app)).collect();
-        let (_, top, _, height) = tall((sw, sh));
-        let beside = (sx, sy + top, sw, height);
-        let mut shown = ctl::layout(&up, beside).1;
-        d.slide_offsets = slid(&mut shown, &d.docks, &d.slides);
-        let span = expanded_dock::span(sx, sw, &shown, &d.docks);
+        let running = |app: &str| self.windows.iter().any(|w| docked(&w.shell) == Some(app));
+        d.slide_offsets.clear();
+        let mut layouts = Vec::new();
+        for (i, screen) in self.screens.iter().enumerate() {
+            let up: Vec<_> = d.docks.iter().filter(|k| k.output == screen.name && d.enabled(i)
+                && (k.shown || d.slides.contains_key(&k.app)) && running(&k.app)).collect();
+            let mut shown = ctl::layout(&up, { let (x,y,w,h) = screen.rect; let (_,t,_,height) = tall((w,h)); (x,y+t,w,height) }).1;
+            d.slide_offsets.extend(slid(&mut shown, &d.docks, &d.slides));
+            let span = expanded_dock::span(screen.rect.0, screen.rect.2, &shown, &d.docks);
+            layouts.push((span, shown));
+        }
 
         // The bar.
         let recorder = d.drag_layers.recorder() && self.screens.len() == 1;
@@ -3414,7 +3422,7 @@ impl Ext for State {
                 "{sw}|{s}|{}|{occupied:?}|{focused:?}|{:?}|{:?}|{hover:?}|{:?}|{}",
                 workspace,
                 (d.stats.revision, d.vpn.state(), torrents::progress(d.vpn.items())),
-                d.clock,
+                (&d.profiles[i].clock, d.profiles[i].hidden),
                 (d.menu_open, d.menu_kind, d.menu_output),
                 pal.acc ^ pal.panel ^ pal.fg
             );
@@ -3426,7 +3434,7 @@ impl Ext for State {
                 vpn: d.vpn.state(),
                 stats: &d.stats,
                 monitor_open: d.menu_open && d.menu_kind == Act::Monitor && self.screens.get(d.menu_output) == Some(screen),
-                clock: &d.clock,
+                clock: &d.profiles[i].clock,
                 hover,
                 menu: i == d.menu_output && d.menu_open && d.menu_kind == Act::Menu,
                 clock_menu: i == d.menu_output && d.menu_open && d.menu_kind == Act::Clock,
@@ -3447,7 +3455,7 @@ impl Ext for State {
                 panel.dock_key.clear();
             }
             if key != panel.bar_key {
-                let (cv,zones) = draw_bar(&pal,s,sw,&info);
+                let (cv,zones) = draw_top(&pal,s,sw,&info,d.profiles[i].hidden);
                 panel.bar.show(host, &cv, sw, BAR);
                 (panel.bar_zones, panel.bar_key) = (zones, key);
             }
@@ -3457,7 +3465,7 @@ impl Ext for State {
             let (hover, pressed) = (on(&d.hover, &panel.dock), on(&d.press, &panel.dock));
             let pins = pins::launchers(&d.shortcuts, &d.docks);
             let launch: Vec<_> = pins.iter().map(|(_, name)| name.clone()).collect();
-            let (start, available) = if i == dock { span } else { (sx, sw) };
+            let (start, available) = layouts[i].0;
             panel.dock_highlights.tabs.arrange(d.views.on(i), entries);
             d.ghost.append(entries, &screen.name, Instant::now(), d.motion.enabled);
             let mut key = format!("{expanded}|{progress}|{workspace}|{available}|{s}|{recorder}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
@@ -3502,88 +3510,107 @@ impl Ext for State {
             }
         }
         d.drag_layers.dock(recorder_bounds);
-        // Anchor the overlay to the outer corner, independent of panel resizing.
-        for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
-            let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
-            let allowed = d.panel_allowed(&self.screens, edge);
-            let (layer, was, zones) = &mut d.rails[side];
-            if !panels_enabled || !allowed || items.is_empty() {
-                d.rail_motion[side] = Default::default();
-                d.rail_fades[side] = TabFade::default();
-                if d.rail_over == Some(side) { d.rail_over = None; }
-                layer.hide();
-                was.clear();
-                zones.clear();
-                continue;
-            }
-            let hover = d.hover.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
-            let sliding = items.iter().any(|(_, app, _)| d.slides.contains_key(*app));
-            // Grow inward only when the icons need more than the focus line.
-            let progress = d.rail_fades[side].sample(Instant::now(), d.panel_scope.tray_pinned(edge) || d.rail_over == Some(side),
-                d.motion.enabled && self.loop_handle.is_some());
-            let (w, height) = rail_size(items.len(), progress as i32);
-            let pressed = d.press.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
-            let now = Instant::now();
-            let animate = d.motion.enabled && self.loop_handle.is_some();
-            let drag = pressed.filter(|_| d.rail_dragged).and_then(|act| {
-                let n = items.iter().position(|item| Act::Handle(item.0) == act)?;
-                let ((x, _, pitch, _), _) = zones.iter().find(|(_, a)| *a == act)?;
-                let pos = n as f32 + (host.pointer_at.0 as f32 - x) / pitch.max(1.) - 0.5;
-                Some((n, pos.clamp(0., (items.len() - 1) as f32)))
-            });
-            let frame = d.rail_motion[side].sample(now, items.iter().map(|i| i.1), drag, animate);
-            let key = format!("{s}|{w}|{height}|{frame:?}|{items:?}|{hover:?}|{sliding}|{pal:?}");
-            if key != *was {
-                let (cv, at) = draw_rail_frame(&frame, &d.badges, &pal, s, w, edge, &items, hover, sliding, height);
-                layer.show(host, &cv, w, height);
-                (*zones, *was) = (at, key);
-            }
-            // Lift a tray only when the dock would cover it.
-            let margin = (span.1 - d.panels[dock].dock_w).max(0) / 2;
-            let room = if side == 0 { span.0 - sx } else { sx + sw - span.0 - span.1 };
-            let lift = if looks[dock].0.is_none() && room + margin < w { expanded_dock::HEIGHT } else { 0 };
-            layer.put(sx + if side == 0 { 0 } else { sw - w }, sy + sh - height - lift);
-        }
+        let count = self.screens.len() * 2;
+        d.rails.resize_with(count, || (Layer::panel_layer(host), String::new(), Vec::new()));
+        d.rail_fades.resize_with(count, Default::default);
+        d.rail_motion.resize_with(count, Default::default);
+        d.handles.resize_with(count, || None);
         d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
         let mut edged = HashSet::new();
-        for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
-            let Some(i) = ctl::tab_target(&d.docks, edge, &d.last_panel[side], running).filter(|_|panels_enabled && d.panel_allowed(&self.screens, edge) &&
-                (d.panel_scope.pinned(edge) || !d.last_panel[side].is_empty() || d.docks.iter().any(|k| k.edge == edge && k.shown))) else {
-                d.handles[side] = None;
-                continue;
-            };
-            let k = &d.docks[i];
-            let visible = shown.iter().find(|c| c.0 == k.app);
-            let cell = visible.map_or(beside, |c| c.1);
-            let out = visible.is_some();
-            let x = match (k.edge, out) {
-                (ctl::Edge::Left, true) => cell.0 + cell.2,
-                (ctl::Edge::Left, false) => beside.0,
-                (ctl::Edge::Right, true) => cell.0 - HANDLE_W,
-                (ctl::Edge::Right, false) => beside.0 + beside.2 - HANDLE_W,
-            };
-            let (layer, was, fade) = d.handles[side].get_or_insert_with(|| (Layer::panel_layer(host), String::new(), TabFade::default()));
-            let hover = d.hover.as_ref().is_some_and(|(h, _)| *h == layer.id());
-            let highlight = fade.sample(Instant::now(), hover, d.motion.enabled && self.loop_handle.is_some());
-            // The arrow is for where a press sends it, also on its way there.
-            let (out, still) = (k.shown, out && !d.slides.contains_key(&k.app));
-            let key = format!("{s}|{out}|{highlight}|{:?}|{pal:?}", k.edge);
-            if key != *was {
-                layer.show(host, &draw_handle(&pal, s, k.edge, out, highlight), HANDLE_W, HANDLE_H);
-                *was = key;
-            }
-            layer.put(x, cell.1 + (cell.3 - HANDLE_H) / 2);
-            d.hits.insert(layer.id(), Hit::Handle(i));
-            if out && still {
-                // The strip over its inner edge; it stays put while dragged.
-                edged.insert(k.app.clone());
-                let sash = d.sashes.entry(k.app.clone()).or_insert_with(|| Layer::new(host));
-                sash.solid(host, 0, SASH, cell.3);
-                if !d.sash.as_ref().is_some_and(|drag| drag.index == i) {
-                    let inner = if k.edge == ctl::Edge::Left { cell.0 + cell.2 } else { cell.0 };
-                    sash.put(inner - SASH / 2, cell.1);
+        for (dock, screen) in self.screens.iter().enumerate() {
+            let (sx, sy, sw, sh) = screen.rect;
+            let s = screen.scale as f32;
+            let panels_enabled = d.enabled(dock);
+            let pal = looks[dock].1;
+            let (_, top, _, height) = tall((sw, sh));
+            let beside = (sx, sy + top, sw, height);
+            let (span, shown) = &layouts[dock];
+            let profile = &d.profiles[dock];
+            // Anchor the overlay to the outer corner, independent of panel resizing.
+            for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
+                let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.output == screen.name && k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
+                let allowed = d.panel_allowed(dock, edge);
+                let left = side == 0;
+                let side = 2 * dock + side;
+                let (layer, was, zones) = &mut d.rails[side];
+                if !panels_enabled || !allowed || items.is_empty() {
+                    d.rail_motion[side] = Default::default();
+                    d.rail_fades[side] = TabFade::default();
+                    if d.rail_over == Some(side) { d.rail_over = None; }
+                    layer.hide();
+                    was.clear();
+                    zones.clear();
+                    continue;
                 }
-                d.hits.insert(sash.id(), Hit::Sash(i));
+                let hover = d.hover.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
+                let sliding = items.iter().any(|(_, app, _)| d.slides.contains_key(*app));
+                // Grow inward only when the icons need more than the focus line.
+                let progress = d.rail_fades[side].sample(Instant::now(), profile.scope.tray_pinned(edge) || d.rail_over == Some(side),
+                    d.motion.enabled && self.loop_handle.is_some());
+                let (w, height) = rail_size(items.len(), progress as i32);
+                let pressed = d.press.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
+                let now = Instant::now();
+                let animate = d.motion.enabled && self.loop_handle.is_some();
+                let drag = pressed.filter(|_| d.rail_dragged).and_then(|act| {
+                    let n = items.iter().position(|item| Act::Handle(item.0) == act)?;
+                    let ((x, _, pitch, _), _) = zones.iter().find(|(_, a)| *a == act)?;
+                    let pos = n as f32 + (host.pointer_at.0 as f32 - x) / pitch.max(1.) - 0.5;
+                    Some((n, pos.clamp(0., (items.len() - 1) as f32)))
+                });
+                let frame = d.rail_motion[side].sample(now, items.iter().map(|i| i.1), drag, animate);
+                let key = format!("{s}|{w}|{height}|{frame:?}|{items:?}|{hover:?}|{sliding}|{pal:?}");
+                if key != *was {
+                    let (cv, at) = draw_rail_frame(&frame, &d.badges, &pal, s, w, edge, &items, hover, sliding, height);
+                    layer.show(host, &cv, w, height);
+                    (*zones, *was) = (at, key);
+                }
+                // Lift a tray only when the dock would cover it.
+                let margin = (span.1 - d.panels[dock].dock_w).max(0) / 2;
+                let room = if left { span.0 - sx } else { sx + sw - span.0 - span.1 };
+                let lift = if looks[dock].0.is_none() && room + margin < w { expanded_dock::HEIGHT } else { 0 };
+                layer.put(sx + if left { 0 } else { sw - w }, sy + sh - height - lift);
+            }
+            for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
+                let last = &profile.last[side];
+                let side = 2 * dock + side;
+                let Some(i) = ctl::target_on(&d.docks, edge, last, running, Some(&screen.name)).filter(|_|panels_enabled && d.panel_allowed(dock, edge) &&
+                    (profile.scope.pinned(edge) || !last.is_empty() || d.docks.iter().any(|k| k.output == screen.name && k.edge == edge && k.shown))) else {
+                    d.handles[side] = None;
+                    continue;
+                };
+                let k = &d.docks[i];
+                let visible = shown.iter().find(|c| c.0 == k.app);
+                let cell = visible.map_or(beside, |c| c.1);
+                let out = visible.is_some();
+                let x = match (k.edge, out) {
+                    (ctl::Edge::Left, true) => cell.0 + cell.2,
+                    (ctl::Edge::Left, false) => beside.0,
+                    (ctl::Edge::Right, true) => cell.0 - HANDLE_W,
+                    (ctl::Edge::Right, false) => beside.0 + beside.2 - HANDLE_W,
+                };
+                let (layer, was, fade) = d.handles[side].get_or_insert_with(|| (Layer::panel_layer(host), String::new(), TabFade::default()));
+                let hover = d.hover.as_ref().is_some_and(|(h, _)| *h == layer.id());
+                let highlight = fade.sample(Instant::now(), hover, d.motion.enabled && self.loop_handle.is_some());
+                // The arrow is for where a press sends it, also on its way there.
+                let (out, still) = (k.shown, out && !d.slides.contains_key(&k.app));
+                let key = format!("{s}|{out}|{highlight}|{:?}|{pal:?}", k.edge);
+                if key != *was {
+                    layer.show(host, &draw_handle(&pal, s, k.edge, out, highlight), HANDLE_W, HANDLE_H);
+                    *was = key;
+                }
+                layer.put(x, cell.1 + (cell.3 - HANDLE_H) / 2);
+                d.hits.insert(layer.id(), Hit::Handle(i));
+                if out && still {
+                    // The strip over its inner edge; it stays put while dragged.
+                    edged.insert(k.app.clone());
+                    let sash = d.sashes.entry(k.app.clone()).or_insert_with(|| Layer::new(host));
+                    sash.solid(host, 0, SASH, cell.3);
+                    if !d.sash.as_ref().is_some_and(|drag| drag.index == i) {
+                        let inner = if k.edge == ctl::Edge::Left { cell.0 + cell.2 } else { cell.0 };
+                        sash.put(inner - SASH / 2, cell.1);
+                    }
+                    d.hits.insert(sash.id(), Hit::Sash(i));
+                }
             }
         }
         d.sashes.retain(|app, _| edged.contains(app));
@@ -3600,16 +3627,17 @@ impl Ext for State {
             let vpn = d.menu_kind == Act::Vpn;
             let network = d.menu_kind == Act::Network;
             let sound = matches!(d.menu_kind, Act::Audio(_));
-            let pal = if transfers || vpn || network || sound || matches!(d.menu_kind, Act::PanelMenu(_)) { looks[i].1 } else { pal };
+            let pal = looks[i].1;
+            let profile = &d.profiles[i];
             let scope = (d.menu_kind == Act::Menu).then_some((d.workspace, d.menu_scope));
             let mut width = if transfers { torrents::WIDTH } else if vpn || network { network::WIDTH } else if sound { audio::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
                 else if d.scheme == settings::ID { DESK_MENU_W } else { RETRO_MENU_W };
-            let key = format!("{sw}|{s}|{hover:?}|{pal:?}|{scope:?}|{:?}|{:?}|{:?}|{}", d.menu_kind, d.clock,
-                (d.cfg.hours12, d.cfg.seconds, &d.cfg.date), if transfers || vpn { d.vpn.revision } else if network { d.network.revision } else if sound { d.audio.revision } else if system { d.stats.revision } else { 0 });
+            let key = format!("{sw}|{s}|{hover:?}|{pal:?}|{scope:?}|{:?}|{:?}|{:?}|{}", d.menu_kind, profile.clock,
+                (profile.config.hours12, profile.config.seconds, &profile.config.date, profile.hidden), if transfers || vpn { d.vpn.revision } else if network { d.network.revision } else if sound { d.audio.revision } else if system { d.stats.revision } else { 0 });
             let key=if d.menu_kind==Act::Tasks {format!("{key}{:?}",d.panels[i].shell.as_ref().map(|s|&s.windows))} else {key};
             if key != d.menu_key {
                 let (cv, h, zones) = if let Act::PanelMenu(source) = d.menu_kind {
-                    pins::menu(d, &pal, source, s, hover)
+                    pins::menu(d, &self.screens, &pal, source, s, hover)
                 } else if transfers {
                     torrents::details(&d.vpn, &d.transfers, &pal, s, hover)
                 } else if vpn {
@@ -3624,7 +3652,10 @@ impl Ext for State {
                     shell.popup(d.menu_kind,local(d.workspace),&pal,s,hover,self.screens[i].rect.3-64)
                 } else {
                     let sections = if d.menu_kind == Act::Clock {
-                        clock_menu(&d.cfg, &clock::At::now())
+                        let mut rows = clock_menu(&profile.config, &clock::At::now());
+                        rows.push(("THIS DISPLAY", panel_scope::MODULES.iter().enumerate()
+                            .map(|(n, name)| (name.to_string(), profile.hidden & (1 << n) == 0, Act::TopModule(n))).collect()));
+                        rows
                     } else {
                         let selected = d.themes.rows[d.workspace].pattern;
                         let color = d.themes.rows[d.workspace].color_pattern;
@@ -4038,10 +4069,11 @@ impl Ext for State {
             drag.moved |= by != 0;
             if drag.moved {
                 if let Some(edge) = d.docks.get(drag.index).map(|k| k.edge) {
-                    let dock = dock_output(&self.screens, &d.dock_output);
+                    let output = d.docks[drag.index].output.clone();
+                    let dock = dock_output(&self.screens, &output);
                     let limit = (ctl::column_limit(self.screens[dock].rect.2) - drag.opposite).max(120);
                     let size = (drag.width + if edge == ctl::Edge::Left { by } else { -by }).clamp(120, limit);
-                    for k in d.docks.iter_mut().filter(|k| k.edge == edge && k.size != size) {
+                    for k in d.docks.iter_mut().filter(|k| k.output == output && k.edge == edge && k.size != size) {
                         (k.size, resized, d.dirty) = (size, true, true);
                     }
                 }
@@ -4174,26 +4206,27 @@ impl Ext for State {
                 (Hit::Title(surface), _) if d.themes.rows[d.workspace].scheme == settings::ID => {
                     let frame = d.frames.get(&surface.id()).filter(|f| !f.fixed && f.title.picture.is_some_and(|(_, _, h)| h >= TITLE));
                     let window = self.windows.iter().find(|w| w.toplevel.wl_surface() == surface);
-                    frame.zip(window).map(|(f, w)| (self.active, pins::Source::Title(w.shell.slot), &f.title))
+                    frame.zip(window).map(|(f, w)| (self.monitor_for(surface), pins::Source::Title(w.shell.slot), &f.title))
                 }
                 (Hit::Dock(i), Some(Act::Launch(n))) => Some((*i, pins::Source::Pin(n), &d.panels[*i].dock)),
                 (Hit::Dock(i), Some(Act::Window(slot))) => Some((*i, pins::Source::Window(slot), &d.panels[*i].dock)),
                 (Hit::Rail(side), _) => {
                     let (layer, _, zones) = &d.rails[*side];
                     let (px, py) = self.host.pointer_at;
-                    let edge = [ctl::Edge::Left, ctl::Edge::Right][*side];
+                    let edge = [ctl::Edge::Left, ctl::Edge::Right][*side % 2];
                     // The collapsed strip has no icon zones. Resolve the actual
                     // click against the current animation frame, not stale hover.
                     let source = match zone_at(zones, px, py) {
                         Some(Act::Handle(n)) => pins::Source::Rail(n),
                         _ => pins::Source::Tray(edge),
                     };
-                    Some((dock_output(&self.screens, &d.dock_output), source, layer))
+                    Some((*side / 2, source, layer))
                 }
                 (Hit::Handle(i), _) => d.docks.get(*i).and_then(|k| {
                     let side = usize::from(k.edge == ctl::Edge::Right);
-                    let (layer, _, _) = d.handles[side].as_ref()?;
-                    Some((dock_output(&self.screens, &d.dock_output), pins::Source::Side(k.edge), layer))
+                    let output = dock_output(&self.screens, &k.output);
+                    let (layer, _, _) = d.handles[2 * output + side].as_ref()?;
+                    Some((output, pins::Source::Side(k.edge), layer))
                 }),
                 _ => None,
             };
@@ -4248,7 +4281,7 @@ impl Ext for State {
             }
             (Hit::Sash(i), _) => {
                 let app = &d.docks[i].app;
-                let cells = self.dock_cells().1;
+                let cells = self.dock_cells(dock_output(&self.screens, &d.docks[i].output)).1;
                 if let Some((_, cell)) = cells.iter().find(|c| &c.0 == app) {
                     // Keep the other visible column stationary for this drag.
                     let opposite = cells.iter().filter(|(_, r)| r.0 != cell.0)
@@ -4308,16 +4341,10 @@ impl Ext for State {
 
     /// Set one of the clock's ways, in the config file and here.
     fn desk_clock(&mut self, key: &str, value: &str) {
-        if let Err(e) = settings::set(key, value) {
-            eprintln!("starwm: cannot write {}: {e}", settings::config_path().display());
+        if let Some(d) = desk!(self).as_mut() {
+            d.profiles[d.menu_output].set_clock(&d.cfg, key, value);
+            d.dirty = true;
         }
-        let Some(d) = &mut desk!(self) else { return };
-        match key {
-            "clock" => d.cfg.hours12 = value == "12",
-            "seconds" => d.cfg.seconds = value == "on",
-            _ => d.cfg.date = value.to_string(),
-        }
-        (d.clock, d.dirty) = (clock::At::now().shown(&d.cfg), true);
     }
 
     fn desk_act(&mut self, act: Act, layer: &HostId) {
@@ -4461,7 +4488,8 @@ impl Ext for State {
             (Act::Pick(i), _) => self.launcher_go(i),
             (Act::PinTray(edge), _) => {
                 if let Some(d) = desk!(self).as_mut() {
-                    d.panel_scope.toggle_tray(edge);
+                    d.profiles[d.menu_output].scope.toggle_tray(edge);
+                    d.profiles[d.menu_output].save();
                     d.menu_open = false;
                     d.menu.hide();
                     d.menu_key.clear();
@@ -4470,7 +4498,7 @@ impl Ext for State {
             }
             (Act::PinPanel(edge, mode), _) => {
                 if let Some(d) = desk!(self).as_mut() {
-                    d.pin_panel(&self.screens, edge, mode);
+                    d.pin_panel(&self.screens, d.menu_output, edge, mode);
                     d.menu_open = false;
                     d.menu.hide();
                 }
@@ -4508,8 +4536,13 @@ impl Ext for State {
                     }
                 }
             }
+            (Act::MoveDisplay(output, edge), _) => {
+                if let Err(error) = pins::move_to(self, Some(edge), Some(output)) {
+                    eprintln!("starwm: moving panel: {error}");
+                }
+            }
             (Act::MovePanel(edge), _) => {
-                if let Err(error) = pins::move_to(self, edge) {
+                if let Err(error) = pins::move_to(self, edge, None) {
                     if let Some(d) = desk!(self).as_mut() {
                         if matches!(d.menu_kind, Act::PanelMenu(pins::Source::Title(_) | pins::Source::Window(_) | pins::Source::Pin(_))) {
                             if let Some(target) = &mut d.panel_target { target.error = Some(error); }
@@ -4562,9 +4595,17 @@ impl Ext for State {
                     d.dirty = true;
                 }
             }
+            (Act::TopModule(n), _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    let profile = &mut d.profiles[d.menu_output];
+                    profile.hidden ^= 1 << n;
+                    profile.save();
+                    d.dirty = true;
+                }
+            }
             (Act::Hours12(on), _) => self.desk_clock("clock", if on { "12" } else { "24" }),
             (Act::Seconds, _) => {
-                let on = desk!(self).as_ref().is_some_and(|d| d.cfg.seconds);
+                let on = desk!(self).as_ref().is_some_and(|d| d.profiles[d.menu_output].config.seconds);
                 self.desk_clock("seconds", if on { "off" } else { "on" });
             }
             (Act::Date(i), _) => {
@@ -4773,7 +4814,7 @@ impl Ext for State {
                         KEY_PANELS => {
                             let Some(d) = desk!(self).as_mut() else { continue };
                             let Some(cmd) = d.panel_key.take() else { continue };
-                            let apps = cmd.changes(&d.docks, &d.last_panel, |edge| d.panel_allowed(&self.screens, edge), |app| {
+                            let apps = cmd.changes(&d.local_docks(&self.screens[self.active]), &d.profiles[self.active].last, |edge| d.panel_allowed(self.active, edge), |app| {
                                 self.windows.iter().any(|w| docked(&w.shell) == Some(app))
                             });
                             for app in apps {
@@ -5005,7 +5046,7 @@ impl Ext for State {
         }
         let viewer_alt = starwm::config::port() && mods.alt && !mods.ctrl && !mods.logo && !mods.shift;
         let ours = shot_key.or_else(|| {
-            if panels.is_some() && d.panel_apps(&self.screens) {
+            if panels.is_some() && d.enabled(self.active) {
                 d.panel_key = panels;
                 return Some(KEY_PANELS);
             }
@@ -5067,9 +5108,7 @@ impl Ext for State {
         let Some(i) = d.views.owner(n) else { return };
         if !d.views.visible(n) {
             d.views.shown[i] = n;
-            if i == dock_output(&self.screens, &d.dock_output) {
-                d.restore_panels(&self.screens);
-            }
+            d.restore_output(&self.screens, i);
             d.views.save();
             let name = self.screens[i].name.clone();
             let slots: Vec<_> = self.windows.iter().filter(|w| !w.shell.pinned && w.shell.workspace == n
@@ -5123,11 +5162,7 @@ impl Ext for State {
             return;
         }
         let output = self.monitor_for(surface);
-        let (wx, wy, ww, wh) = if output == self.dock_screen() {
-            self.dock_cells().0
-        } else {
-            self.room_for(output)
-        };
+        let (wx, wy, ww, wh) = self.dock_cells(output).0;
         let g = self.bounds(surface).unwrap_or_default();
         let Some(win) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) else { return };
         let is = win.toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Maximized));
@@ -5499,6 +5534,7 @@ mod tests {
     fn floating_maximize_tracks_each_panel_and_clears_the_dock() {
         let area = (2560, 36, 3840, 2064);
         let panel = |edge, size| ctl::Dock {
+            output: String::new(),
             app: format!("{edge:?}"), edge, size, span: None, shown: true, run: String::new(),
         };
         let left = panel(ctl::Edge::Left, 1449);

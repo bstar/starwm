@@ -122,12 +122,7 @@ pub(super) fn frame_y(screen: Rect, work_y: i32, content_y: i32, trim: i32, fram
 
 /// Opening and maximizing both respect the bottom dock and side panels.
 pub(super) fn opening_room(state: &State, output: usize, framed: bool) -> Rect {
-    let (mut x, y, mut width, height) = state.room_for(output);
-    if output == state.dock_screen() {
-        let free = state.dock_cells().0;
-        (x, width) = (free.0, free.2);
-    }
-    client_room((x, y, width, height), framed)
+    client_room(state.dock_cells(output).0, framed)
 }
 
 fn client_room((x, y, w, h): Rect, framed: bool) -> Rect {

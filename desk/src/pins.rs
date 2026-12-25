@@ -75,7 +75,7 @@ pub(super) fn force_quit(state: &mut State, name: &str, expected: Option<&WlSurf
     let i = d.docks.iter().zip(labels).position(|(k, l)| k.app == name || l.eq_ignore_ascii_case(name))
         .ok_or("Panel app not found")?;
     let panel = &d.docks[i];
-    if !d.panel_allowed(&state.screens, panel.edge) { return Err("Panel belongs to another workspace".into()); }
+    if !d.panel_allowed(dock_output(&state.screens, &panel.output), panel.edge) { return Err("Panel belongs to another workspace".into()); }
     let app = panel.app.clone();
     let mut matches = state.windows.iter().filter(|w| docked(&w.shell) == Some(app.as_str()));
     let surface = matches.next().map(|w| w.toplevel.wl_surface());
@@ -114,7 +114,7 @@ pub(super) fn header_menu_y(click: i32, height: i32, top: i32, bottom: i32) -> i
     y.clamp(top, top.max(bottom - height))
 }
 
-pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
+pub(super) fn menu(d: &Desk, screens: &[Monitor], palette: &Palette, source: Source, scale: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
     if matches!(source, Source::Rail(_)) {
         if let Some(picker) = &d.badges.edit {
             return picker.draw(palette, scale, hover);
@@ -150,7 +150,7 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
         _ => panel.map(|k| k.edge),
     };
     if let Some(edge) = edge {
-        let mode = d.panel_scope.mode(edge);
+        let mode = d.profiles[d.menu_output].scope.mode(edge);
         for (i, (value, label)) in [
             (ctl::Pin::All, "Pin to all desktops"),
             (ctl::Pin::Here, "Pin to this desktop"),
@@ -159,7 +159,12 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
             rows.insert(i, (label.into(), mode == value, Act::PinPanel(edge, value)));
         }
     }
-    if panel.is_some() {
+    if let Some(panel) = panel {
+        for (i, screen) in screens.iter().enumerate() {
+            if screen.name != panel.output && d.panel_allowed(i, panel.edge) {
+                rows.push((format!("Move to {}", screen.name), false, Act::MoveDisplay(i, panel.edge)));
+            }
+        }
         rows.push(("Return to dock".into(), false, Act::MovePanel(None)));
     }
     let tray = match source {
@@ -167,7 +172,7 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
         _ => panel.map(|k| k.edge),
     };
     if let Some(edge) = tray {
-        let pinned = d.panel_scope.tray_pinned(edge);
+        let pinned = d.profiles[d.menu_output].scope.tray_pinned(edge);
         let label = if pinned { "Auto-hide icons" } else { "Pin icons to all desktops" };
         sections.push(("ICON TRAY", vec![(label.into(), false, Act::PinTray(edge))]));
     }
@@ -191,7 +196,7 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
     draw_menu(palette, scale, super::MENU_W, &sections, hover, None)
 }
 
-pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), String> {
+pub(super) fn move_to(state: &mut State, edge: Option<Edge>, output: Option<usize>) -> Result<(), String> {
     let Some(d) = desk!(state).as_mut() else { return Ok(()) };
     d.menu_open = false;
     d.dirty = true;
@@ -239,7 +244,7 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), Strin
             _ => 720,
         });
         let who = if existing.is_some() && !matches!(source, Source::Title(_)) { app } else { slot.map(|c| c.to_string()).unwrap_or(app) };
-        ctl::Ask::Dock { app: who, edge: Some(edge), size: Some(size), span: None, below: None, run }
+        ctl::Ask::Dock { output: Some(state.screens[output.unwrap_or(d.menu_output)].name.clone()), app: who, edge: Some(edge), size: Some(size), span: None, below: None, run }
     } else {
         ctl::Ask::Undock(app)
     };
@@ -278,7 +283,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.dock = [("TERM","starport"), ("FOLD","starport fold --standalone"), ("AMP","staramp-native"), ("FLUX","starflux-native")]
             .map(|(label, cmd)| (label.into(),cmd.into())).to_vec();
-        let dock = ctl::Dock {app:"starfold".into(),edge:Edge::Right,size:730,span:None,shown:false,run:String::new()};
+        let dock = ctl::Dock {output:String::new(),app:"starfold".into(),edge:Edge::Right,size:730,span:None,shown:false,run:String::new()};
         let pins = shortcuts::defaults(&cfg);
         assert_eq!(launchers(&pins, &[dock]), [(0,"TERM".into()), (2,"AMP".into()), (3,"FLUX".into())]);
         assert_eq!(launchers(&pins, &[]).len(), 4);

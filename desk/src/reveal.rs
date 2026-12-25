@@ -62,7 +62,7 @@ pub(super) fn show(state: &mut State, surface: &WlSurface) {
     }
     let Some(g) = state.bounds(surface) else { return };
     let area = state.screens[state.monitor_for(surface)].rect;
-    let panels: Vec<_> = state.dock_cells().1.into_iter().map(|(_, rect)| rect).collect();
+    let panels: Vec<_> = state.dock_cells(state.monitor_for(surface)).1.into_iter().map(|(_, rect)| rect).collect();
     if let Some((x, y)) = position(state.window_rect(surface), area, &panels) {
         state.place(surface, x - g.loc.x, y - g.loc.y);
     }

@@ -37,6 +37,7 @@ impl Edge {
 /// above the other, in the order they are listed.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Dock {
+    pub output: String,
     pub app: String,
     pub edge: Edge,
     /// How wide.
@@ -88,24 +89,33 @@ pub fn read(text: &str) -> Vec<Dock> {
             // Upgrade only the old generated launch line. Preserve custom
             // commands, including explicit host selection and wrappers.
             let saved = f.next().unwrap_or("");
+            let output = f.next().and_then(|field| field.strip_prefix("@output=")).unwrap_or("");
             let run = if matches!(app.as_str(), "starmessages" | "starcord") && (saved == terminal_command(&app) || saved == format!("{} --dock", terminal_command(&app))) {
                 command(&app)
             } else {
                 saved.to_owned()
             };
-            Some(Dock { app, edge, size, span, shown, run })
+            Some(Dock { output: output.into(), app, edge, size, span, shown, run })
         })
         .collect()
 }
 
 pub fn write(docks: &[Dock]) -> String {
-    docks.iter().map(|d| format!("{}\t{}\t{}\t{}\t{}\t{}\n", d.app, d.edge.name(), d.size, d.span.unwrap_or(0), if d.shown { "shown" } else { "hidden" }, d.run)).collect()
+    docks.iter().map(|d| {
+        let state = if d.shown { "shown" } else { "hidden" };
+        let output = if d.output.is_empty() { String::new() } else { format!("\t@output={}", d.output) };
+        format!("{}\t{}\t{}\t{}\t{state}\t{}{output}\n", d.app, d.edge.name(), d.size, d.span.unwrap_or(0), d.run)
+    }).collect()
 }
 
 /// Reopen the last selected app when its side is collapsed. Ignore stale
 /// selections if an app was undocked or moved to the other side.
 pub fn tab_target(docks: &[Dock], edge: Edge, last: &str, running: impl Fn(&str) -> bool) -> Option<usize> {
-    let find = |test: &dyn Fn(&Dock) -> bool| docks.iter().position(|d| d.edge == edge && test(d));
+    target_on(docks, edge, last, running, None)
+}
+
+pub fn target_on(docks: &[Dock], edge: Edge, last: &str, running: impl Fn(&str) -> bool, output: Option<&str>) -> Option<usize> {
+    let find = |test: &dyn Fn(&Dock) -> bool| docks.iter().position(|d| output.is_none_or(|o| d.output == o) && d.edge == edge && test(d));
     find(&|d| d.shown)
         .or_else(|| find(&|d| d.app == last && (running(&d.app) || !d.run.is_empty())))
         .or_else(|| find(&|d| running(&d.app)))
@@ -154,12 +164,13 @@ impl Panels {
 /// Says whether any was put away.
 pub fn only(docks: &mut [Dock], keep: Option<usize>) -> bool {
     let mut any = false;
-    for edge in [Edge::Left, Edge::Right] {
-        let kept = keep.filter(|&i| docks.get(i).is_some_and(|k| k.edge == edge && k.shown)).or(docks.iter().position(|k| k.edge == edge && k.shown));
-        for (i, k) in docks.iter_mut().enumerate() {
-            if k.edge == edge && k.shown && Some(i) != kept {
-                (k.shown, any) = (false, true);
-            }
+    let mut seen = std::collections::HashSet::new();
+    let preferred = keep.filter(|&i| docks.get(i).is_some_and(|k| k.shown));
+    for i in preferred.into_iter().chain((0..docks.len()).filter(|&i| Some(i) != preferred)) {
+        let k = &mut docks[i];
+        if k.shown && !seen.insert((k.output.clone(), k.edge.name())) {
+            k.shown = false;
+            any = true;
         }
     }
     any
@@ -244,7 +255,7 @@ pub enum Ask {
     Screenshot(String, String),
     Help,
     DockList { json: bool },
-    Dock { app: String, edge: Option<Edge>, size: Option<i32>, span: Option<i32>, below: Option<String>, run: Option<String> },
+    Dock { output: Option<String>, app: String, edge: Option<Edge>, size: Option<i32>, span: Option<i32>, below: Option<String>, run: Option<String> },
     DockToggle(String),
     DockKill(String),
     DockPin(Edge, Pin),
@@ -290,7 +301,7 @@ pub enum Ask {
 }
 
 pub const HELP: &str = "\
-dock APP left|right [--size N] [--span N] [--below APP] [--run COMMAND]
+dock APP left|right [--output NAME] [--size N] [--span N] [--below APP] [--run COMMAND]
                              keep a program at an edge (staramp, starmessages,
                              starcord, applemusic, or an open window by its letter)
 dock pin left|right on|here|off   pin globally, here, or remember per workspace
@@ -376,6 +387,7 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         return if command.is_empty() { Err("run: what?".into()) } else { Ok(Ask::Run(command.join(" "))) };
     }
     // Options are taken out, and what is left is by place.
+    let mut output = None;
     let mut rest = Vec::new();
     let (mut json, mut size, mut span, mut below, mut run, mut timeout) = (false, None, None, None, None, None);
     let mut i = 0;
@@ -395,6 +407,7 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         match word {
             "--size" => size = Some(value),
             "--span" => span = Some(value),
+            "--output" if words.first() == Some(&"dock") => output = Some(value.to_owned()),
             "--below" => below = Some(value.to_string()),
             "--run" => run = Some(value.to_string()),
             "--timeout" => timeout = Some(value.parse::<u64>().map_err(|_| format!("--timeout is a number of seconds, not `{value}`"))?),
@@ -430,7 +443,7 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
             if edge.is_none() && below.is_none() {
                 return Err(format!("dock {app}: at which edge, left or right?"));
             }
-            Ok(Ask::Dock { app: app.to_string(), edge, size: number(size, "--size")?, span: number(span, "--span")?, below, run })
+            Ok(Ask::Dock { output, app: app.to_string(), edge, size: number(size, "--size")?, span: number(span, "--span")?, below, run })
         }
         ["undock", app] => Ok(Ask::Undock(app.to_string())),
         ["win"] | ["win", "list"] => Ok(Ask::WinList { json }),
@@ -512,8 +525,18 @@ mod tests {
         assert_eq!(command("applemusic"), "applemusic");
     }
 
+    #[test]
+    fn same_edge_on_two_outputs_survives_restart() {
+        let mut docks = read("a\tleft\t300\t0\tshown\tcommand a\t@output=DP-4\nb\tleft\t420\t0\tshown\t\t@output=HDMI-A-1\nc\tleft\t320\t0\tshown\tc\t@output=DP-4\n");
+        assert!(only(&mut docks, Some(2)));
+        assert!(!docks[0].shown && docks[1].shown && docks[2].shown);
+        assert_eq!(docks[0].run, "command a");
+        assert_eq!(target_on(&docks, Edge::Left, "", |_| true, Some("HDMI-A-1")), Some(1));
+        assert_eq!(read(&write(&docks)), docks);
+    }
+
     fn dock(app: &str, edge: Edge, size: i32, span: Option<i32>) -> Dock {
-        Dock { app: app.into(), edge, size, span, shown: true, run: command(app) }
+        Dock { output: String::new(), app: app.into(), edge, size, span, shown: true, run: command(app) }
     }
 
     #[test]
@@ -551,11 +574,11 @@ mod tests {
         assert_eq!(parse(&["win", "output", "A", "DP-4"]), Ok(Ask::WinOutput { who: "A".into(), name: "DP-4".into() }));
         assert_eq!(
             parse(&["dock", "staramp", "right", "--size", "380"]),
-            Ok(Ask::Dock { app: "staramp".into(), edge: Some(Edge::Right), size: Some(380), span: None, below: None, run: None })
+            Ok(Ask::Dock { output: None, app: "staramp".into(), edge: Some(Edge::Right), size: Some(380), span: None, below: None, run: None })
         );
         assert_eq!(
             parse(&["dock", "starmessages", "--below", "staramp"]),
-            Ok(Ask::Dock { app: "starmessages".into(), edge: None, size: None, span: None, below: Some("staramp".into()), run: None })
+            Ok(Ask::Dock { output: None, app: "starmessages".into(), edge: None, size: None, span: None, below: Some("staramp".into()), run: None })
         );
         assert!(parse(&["dock", "staramp"]).is_err());
         assert!(parse(&["dock", "staramp", "top"]).is_err());
@@ -617,7 +640,7 @@ mod tests {
 
     #[test]
     fn one_to_an_edge() {
-        let dock = |app: &str, edge, shown| Dock { app: app.into(), edge, size: 300, span: None, shown, run: String::new() };
+        let dock = |app: &str, edge, shown| Dock { output: String::new(), app: app.into(), edge, size: 300, span: None, shown, run: String::new() };
         let mut docks = vec![dock("a", Edge::Left, true), dock("b", Edge::Right, true), dock("c", Edge::Left, true), dock("d", Edge::Right, false)];
         assert!(only(&mut docks, Some(2)));
         assert_eq!(docks.iter().map(|k| k.shown).collect::<Vec<_>>(), [false, true, true, false]);

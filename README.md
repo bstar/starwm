@@ -344,9 +344,20 @@ Drag a title strip between monitors. New windows open on the active display.
 Maximize, snap and fullscreen use the window's monitor. A fullscreen client
 can also request a particular output. Unplugging a monitor moves its windows
 to a remaining display. Each monitor has its own bar, dock and usable area.
-Set `dock_output = DP-4` in the Playtronics config to place side panels
-and their controls on that connector when it shows Playtronics. When it
-is absent or unset, they use the first monitor in left-to-right order. `starwm status --json` includes the outputs and each window's monitor.
+Each Playtronics display has independent left and right panels. Right-click
+a window title to dock it on its own display. Right-click a panel icon and
+choose **Move to** followed by a connector name to transfer it to another
+display. A running panel app has one owner at a time. Disconnecting a monitor
+hides its panels until it returns. The first upgrade assigns existing panels
+to `dock_output` or, if unset, the first display.
+
+Click the clock on each display to set its time and date format and choose
+which top-bar modules appear under **This Display**. These settings, the
+panel tray pins and workspace selections follow the connector across restarts.
+
+Use `starwm dock A left --output HDMI-A-1` to choose a display explicitly.
+`starwm dock list --json` reports each panel's output and `starwm outputs --json`
+reports the space left after both side panels.
 
 In the desktop's logical coordinates, the bounding box starts at (0,0).
 For example, with a 2560×2880 display left of a 3840×2160 display at scale

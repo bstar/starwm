@@ -504,6 +504,7 @@ mod tests {
     #[test]
     fn dock_tracks_full_height_columns_and_their_visible_edges() {
         let panel = |name: &str, edge, size| ctl::Dock {
+            output: String::new(),
             app: name.into(),
             edge,
             size,

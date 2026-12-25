@@ -67,8 +67,7 @@ impl Views {
 
 impl Desk {
     pub fn panel_apps(&self, screens: &[Monitor]) -> bool {
-        let dock = dock_output(screens, &self.dock_output);
-        self.themes.rows[self.views.on(dock)].scheme == settings::ID
+        (0..screens.len()).any(|i| self.enabled(i))
     }
     pub fn background_colors(&self, screens: &[Monitor]) -> Vec<(ctl::Rect, u32, u32, &'static str, usize, Option<background::Picture>)> {
         screens
@@ -133,6 +132,7 @@ pub(super) fn reconcile(state: &mut State) {
     let migrate = first && d.views.saved.is_empty();
     let primary = d.placement.index(&state.screens, None);
     d.views.assign(&state.screens, primary, d.workspace);
+    d.configure_outputs(&state.screens);
     d.restore_panels(&state.screens);
     if legacy {
         // A formerly shared workspace stays with the connector displaying it.
@@ -225,6 +225,9 @@ pub(super) fn clicked(state: &mut State) {
     let i = match state.host.pointer_over.as_ref().and_then(|(h, _)| d.hits.get(&h.id())) {
         Some(Hit::Bar(i) | Hit::Dock(i) | Hit::Object(i, _)) => *i,
         Some(Hit::Title(s) | Hit::Grip(s)) => state.monitor_for(s),
+        Some(Hit::Rail(side)) => *side / 2,
+        Some(Hit::Handle(i) | Hit::Sash(i)) => d.docks.get(*i)
+            .map_or(state.active, |k| dock_output(&state.screens, &k.output)),
         Some(Hit::Menu) => d.menu_output,
         _ => state.active,
     };

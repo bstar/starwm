@@ -12,11 +12,7 @@ fn step<'a, T: PartialEq>(items: &'a [T], current: Option<&T>, back: bool) -> Op
 
 fn output(state: &State, from: Option<&WlSurface>) -> usize {
     from.map_or(state.active, |s| {
-        if state.desk_docked(s) {
-            state.dock_screen()
-        } else {
-            state.monitor_for(s)
-        }
+        state.monitor_for(s)
     })
 }
 
@@ -68,7 +64,7 @@ pub(super) fn panel_focus(
     if d.themes.rows[ws].scheme != settings::ID {
         return None;
     }
-    let panels = i == state.dock_screen() && d.panel_apps(&state.screens);
+    let panels = d.enabled(i);
     let panel = |app: &str| {
         state
             .windows
@@ -95,7 +91,7 @@ pub(super) fn panel_focus(
             let apps: Vec<_> = d
                 .docks
                 .iter()
-                .filter(|a| a.edge == k.edge && panel(&a.app).is_some())
+                .filter(|a| a.output == k.output && a.edge == k.edge && panel(&a.app).is_some())
                 .collect();
             *step(&apps, Some(&k), back)?
         } else {
@@ -112,10 +108,10 @@ pub(super) fn panel_focus(
             return None;
         }
         let selected = |edge: Edge| {
-            let last = &d.last_panel[usize::from(edge == Edge::Right)];
+            let last = &d.profiles[i].last[usize::from(edge == Edge::Right)];
             d.docks
                 .iter()
-                .filter(|k| k.edge == edge && (k.shown || d.panel_scope.pinned(edge)) && panel(&k.app).is_some())
+                .filter(|k| k.output == state.screens[i].name && k.edge == edge && (k.shown || d.profiles[i].scope.pinned(edge)) && panel(&k.app).is_some())
                 .min_by_key(|k| (!k.shown, &k.app != last))
         };
         let left = selected(Edge::Left);

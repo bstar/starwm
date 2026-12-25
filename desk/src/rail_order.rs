@@ -4,13 +4,13 @@ use super::ctl::Dock;
 pub(super) fn slide(docks: &mut [Dock], from: usize, to: usize) -> bool {
     let Some(source) = docks.get(from) else { return false };
     let edge = source.edge;
-    if from == to || docks.get(to).map(|dock| dock.edge) != Some(edge) {
+    if from == to || !docks.get(to).is_some_and(|dock| dock.edge == edge && dock.output == source.output) {
         return false;
     }
     let mut slot = from;
     for step in 1..=from.abs_diff(to) {
         let next = if from < to { from + step } else { from - step };
-        if docks[next].edge == edge {
+        if docks[next].edge == edge && docks[next].output == docks[slot].output {
             docks.swap(slot, next);
             slot = next;
         }

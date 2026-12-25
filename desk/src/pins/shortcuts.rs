@@ -322,6 +322,7 @@ mod tests {
     #[test]
     fn explicit_pin_gets_an_icon_even_when_the_same_app_has_a_panel() {
         let mut dock = ctl::Dock {
+            output: String::new(),
             app: "starfold".into(),
             edge: Edge::Left,
             size: 250,
