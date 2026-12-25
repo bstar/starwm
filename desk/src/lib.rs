@@ -1391,7 +1391,8 @@ fn ribbon_colors(p: &Palette) -> (u32, u32, u32) {
 
 fn bar_cursor(action: Option<Act>) -> Shape {
     match action {
-        Some(Act::Menu | Act::Monitor | Act::Torrents | Act::Vpn | Act::Network | Act::Audio(_)) => Shape::Pointer,
+        Some(Act::Menu | Act::Monitor | Act::Torrents | Act::Vpn | Act::Network | Act::Audio(_)
+            | Act::Campfire(campfire::Action::Open)) => Shape::Pointer,
         _ => Shape::Default,
     }
 }
@@ -5715,7 +5716,12 @@ mod tests {
             assert_eq!(canvas.w, pixels);
             assert_eq!(zone_at(&hits, 75.75, 18.25), Some(Act::Workspace(0)));
             assert_eq!(zone_at(&hits, 76.0, 18.25), Some(Act::Workspace(4)));
-            assert_eq!(zone_at(&hits, width as f64 / 2., 18.25), Some(Act::Campfire(campfire::Action::Open)));
+            // The flame, text and chevron share one hand-pointer target.
+            for offset in [-48., 0., 49.] {
+                let action = zone_at(&hits, width as f64 / 2. + offset, 18.25);
+                assert_eq!(action, Some(Act::Campfire(campfire::Action::Open)));
+                assert_eq!(bar_cursor(action), Shape::Pointer);
+            }
             assert_eq!(zone_at(&hits, width as f64 - 1.25, 18.25), Some(Act::Clock));
             assert_eq!(zone_at(&hits, width as f64, 18.25), None);
         }
