@@ -2667,6 +2667,7 @@ impl Ext for State {
         d.stack.clear();
         let taken: HashSet<char> = self.windows.iter().map(|w| w.shell.slot).collect();
         shell.slot = ('A'..='Z').find(|c| !taken.contains(c)).unwrap_or('Z');
+        for panel in &mut d.panels { panel.dock_highlights.tabs.forget(shell.slot); }
         placement::adopt(self, shell)
     }
 
@@ -3433,6 +3434,7 @@ impl Ext for State {
             let pins = pins::launchers(&d.shortcuts, &d.docks);
             let launch: Vec<_> = pins.iter().map(|(_, name)| name.clone()).collect();
             let (start, available) = if i == dock { span } else { (sx, sw) };
+            panel.dock_highlights.tabs.arrange(d.views.on(i), entries);
             d.ghost.append(entries, &screen.name, Instant::now(), d.motion.enabled);
             let mut key = format!("{expanded}|{progress}|{workspace}|{available}|{s}|{recorder}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
             for e in entries.iter() {
@@ -3906,8 +3908,14 @@ impl Ext for State {
                 }
                 Some(Hit::Dock(i)) => {
                     self.active = *i;
-                    hover = zone_at(&d.panels[*i].dock_zones, px, py).map(|a| (id, a));
-                    shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
+                    if let Some(slot) = d.panels[*i].dock_highlights.tabs.motion(px as f32) {
+                        d.dirty = true;
+                        hover = Some((id, Act::Window(slot)));
+                        shape = Some(Shape::Grabbing);
+                    } else {
+                        hover = zone_at(&d.panels[*i].dock_zones, px, py).map(|a| (id, a));
+                        shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
+                    }
                 }
                 Some(Hit::Menu) => {
                     self.active=d.menu_output.min(self.screens.len()-1);
@@ -4043,6 +4051,12 @@ impl Ext for State {
                     save_docks(&d.docks);
                 }
                 d.dirty = true;
+                return true;
+            }
+            if button == BTN_LEFT && d.panels.iter_mut().any(|p| p.dock_highlights.tabs.release()) {
+                d.press = None;
+                d.dirty = true;
+                self.desk_pointer();
                 return true;
             }
             let Some(press) = d.press.take() else { return std::mem::take(&mut d.swallow) };
@@ -4189,6 +4203,12 @@ impl Ext for State {
                 }
             }
             (hit, Some(act)) => {
+                if let (Hit::Dock(i), Act::Window(slot)) = (&hit, act) {
+                    let panel = &mut d.panels[*i];
+                    if panel.shell.is_none() {
+                        panel.dock_highlights.tabs.begin(d.views.on(*i), &panel.dock_zones, slot, px as f32);
+                    }
+                }
                 (d.press, d.dirty) = (Some((id, act)), true);
                 if let Hit::Title(s) = hit {
                     self.window_at_top(&s);

@@ -1,5 +1,6 @@
 //! The moving recess and the hover motion from the Glide preview.
 use super::*;
+mod reorder;
 use starwm::quartz::{fill, Pen};
 use ttf_parser::OutlineBuilder;
 
@@ -80,6 +81,7 @@ impl Tween {
 
 #[derive(Default)]
 pub(crate) struct Highlights {
+    pub(crate) tabs: reorder::Strip,
     items: Vec<(Act, Tween, Tween)>,
     // Travel in cell units so the moving recess follows a resizing dock.
     slide: Option<Tween>,
@@ -87,6 +89,7 @@ pub(crate) struct Highlights {
 
 #[derive(Debug, Default)]
 pub(crate) struct Frame {
+    pub(crate) tabs: reorder::Layout,
     pub(super) position: Option<f32>,
     pub(super) items: Vec<(Act, u32, u32)>,
     pub(super) outline: Option<Outline>,
@@ -200,7 +203,7 @@ impl Outline {
 
 impl Highlights {
     pub(crate) fn moving(&self) -> bool {
-        self.slide.as_ref().is_some_and(|s| s.start.is_some())
+        self.tabs.moving() || self.slide.as_ref().is_some_and(|s| s.start.is_some())
             || self
                 .items
                 .iter()
@@ -215,6 +218,8 @@ impl Highlights {
         animate: bool,
     ) -> Frame {
         let mut frame = Frame::default();
+        frame.tabs = self.tabs.sample(now, animate);
+        if entries.iter().any(|e| frame.tabs.front(e.slot)) { self.slide = None; }
         let selected = entries.iter().position(|e| e.focused);
         let focus = selected.map(|i| Act::Window(entries[i].slot));
         if let Some(i) = selected {

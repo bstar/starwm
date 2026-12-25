@@ -266,7 +266,7 @@ pub(super) fn draw(
         glide::recess(
             &mut cv,
             p,
-            x + pos * cell,
+            frame.tabs.left(entries[pos.floor() as usize].slot, x + pos * cell),
             cell - 1.,
             depth,
             1.,
@@ -274,14 +274,18 @@ pub(super) fn draw(
         );
     }
 
-    for e in entries {
+    for i in frame.tabs.paint_order(entries) {
+        let e = &entries[i];
+        let x = frame.tabs.left(e.slot, x + i as f32 * cell);
         if let Some(tab) = e.launch {
             launch::draw(&mut cv, p, e, tab, x, cell, cy);
             zones.push(((x, 0., cell, h), Act::Ghost(ghost::Action::Details(tab.id))));
-            x += cell;
             continue;
         }
         let act = Act::Window(e.slot);
+        if frame.tabs.front(e.slot) {
+            frame.tabs.paint(&mut cv, p, x, cell, h, e.focused);
+        }
         let mid = x + cell / 2.;
         let (over, active) = frame.level(act);
         let (symbol, name) = Symbol::identify(&e.app);
@@ -353,7 +357,6 @@ pub(super) fn draw(
             );
         }
         zones.push(((x, 0., cell, h), act));
-        x += cell;
     }
     let act = Act::ExpandedDock(!expanded);
     toggle(
