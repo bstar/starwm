@@ -4,10 +4,11 @@ use std::sync::OnceLock;
 use Action::*;
 use Font::{MonoMedium as Mono, Serif};
 mod controls;
+mod fireside;
 mod history;
 mod sharing;
 use history::{Entry, Listing, Order, Section};
-pub(super) use sharing::{tick, CopyJob};
+pub(super) use sharing::CopyJob;
 use Section::*;
 
 struct Story {
@@ -93,6 +94,8 @@ pub(super) enum Action {
     Sort,
     ToggleRead,
     Share,
+    Wait,
+    Resume,
     CopyLink,
     CopyStory,
     Email,
@@ -112,6 +115,7 @@ pub(super) struct Reader {
     order: Order,
     recent: Vec<Entry>,
     sharing: bool,
+    fire: fireside::Fireside,
     notice: Option<(&'static str, Instant)>,
     hover: Option<Action>,
     rows: usize,
@@ -145,6 +149,9 @@ impl Reader {
             let (w, h) = dimensions(m);
             reader.import_completion((w - 48).min(625) as f32, (h - 102) as f32, m.scale as f32);
         }
+        if reader.index == reader.today && reader.finished(reader.index) {
+            reader.wait();
+        }
         reader
     }
     fn from_prefs(output: String, prefs: serde_json::Value, now: clock::At) -> Self {
@@ -161,6 +168,7 @@ impl Reader {
             order: Order::Default,
             recent: history::recent(&prefs),
             sharing: false,
+            fire: fireside::Fireside::default(),
             notice: None,
             hover: None,
             rows: 1,
@@ -180,6 +188,7 @@ impl Reader {
     }
     fn open_story(&mut self, i: usize, date: String) {
         self.index = i;
+        self.fire.edition = None;
         self.list = None;
         self.sharing = false;
         self.offset = self.prefs[&shelf()[i].id].as_u64().unwrap_or(0) as usize;
@@ -218,9 +227,18 @@ impl Reader {
                     };
                     return false;
                 }
+                if self.fire.edition.is_some() {
+                    self.fire.edition = None;
+                    return false;
+                }
                 if self.layout.is_none_or(|layout| layout.0 != self.index) || self.pages.is_empty()
                 {
                     return false;
+                }
+                if act == Next && self.page + 1 == self.pages.len() && self.index == self.today {
+                    self.set_finished(true);
+                    self.wait();
+                    return true;
                 }
                 let previous = self.page;
                 self.page = if act == Next {
@@ -257,6 +275,20 @@ impl Reader {
                 self.list = None;
                 self.sharing = false;
                 return false;
+            }
+            Wait if self.list.is_none() => {
+                self.wait();
+                return false;
+            }
+            Resume if self.fire.edition.is_some() => {
+                self.sharing = false;
+                self.fire.edition = None;
+                if !self.finished(self.index) {
+                    return false;
+                }
+                self.offset = 0;
+                self.page = 0;
+                self.prefs[&shelf()[self.index].id] = 0.into();
             }
             Share if self.list.is_none() => {
                 self.sharing = !self.sharing;
@@ -349,6 +381,9 @@ impl Reader {
             .saturating_sub(1);
     }
     fn draw(&mut self, w: i32, h: i32, s: f32) -> (Cv, Vec<Zone>) {
+        if self.fire.edition.is_some() && self.list.is_none() {
+            return self.fireside(w, h, s);
+        }
         let mut cv = Cv::new(w, h, s);
         let mut zones = vec![];
         let (fg, ink, bg) = if self.paper {
@@ -581,6 +616,8 @@ pub(super) fn key(state: &mut State, sym: u32) {
         0x73 | 0x53 if section.is_some() => Sort,
         0x73 | 0x53 => Share,
         0x72 | 0x52 => ToggleRead,
+        0x77 | 0x57 if r.fire.edition.is_some() && section.is_none() => Resume,
+        0x77 | 0x57 => Wait,
         0x30..=0x35 => Rate((sym - 0x30) as u8),
         0x74 | 0x54 => Theme,
         0x2b | 0x3d => More,
@@ -588,6 +625,20 @@ pub(super) fn key(state: &mut State, sym: u32) {
         _ => return,
     };
     act(state, action, state.active)
+}
+
+pub(super) fn tick(d: &mut Desk) {
+    sharing::tick(d);
+    if let Some(r) = &mut d.reader {
+        d.dirty |= r.tick_fire(d.motion.enabled);
+        if r.notice
+            .is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(2))
+        {
+            r.notice = None;
+            r.rev += 1;
+            d.dirty = true;
+        }
+    }
 }
 
 pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
@@ -790,7 +841,17 @@ mod tests {
             (580, 648, 1.),
             (850, 648, 1.),
         ] {
-            for action in [Back, Share, Browse(Finished), Browse(Library)] {
+            for action in [
+                Back,
+                Share,
+                Browse(Finished),
+                Browse(Library),
+                Back,
+                Wait,
+                Share,
+                Back,
+                Resume,
+            ] {
                 r.change(action);
                 let (_, zones) = r.draw(w, h, scale);
                 for (i, &((x, y, dx, dy), a)) in zones.iter().enumerate() {

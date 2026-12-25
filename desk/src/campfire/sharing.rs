@@ -84,7 +84,7 @@ pub(super) fn copy(d: &mut Desk, display: &str, action: Action) {
     }
 }
 
-pub(crate) fn tick(d: &mut Desk) {
+pub(super) fn tick(d: &mut Desk) {
     if let Some(job) = &mut d.campfire_copy {
         if let Some(result) = job.child.try_wait().transpose() {
             if let Some(r) = d
@@ -102,15 +102,6 @@ pub(crate) fn tick(d: &mut Desk) {
                 d.dirty = true;
             }
             d.campfire_copy = None;
-        }
-    }
-    if let Some(r) = &mut d.reader {
-        if r.notice
-            .is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(2))
-        {
-            r.notice = None;
-            r.rev += 1;
-            d.dirty = true;
         }
     }
 }

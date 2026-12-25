@@ -80,7 +80,7 @@ impl Bar<'_> {
 
 impl Reader {
     pub(super) fn draw_header(&self, cv: &mut Cv, zones: &mut Vec<Zone>, w: f32) {
-        let wide = w >= 620.;
+        let wide = w >= 680.;
         let mut bar = Bar {
             cv,
             zones,
@@ -109,26 +109,46 @@ impl Reader {
             ToggleRead,
             if read { DIM } else { WHITE },
         );
-        if w >= 720. {
-            bar.cv
-                .text_mid(Mono, 12., w / 2., 30.5, &clock::At::now().date("us"), DIM);
+        let narrow = w < 520.;
+        let right = if narrow { w - 168. } else { w - 238. };
+        let end = 16. + left + if wide { 110. } else { 96. };
+        let width = (right - end).min(116.);
+        bar.button((end + right - width) / 2., width, "Next story", Wait, WARM);
+        if narrow {
+            bar.button(
+                right,
+                50.,
+                "Dots",
+                Dots,
+                if self.dots { WHITE } else { DIM },
+            );
+            bar.button(w - 118., 28., "A−", Less, WHITE);
+            bar.button(w - 90., 28., "A+", More, WHITE);
+            bar.button(
+                w - 62.,
+                56.,
+                if self.paper { "Ember" } else { "Paper" },
+                Theme,
+                PINK,
+            );
+        } else {
+            bar.button(
+                right,
+                88.,
+                if self.dots { "Dim + dots" } else { "Dim only" },
+                Dots,
+                WHITE,
+            );
+            bar.button(w - 150., 38., "A−", Less, WHITE);
+            bar.button(w - 112., 38., "A+", More, WHITE);
+            bar.button(
+                w - 74.,
+                62.,
+                if self.paper { "Ember" } else { "Paper" },
+                Theme,
+                PINK,
+            );
         }
-        bar.button(
-            w - 238.,
-            88.,
-            if self.dots { "Dim + dots" } else { "Dim only" },
-            Dots,
-            WHITE,
-        );
-        bar.button(w - 150., 38., "A−", Less, WHITE);
-        bar.button(w - 112., 38., "A+", More, WHITE);
-        bar.button(
-            w - 74.,
-            62.,
-            if self.paper { "Ember" } else { "Paper" },
-            Theme,
-            PINK,
-        );
     }
 
     pub(super) fn draw_list(
@@ -334,33 +354,56 @@ impl Reader {
             return;
         }
         let mid = w / 2.;
-        let arrow = if small { 26. } else { 36. };
-        let half = if small { 30. } else { 36. };
-        bar.button(
-            mid - half - arrow,
-            arrow,
-            "‹",
-            Prev,
-            if page > 0 { WARM } else { DIM },
-        );
-        bar.button(
-            mid + half,
-            arrow,
-            "›",
-            Next,
-            if page + 1 < count { WARM } else { DIM },
-        );
-        bar.cv.text_mid(
-            Mono,
-            bar.size,
-            mid,
-            y + 4.5,
-            &format!("{}/{}", page + 1, count),
-            WHITE,
-        );
+        if self.fire.edition.is_some() && self.list.is_none() {
+            let label = if self.finished(self.index) {
+                "Read again"
+            } else {
+                "Resume"
+            };
+            bar.button(mid - 55., 110., label, Resume, WHITE);
+        } else {
+            let arrow = if small { 26. } else { 36. };
+            let half = if small { 30. } else { 36. };
+            bar.button(
+                mid - half - arrow,
+                arrow,
+                "‹",
+                Prev,
+                if page > 0 { WARM } else { DIM },
+            );
+            bar.button(
+                mid + half,
+                arrow,
+                "›",
+                Next,
+                if page + 1 < count || (self.list.is_none() && self.index == self.today) {
+                    WARM
+                } else {
+                    DIM
+                },
+            );
+            bar.cv.text_mid(
+                Mono,
+                bar.size,
+                mid,
+                y + 4.5,
+                &format!("{}/{}", page + 1, count),
+                WHITE,
+            );
+        }
         if self.list.is_some() {
             bar.button(12., 68., "Today", Today, WARM);
-            bar.button(w - 139., 127., "Back to story", Back, WARM);
+            bar.button(
+                w - 139.,
+                127.,
+                if self.fire.edition.is_some() {
+                    "Back to fire"
+                } else {
+                    "Back to story"
+                },
+                Back,
+                WARM,
+            );
         } else {
             let pitch = if small { 18. } else { 24. };
             let start = if small { 10. } else { 18. };

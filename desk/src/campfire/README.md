@@ -58,3 +58,18 @@ known for. See the [Royal Society of Literature on Saki](https://rsliterature.or
 [Oregon Shakespeare Festival on Chekhov](https://www.osfashland.org/en/artist-biographies/playwrights/anton-chekhov-1860-1904.aspx),
 [the Kate Chopin International Society](https://www.katechopin.org/biography/)
 and [Standard Ebooks on Wells](https://standardebooks.org/ebooks/h-g-wells).
+
+## Between stories
+
+Choose **Next story** or press **W** to sit by the fire. The last page of
+today’s story stays on screen until you advance once more. Reopening
+Campfire after finishing the daily story also takes you to the lake.
+
+**Resume** keeps your place in an unfinished story. **Read again** goes
+back to its first page and keeps your rating and read status. The stars
+and **Share** apply to the story you just left. **History** and **Library**
+stay available while you wait.
+
+The next story opens at local midnight if the fireside is visible. Reading
+and browsing continue uninterrupted. With desktop animations disabled,
+the fire stays still and the countdown updates by the minute.
