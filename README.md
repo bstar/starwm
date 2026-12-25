@@ -363,7 +363,7 @@ change the virtual output. Floating windows can extend past either side or
 the bottom. The viewer clips the contents at its edges and keeps the title
 bar between the top panel and the bottom of the display.
 
-Click **TERM** or press **Alt+Enter** for a shell. Click **RUN** or press
+Click the terminal icon or press **Alt+Enter** for a shell. Click the search icon or press
 **Alt+Space** for the launcher. An updated STAR/WM host forwards **Super+Enter**
 and **Super+Space** to the focused viewer. The Alt shortcuts also work when
 the host reserves Super. Closing the outer window ends the nested display.
@@ -591,6 +591,7 @@ opens in Chromium, sharing the panel profile. **+ Post** opens the composer.
 
 ### Wayland windows
 
+Click the Ribbon icon at the far left of the top panel to open system settings.
 The Playtronics menu lists Playtronics first, followed by **Retro themes**
 grouped by platform. Select a theme to apply it to the chosen workspace scope.
 
@@ -676,6 +677,30 @@ with their decorations. Maximize and restore skip the resize spring to keep
 text and video at their native scale.
 Direct mouse movement follows the pointer. Panels stay on their monitor.
 The host needs Wayland viewporter support to display the transitions.
+
+Side panels extend to the bottom of the screen. The dock centers in the
+remaining space. Select **Playtronics → Expanded dock** to fill that space.
+Use the arrows at the right end of either dock to switch modes on that
+workspace, or select **All workspaces** in the menu before toggling.
+The search icon opens RUN. Pinned apps appear as icons next to Search,
+even if the same app has a side panel. Open windows have separate tabs.
+Right-click a program in RUN, a window tab in the dock, or a window’s
+title bar and choose **Pin to dock**. The shortcut stays available after
+the app closes and across desktop restarts. Right-click its icon and
+choose **Unpin from dock** to remove the shortcut and leave the app running.
+If a running window has no matching launcher, pin the program from RUN.
+
+Glide marks the front window on each monitor with a sliding tab. The tab
+stays selected while you use a side panel or another monitor. Hovering
+over a pin or window lifts its icon. Windows from the same app show their individual
+titles, and minimized windows have dimmed labels. When space is tight,
+keyboard slot letters replace the labels.
+
+Maximized Playtronics windows stop above the bottom dock on each monitor.
+With the floating dock, both bottom corners of the window are rounded.
+When the front window is maximized and meets the expanded dock, its bottom
+border follows the curve of the active tab.
+True fullscreen still covers the entire display.
 
 Opening and minimizing take 150 ms. For a close requested through STAR/WM,
 the desktop retains one window image in memory for a 180 ms fade. It
@@ -833,7 +858,7 @@ Drag the panel’s inner edge to resize it. Each side has one shared tab.
 Click it to hide the active panel, then click it at the screen edge to
 reopen the last app used on that side. Switch apps using the icons in the
 rail below the panel. The active app is highlighted. Clicking its icon
-hides the panel. The bottom dock can overlap the rail when it grows wide enough.
+hides the panel. The floating dock can overlap the rail when it grows wide enough.
 
 Right-click a Playtronics window’s title bar and choose **Move to left panel**
 or **Move to right panel**. This moves the window you clicked, even when another

@@ -186,6 +186,7 @@ pub(super) fn foot(sc: &Scheme, p: &Palette, s: f32, width: i32, active: bool) -
 }
 
 mod assets;
+pub(super) use assets::stamp;
 mod shell;
 pub(super) use shell::{room, Shell};
 pub(super) fn background(id: &str, w: i32, h: i32, bg: u32) -> Option<starwm::canvas::Image> {

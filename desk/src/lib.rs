@@ -41,9 +41,9 @@ const BUTTON: i32 = 34;
 /// from a corner it sizes both ways.
 const GRIP: i32 = 8;
 const CORNER: i32 = 20;
-const DOCK: i32 = 44;
-const DOCK_GAP: i32 = 8;
-const RECORDER: [i32; 4] = [58, 6, 68, 32];
+const DOCK: i32 = 50;
+const DOCK_GAP: i32 = 5;
+const RECORDER: [i32; 4] = [44, (DOCK - 32) / 2, 68, 32];
 /// The handle a docked program is put away and brought back by.
 const HANDLE_W: i32 = 16;
 const HANDLE_H: i32 = 76;
@@ -77,8 +77,10 @@ type Zone = ((f32, f32, f32, f32), Act);
 /// What a press on something of ours does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
+    ExpandedDock(bool),
     Campfire(campfire::Action),
     PanelMenu(pins::Source),
+    PinDock(bool),
     ForcePanel(bool),
     DismissPanel,
     MovePanel(Option<ctl::Edge>),
@@ -206,6 +208,17 @@ impl Layer {
         layer
     }
 
+    fn overlays<const N: usize>(host: &Host) -> [Self; N] {
+        let region = host.compositor.create_region(&host.qh, ());
+        let layers = std::array::from_fn(|_| {
+            let layer = Self::panel_layer(host);
+            layer.surface.set_input_region(Some(&region));
+            layer
+        });
+        region.destroy();
+        layers
+    }
+
     fn id(&self) -> HostId {
         self.surface.id()
     }
@@ -306,7 +319,8 @@ impl Drop for Layer {
 struct Frame {
     button_fades: [TabFade; 4],
     fit: Option<placement::ViewerFit>,
-    marks: Option<([Layer; 4], (u32, border::Border, u16, bool), i32, i32, f32)>,
+    marks: Option<([Layer; 4], (u32, border::Border, u16, border::Corners), i32, i32, f32)>,
+    bottom_corners: Option<border::BottomCorners>,
     shadow: Option<themes::Shadow>,
     surface: WlSurface,
     title: Layer,
@@ -330,7 +344,7 @@ impl Frame {
     fn new(host: &Host, surface: WlSurface) -> Frame {
         // Made bottom to top.
         let grip = Layer::new(host);
-        let frame = Frame { button_fades: Default::default(), fit: None, marks: None, shadow: None, surface, grip, grip_input: None, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false };
+        let frame = Frame { button_fades: Default::default(), fit: None, marks: None, bottom_corners: None, shadow: None, surface, grip, grip_input: None, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false };
         // Keep all decoration commits latched until the parent publishes
         // the matching client position, including on desync-capable hosts.
         for layer in frame.layers() {
@@ -340,36 +354,35 @@ impl Frame {
     }
 
     fn marks(&self) -> impl Iterator<Item = &Layer> {
-        self.marks.iter().flat_map(|m| m.0.iter())
+        self.bottom_corners.iter().flat_map(|c| c.layers.iter())
+            .chain(self.marks.iter().flat_map(|m| m.0.iter()))
     }
 
-    fn focus_marks(&mut self, host: &Host, rect: ctl::Rect, scale: f32, accent: Option<u32>, border: border::Border, phase: u16, rounded: bool) {
+    fn focus_marks(&mut self, host: &Host, rect: ctl::Rect, scale: f32, accent: Option<u32>, border: border::Border, phase: u16, corners: border::Corners) {
         let (x, y, w, h) = rect;
+        if corners == border::Corners::Bottom && w >= 2 * FOOT && h > 2 * FOOT {
+            border::BottomCorners::update(&mut self.bottom_corners, host, rect, scale);
+        } else {
+            self.bottom_corners = None;
+        }
         let Some(color) = accent.filter(|_| w >= 12 && h >= 4) else {
             self.marks = None;
             return;
         };
         // Four input-transparent strips keep the cost proportional to the perimeter.
         if self.marks.is_none() {
-            let region = host.compositor.create_region(&host.qh, ());
-            let layers = std::array::from_fn(|_| {
-                let layer = Layer::panel_layer(host);
-                layer.surface.set_input_region(Some(&region));
-                layer
-            });
-            region.destroy();
-            self.marks = Some((layers, (color, border, phase, rounded), 0, 0, scale));
+            self.marks = Some((Layer::overlays(host), (color, border, phase, corners), 0, 0, scale));
         }
         if let Some((layers, old, width, height, prev_scale)) = &mut self.marks {
-            let redraw = (*old, *width, *height, *prev_scale) != ((color, border, phase, rounded), w, h, scale);
-            for (layer, (dx, dy, sw, sh)) in layers.iter_mut().zip(focus_edges(w, h, rounded)) {
+            let redraw = (*old, *width, *height, *prev_scale) != ((color, border, phase, corners), w, h, scale);
+            for (layer, (dx, dy, sw, sh)) in layers.iter_mut().zip(focus_edges(w, h, corners)) {
                 if redraw {
                     let cv = border.strip(dx, dy, sw, sh, scale, color, phase);
                     layer.show(host, &cv, sw, sh);
                 }
                 layer.put(x + dx, y + dy);
             }
-            (*old, *width, *height, *prev_scale) = ((color, border, phase, rounded), w, h, scale);
+            (*old, *width, *height, *prev_scale) = ((color, border, phase, corners), w, h, scale);
         }
     }
 
@@ -388,6 +401,7 @@ impl Frame {
     fn hide(&mut self) {
         self.button_fades = Default::default();
         self.marks = None;
+        self.bottom_corners = None;
         self.shadow = None;
         for l in [&mut self.grip, &mut self.left, &mut self.right, &mut self.bottom, &mut self.title] {
             l.hide();
@@ -433,6 +447,9 @@ struct Panel {
     dock_key: String,
     dock_zones: Vec<Zone>,
     dock_w: i32,
+    dock_motion: TabFade,
+    dock_highlights: expanded_dock::Highlights,
+    dock_workspace: Option<usize>,
 }
 
 impl Panel {
@@ -446,6 +463,9 @@ impl Panel {
             dock_key: String::new(),
             dock_zones: Vec::new(),
             dock_w: 0,
+            dock_motion: TabFade::default(),
+            dock_highlights: Default::default(),
+            dock_workspace: None,
         }
     }
 }
@@ -470,10 +490,10 @@ fn dock_setting() -> String {
         .unwrap_or_default()
 }
 
-// Playtronics floats the bottom dock over maximized windows. Keep the
-// top bar and side panels clear, regardless of the side rails' height.
+// Side panels can run to the screen edge. Use only their horizontal
+// limits, keeping the work area's top bar and bottom dock clear.
 fn maximize_room(area: ctl::Rect, free: ctl::Rect) -> ctl::Rect {
-    (free.0, area.1, free.2, area.3 + DOCK + 2 * DOCK_GAP)
+    (free.0, area.1, free.2, area.3)
 }
 
 fn rooms(screens: &[Monitor], dock: usize, work: ctl::Rect) -> Vec<ctl::Rect> {
@@ -670,6 +690,8 @@ pub struct Desk {
     network: network::Network,
     audio: audio::Audio,
     cfg: Config,
+    shortcuts: Vec<pins::Shortcut>,
+    pin_icons: expanded_dock::PinIcons,
     cfg_stamp: Option<SystemTime>,
     viewer_size: Option<(i32, i32)>,
     frames: HashMap<ObjectId, Frame>,
@@ -729,18 +751,8 @@ pub struct Desk {
 
 impl Desk {
     pub fn new(host: &Host) -> Desk {
-        let mut cfg = settings::load();
-        if starwm::config::port() && !cfg.dock.iter().any(|(name, _)| name.eq_ignore_ascii_case("term")) {
-            let line = viewer_terminal(cfg.terminal.as_deref(), None);
-            cfg.dock.insert(0, ("TERM".into(), line));
-        }
-        if starwm::config::port() {
-            for (app, command) in viewer_apps() {
-                if !cfg.dock.iter().any(|(name, _)| name.eq_ignore_ascii_case(app.label)) {
-                    cfg.dock.push((app.label.into(), command.into()));
-                }
-            }
-        }
+        let cfg = settings::load();
+        let shortcuts = pins::load(&cfg);
         let shown = clock::At::now().shown(&cfg);
         let themes = workspaces::Themes::load();
         let pal_name = if palette::NAMES.contains(&cfg.palette.as_str()) { cfg.palette.clone() } else { "graphite".into() };
@@ -788,6 +800,8 @@ impl Desk {
             vpn: Default::default(),
             network: Default::default(),
             audio: audio::Audio::default(),
+            pin_icons: expanded_dock::pin_icons(&shortcuts),
+            shortcuts,
             cfg,
             cfg_stamp: settings::stamp(),
             viewer_size: None,
@@ -967,8 +981,12 @@ impl TabFade {
         let target = if hover { 1.0 } else { 0.0 };
         if !animate { self.phase = target; }
         self.last = (self.phase != target).then_some(now);
+        (112.0 * self.eased()).round() as u32
+    }
+
+    fn eased(&self) -> f32 {
         let t = self.phase;
-        (112.0 * t * t * (3.0 - 2.0 * t)).round() as u32
+        t * t * (3.0 - 2.0 * t)
     }
 }
 
@@ -1185,9 +1203,12 @@ struct Title<'a> {
 }
 
 // Horizontal strips own the corners.
-fn focus_edges(w: i32, h: i32, rounded: bool) -> [ctl::Rect; 4] {
-    let cap = if rounded && h > 2 * FOOT { FOOT } else { 1 };
-    [(0, 0, w, cap), (0, h - cap, w, cap), (0, cap, 1, h - 2 * cap), (w - 1, cap, 1, h - 2 * cap)]
+fn focus_edges(w: i32, h: i32, corners: border::Corners) -> [ctl::Rect; 4] {
+    let cap = if h > 2 * FOOT && w >= 2 * FOOT { FOOT } else { 1 };
+    let top = if corners == border::Corners::All { cap } else { 1 };
+    let bottom = if corners == border::Corners::Square { 1 } else { cap };
+    let side = h - top - bottom;
+    [(0, 0, w, top), (0, h - bottom, w, bottom), (0, top, 1, side), (w - 1, top, 1, side)]
 }
 
 // Playtronics set 32, on a 16-unit grid. Retro themes use their own artwork.
@@ -1357,13 +1378,41 @@ fn draw_foot(p: &Palette, s: f32, w: i32, _focused: bool) -> Cv {
     cv
 }
 
+fn ribbon_colors(p: &Palette) -> (u32, u32, u32) {
+    // Graphite orange, violet and Lagoon. Deepen the inks on light panels.
+    if p.is_newsprint() {
+        (0xffc74a08, 0xff602f91, 0xff00796f)
+    } else {
+        (0xffff7a1a, 0xff9152dc, 0xff40eee0)
+    }
+}
+
+fn bar_cursor(action: Option<Act>) -> Shape {
+    match action {
+        Some(Act::Menu | Act::Monitor | Act::Torrents | Act::Vpn | Act::Network | Act::Audio(_)) => Shape::Pointer,
+        _ => Shape::Default,
+    }
+}
+
 fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
     let mut cv = Cv::themed(w, BAR, s, p);
     let wf = w as f32;
     cv.fill(0.0, 0.0, wf, BAR as f32, p.panel);
     cv.hline(0.0, BAR as f32 - 1.0, wf, p.line);
     let mut zones = Vec::new();
-    let mut x = 8.0;
+    // Ribbon owns the corner, including the pixels up against the screen edges.
+    // Keep the mark unboxed. The hover cue widens when the menu opens.
+    if b.menu {
+        cv.rrect(10., 31., 20., 2., 1., p.acc);
+    } else if b.hover == Some(Act::Menu) {
+        cv.rrect(16., 31., 8., 2., 1., p.dim);
+    }
+    let (top, fold, tail) = ribbon_colors(p);
+    cv.outline(9., 8., 22., &[&[(0., 0.), (14., 0.), (21., 7.), (7., 7.)]], top);
+    cv.outline(9., 8., 22., &[&[(7., 7.), (21., 7.), (14., 14.), (0., 14.)]], fold);
+    cv.outline(9., 8., 22., &[&[(0., 14.), (7., 7.), (7., 19.)]], tail);
+    zones.push(((0., 0., 40., BAR as f32), Act::Menu));
+    let mut x = 44.0;
     for i in 0..WORKSPACES {
         let here = i == b.workspace;
         if !here && !b.occupied[i] { continue; }
@@ -1377,30 +1426,7 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
         zones.push(((x, 0.0, 32.0, BAR as f32), Act::Workspace(i)));
         x += 32.0;
     }
-    x += 6.0;
-    // The desktop's own name: its menu has the others, and the palettes.
-    let name = "PLAYTRONICS";
-    let nw = measure(Font::MonoMedium, 10.0, s, name) + 14.0;
-    if b.menu || b.hover == Some(Act::Menu) {
-        cv.rrect(x, 8.0, nw, 20.0, 3.0, p.raise);
-    }
-    cv.ring(x, 8.0, nw, 20.0, 3.0, if b.menu { p.acc } else { p.line });
-    // Alternate warm and cool pastels, lightly tinted by the workspace accent.
-    let colors = [
-        0x6cd5ff, 0xff8fbe, 0xffd26c, 0x74f1b9, 0xb590ff, 0xff9677,
-        0x68eeef, 0xf590f7, 0xcdf671, 0x86a9ff, 0xff7e8f,
-    ];
-    let mut pen = x + 7.0;
-    for (letter, rgb) in name.chars().zip(colors) {
-        let ink = if p.is_newsprint() {
-            0xff00_0000 | palette::mix(rgb, 0x101010, 175)
-        } else {
-            0xff00_0000 | palette::mix(rgb, p.acc, 26)
-        };
-        pen += cv.text(Font::MonoMedium, 10.0, pen, 21.5, letter.encode_utf8(&mut [0; 4]), ink);
-    }
-    zones.push(((x, 0.0, nw, BAR as f32), Act::Menu));
-    x += nw + 12.0;
+    x += 10.0;
     cv.vline(x, 10.0, 16.0, p.line);
     x += 12.0;
 
@@ -1467,60 +1493,6 @@ struct Entry {
     minimized: bool,
 }
 
-/// The dock, as wide as what is in it.
-fn draw_dock(p: &Palette, s: f32, recorder: bool, launch: &[String], entries: &[Entry], hover: Option<Act>, pressed: Option<Act>) -> (Cv, i32, Vec<Zone>) {
-    let titles: Vec<String> = entries.iter().map(|e| fit(Font::Sans, 12.0, s, &e.title, 132.0)).collect();
-    let widths: Vec<f32> = titles.iter().map(|t| (20.0 + measure(Font::Sans, 12.0, s, t)).ceil()).collect();
-    let names: Vec<String> = launch.iter().map(|n| fit(Font::Mono, 11.0, s, n, 96.0)).collect();
-    let name_widths: Vec<f32> = names.iter().map(|n| (20.0 + measure(Font::Mono, 11.0, s, n)).ceil()).collect();
-    let pin = if recorder { (RECORDER[2] + 4) as f32 } else { 0.0 };
-    let w = (6.0 + 48.0 + pin + name_widths.iter().chain(&widths).map(|w| w + 4.0).sum::<f32>() + 6.0).ceil() as i32;
-    let mut cv = Cv::themed(w, DOCK, s, p);
-    let (wf, hf) = (w as f32, DOCK as f32);
-    cv.rrect(0.0, 0.0, wf, hf, 8.0, p.panel);
-    cv.ring(0.0, 0.0, wf, hf, 8.0, p.line);
-    let mut zones = Vec::new();
-    if hover == Some(Act::Run) || pressed == Some(Act::Run) {
-        cv.rrect(6.0, 6.0, 48.0, 32.0, 5.0, p.raise);
-    }
-    cv.ring(6.0, 6.0, 48.0, 32.0, 5.0, p.acc);
-    cv.text_mid(Font::MonoMedium, 11.0, 30.0, 26.0, "RUN", p.peach());
-    zones.push(((6.0, 0.0, 48.0, hf), Act::Run));
-    let [x, y, width, height] = RECORDER.map(|n| n as f32);
-    if recorder {
-        // The dock owns the neutral launcher. The viewer owns the hit area,
-        // recording state and popup so those never enter the video.
-        cv.ring(x, y, width, height, 5.0, p.line);
-        cv.ring(x + 12., y + 11., 10., 10., 5., p.alert());
-        cv.text_mid(Font::MonoMedium, 11.0, x + 43., y + 20., "REC", p.fg);
-    }
-    let mut x = x + pin;
-    for (i, (name, width)) in names.iter().zip(&name_widths).enumerate() {
-        let act = Act::Launch(i);
-        if hover == Some(act) || pressed == Some(act) {
-            cv.rrect(x, 6.0, *width, 32.0, 5.0, p.raise);
-        }
-        cv.ring(x, 6.0, *width, 32.0, 5.0, p.line);
-        cv.text_mid(Font::Mono, 11.0, x + width / 2.0, 26.0, name, p.fg);
-        zones.push(((x, 0.0, *width, hf), act));
-        x += width + 4.0;
-    }
-    for ((e, title), width) in entries.iter().zip(&titles).zip(&widths) {
-        let act = Act::Window(e.slot);
-        if e.focused || hover == Some(act) || pressed == Some(act) {
-            cv.rrect(x, 6.0, *width, 32.0, 5.0, p.raise);
-        }
-        cv.text(Font::Sans, 12.0, x + 10.0, 26.5, title, if e.focused { p.mint() } else { p.dim });
-        if e.minimized {
-            // Put away: a line under where it would be.
-            cv.hline(x + 10.0, 33.0, width - 20.0, p.line);
-        }
-        zones.push(((x, 0.0, *width, hf), act));
-        x += width + 4.0;
-    }
-    (cv, w, zones)
-}
-
 /// A menu: headed sections of rows, each row with a mark when it is the
 /// one in use. Returns its height too.
 fn draw_menu(p: &Palette, s: f32, available: i32, sections: &[(&str, Vec<(String, bool, Act)>)], hover: Option<Act>, scope: Option<(usize, workspaces::Scope)>) -> (Cv, i32, Vec<Zone>) {
@@ -1528,7 +1500,8 @@ fn draw_menu(p: &Palette, s: f32, available: i32, sections: &[(&str, Vec<(String
     let width = if desktop { DESK_MENU_W.min(available) } else if scope.is_some() { RETRO_MENU_W } else { MENU_W };
     let offset = if scope.is_some() { SCOPE_H } else { 0 };
     let h = offset + if desktop {
-        let rows = sections[0].1.len().max(sections[1].1.len().div_ceil(2));
+        let rows = sections[0].1.iter().filter(|r| !matches!(r.2, Act::ExpandedDock(_))).count()
+            .max(sections[1].1.len().div_ceil(2));
         38 + MENU_ROW * sections.iter().skip(2).fold(rows, |n, section| n.max(section.1.len())) as i32
     } else {
         16 + sections.iter().map(|(_, rows)| 22 + MENU_ROW * rows.len() as i32).sum::<i32>() + 9 * (sections.len() as i32 - 1).max(0)
@@ -1561,7 +1534,9 @@ fn draw_menu(p: &Palette, s: f32, available: i32, sections: &[(&str, Vec<(String
     for (k, (head, rows)) in sections.iter().enumerate() {
         let palettes = desktop && k == 1;
         // Leave room below Image for the variant, border color and cycle controls.
-        let row = if desktop && k + stacked + 1 >= sections.len() && stacked > 0 { 23. } else { row };
+        let row = if desktop && k == 0 {
+            row.min((h - offset - 38) as f32 / rows.len().max(1) as f32)
+        } else if desktop && k + stacked + 1 >= sections.len() && stacked > 0 { 23. } else { row };
         let mut x = 0.;
         if k >= sections.len() - stacked {
             x = wf - col;
@@ -1609,6 +1584,16 @@ fn draw_menu(p: &Palette, s: f32, available: i32, sections: &[(&str, Vec<(String
             if hover == Some(*act) {
                 cv.rrect(x + 6., y, col - 12., row, 4., p.raise);
             }
+            if let Act::ExpandedDock(_) = *act {
+                let track = x + col - 38.;
+                let text = fit(Font::SansMedium, 11., s, name, col - 54.);
+                cv.text(Font::SansMedium, 11., x + 12., y + 17., &text, p.fg);
+                cv.rrect(track, y + 7., 26., 13., 6.5, if *on { p.acc } else { p.line });
+                cv.rrect(track + if *on { 15. } else { 2. }, y + 9., 9., 9., 4.5, if *on { p.on } else { p.fg });
+                zones.push(((x, y, col, row), *act));
+                y += row;
+                continue;
+            }
             if let Act::PatternColor(value) = *act {
                 let track = x + col - 43.;
                 cv.text(Font::SansMedium, 13., x + 14., y + 18.5, "Color mode", p.fg);
@@ -1621,6 +1606,10 @@ fn draw_menu(p: &Palette, s: f32, available: i32, sections: &[(&str, Vec<(String
             }
             if *on {
                 cv.rrect(x + 15., y + 11., 6., 6., 1., p.acc);
+            }
+            if let Act::PinDock(pin) = *act {
+                let ink = if !pin || hover == Some(*act) { p.acc } else { p.dim };
+                playtronics_glyph(&mut cv, Act::Pin, x + 9., y + 6., ink, !pin, 0, false);
             }
             if let Act::Palette(i) = *act {
                 if let Some(sample) = palette::named(palette::NAMES[i]) {
@@ -1757,6 +1746,7 @@ mod shot;
 mod pins;
 mod panel_scope;
 mod border;
+mod expanded_dock;
 mod fireflies;
 mod campfire;
 mod navigation;
@@ -1930,8 +1920,6 @@ impl Ext for State {
             let id = d.themes.rows[d.views.on(i)].scheme;
             if id != settings::ID {
                 next[i] = themes::room(id, screen.rect);
-            } else if i != dock {
-                next[i] = maximize_room(next[i], next[i]);
             }
         }
         let previous_rooms = std::mem::replace(&mut d.rooms, next);
@@ -2890,6 +2878,10 @@ impl Ext for State {
         let stamp = settings::stamp();
         if stamp != d.cfg_stamp {
             (d.cfg_stamp, d.cfg, d.dirty) = (stamp, settings::load(), true);
+            d.shortcuts = pins::load(&d.cfg);
+            d.pin_icons = expanded_dock::pin_icons(&d.shortcuts);
+            for panel in &mut d.panels { panel.dock_key.clear(); }
+            if matches!(d.menu_kind, Act::PanelMenu(_)) { d.menu_open = false; }
             d.dock_output = dock_setting();
             d.motion.reload();
             let name = d.workspace_accent().to_owned();
@@ -3060,14 +3052,19 @@ impl Ext for State {
         // Each window's frame.
         let mut live = HashSet::new();
         let mut focused = vec![None; self.screens.len()];
+        let mut dock_selected = vec![false; self.screens.len()];
+        let mut join_candidates = vec![None; self.screens.len()];
         let mut entries: Vec<Vec<Entry>> = self.screens.iter().map(|_| Vec::new()).collect();
         let mut occupied = [false; SLOTS];
         d.buttons_moving = false;
         d.rainbow_phase = None;
+        let rainbow_time = d.rainbow_epoch.elapsed();
         let mut clamped = Vec::new();
         let viewer = starwm::config::port() && self.screens.len() == 1;
         let resized = viewer && d.viewer_size.replace((sw, sh)).is_some_and(|old| old != (sw, sh));
-        for (index, w) in self.windows.iter().enumerate() {
+        // Visit topmost first. The Playtronics dock shows the front window on
+        // its own output, independently of which surface receives keyboard input.
+        for (index, w) in self.windows.iter().enumerate().rev() {
             let surface = w.toplevel.wl_surface();
             let id = surface.id();
             live.insert(id.clone());
@@ -3078,10 +3075,16 @@ impl Ext for State {
             let output = if fixed {dock} else if w.shell.pinned {self.monitor_for(surface)}
                 else {d.views.output(w.shell.workspace).unwrap_or(dock)};
             let (period,pal) = looks[output];
+            let drawn = self.mirrors.get(&id).is_some_and(|m| m.size.0 > 0 && m.size.1 > 0);
+            let selected = period.is_none() && !fixed && !w.shell.hidden && drawn && !dock_selected[output];
+            dock_selected[output] |= selected;
             if !fixed && (w.shell.pinned || d.views.visible(w.shell.workspace)) {
-                let app=if period.is_some() { app_of(surface) } else { String::new() };
+                let app = app_of(surface);
                 if let Some(shell)=d.panels[output].shell.as_mut().filter(|_|period.is_some()){shell.cache_icon(&app);}
-                entries[output].push(Entry { app, slot: w.shell.slot, title: if title.is_empty() { "Untitled".into() } else { title.clone() }, focused: active, minimized: w.shell.minimized });
+                entries[output].push(Entry {
+                    app, slot: w.shell.slot, title: if title.is_empty() { "Untitled".into() } else { title.clone() },
+                    focused: if period.is_some() { active } else { selected }, minimized: w.shell.minimized,
+                });
             }
             let (maximized, fullscreen) =
                 w.toplevel.with_pending_state(|st| (st.states.contains(xdg_toplevel_state::Maximized), st.states.contains(xdg_toplevel_state::Fullscreen)));
@@ -3093,7 +3096,6 @@ impl Ext for State {
             // A departing window keeps its last frame until it slides out.
             if w.shell.hidden && d.motion.leaving(&id) { continue; }
             // Nothing drawn yet, nothing to frame.
-            let drawn = self.mirrors.get(&id).is_some_and(|m| m.size.0 > 0);
             let Some(g) = g.filter(|_| drawn).filter(|g| g.size.w > 0 && g.size.h > 0 && !w.shell.hidden && !fullscreen) else {
                 if let Some(f) = d.frames.get_mut(&id) {
                     f.hide();
@@ -3121,8 +3123,7 @@ impl Ext for State {
                     _ => d.panels[output].shell.as_ref().filter(|sh|sh.id==theme_id).and_then(|sh|sh.caption_height(ww+b+right,maximized,active)).map_or(TITLE,|h|h-b),
                 }
             };
-            // Refit only on host size changes. The maximize room can extend
-            // under the dock, so take the vertical limits from the theme.
+            // Refit floating viewers only on host size changes.
             let floating = viewer && !fixed && !maximized && !d.pending_resize.contains_key(&id);
             if !floating {
                 f.fit = None;
@@ -3174,16 +3175,29 @@ impl Ext for State {
                 continue;
             }
             let mark_rect = if fixed { (x, y, ww, wh) } else { f.outer };
-            let border = d.themes.rows[d.views.on(output)].border;
-            let accent = (active && period.is_none()).then_some(pal.acc);
+            let theme = &d.themes.rows[d.views.on(output)];
+            let border = theme.border;
+            let connects = selected && maximized && theme.expanded_dock;
+            let accent = ((active || connects) && period.is_none()).then_some(pal.acc);
             let phase = if accent.is_some() && border.color == border::Color::AnimatedRainbow && d.motion.enabled {
-                let cycle = d.themes.rows[d.views.on(output)].cycle;
-                let phase = cycle.phase(d.rainbow_epoch.elapsed());
+                let cycle = theme.cycle;
+                let phase = cycle.phase(rainbow_time);
                 d.rainbow_phase = Some((cycle, phase));
                 phase
             } else { 0 };
-            let rounded = decorated && !fixed && !maximized && b > 0 && foot == FOOT;
-            f.focus_marks(host, mark_rect, s, accent, border, phase, rounded);
+            if connects {
+                // The dock's visible span is known after laying out the side panels.
+                join_candidates[output] = Some((id.clone(), border, phase, active));
+            } else {
+                let corners = if maximized && !fixed && period.is_none() && !theme.expanded_dock {
+                    border::Corners::Bottom
+                } else if decorated && !maximized && b > 0 && foot == FOOT {
+                    border::Corners::All
+                } else {
+                    border::Corners::Square
+                };
+                f.focus_marks(host, mark_rect, s, accent, border, phase, corners);
+            }
             if t > 0 {
                 // Pure translation can reuse the entire title buffer.
                 let on = |from: &Option<(HostId, Act)>| from.as_ref().filter(|(h, _)| *h == f.title.id()).map(|(_, a)| *a);
@@ -3320,6 +3334,17 @@ impl Ext for State {
         d.frames.retain(|id, _| live.contains(id));
         d.input_regions.retain(|id, _| self.mirrors.contains_key(id));
 
+        // Open panels carry their tabs. Closed panels leave a button at the screen edge.
+        let panels_enabled = d.panel_apps(&self.screens);
+        let running = |app: &str| panels_enabled && self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
+        let up: Vec<&ctl::Dock> =
+            d.docks.iter().filter(|k| (k.shown || d.slides.contains_key(&k.app)) && running(&k.app)).collect();
+        let (_, top, _, height) = tall((sw, sh));
+        let beside = (sx, sy + top, sw, height);
+        let mut shown = ctl::layout(&up, beside).1;
+        d.slide_offsets = slid(&mut shown, &d.docks, &d.slides);
+        let span = expanded_dock::span(sx, sw, &shown, &d.docks);
+
         // The bar.
         let recorder = d.drag_layers.recorder() && self.screens.len() == 1;
         let mut recorder_bounds = None;
@@ -3333,6 +3358,15 @@ impl Ext for State {
             let (sx, sy, sw, sh) = screen.rect;
             let s = screen.scale as f32;
             let occupied = std::array::from_fn(|n| occupied[bank(workspace) + n]);
+            let expanded = d.themes.rows[workspace].expanded_dock;
+            // Restore a workspace immediately. Only animate changes made while it is visible.
+            let previous = panel.dock_workspace;
+            panel.dock_workspace = period.is_none().then_some(workspace);
+            let animate = previous == Some(workspace) && period.is_none()
+                && d.motion.enabled && self.loop_handle.is_some();
+            panel.dock_motion.timed(Instant::now(), expanded, animate, 0.265, 0.235);
+            let progress = panel.dock_motion.eased();
+            let growth = expanded_dock::growth(progress);
             let workspace = local(workspace);
             let hover = on(&d.hover, &panel.bar);
             let key = format!(
@@ -3357,6 +3391,7 @@ impl Ext for State {
                 clock_menu: i == d.menu_output && d.menu_open && d.menu_kind == Act::Clock,
             };
             if let Some(sc) = period {
+                panel.dock_highlights = Default::default();
                 let mut shell = panel.shell.take().filter(|v|v.id==sc.id).unwrap_or_else(||themes::Shell::new(sc.id));
                 let hot = hover.or_else(||on(&d.hover,&panel.dock));
                 let press = on(&d.press,&panel.bar).or_else(||on(&d.press,&panel.dock))
@@ -3378,43 +3413,48 @@ impl Ext for State {
 
             // The dock.
             let (hover, pressed) = (on(&d.hover, &panel.dock), on(&d.press, &panel.dock));
-            let pins = pins::launchers(&d.cfg, &d.docks);
+            let pins = pins::launchers(&d.shortcuts, &d.docks);
             let launch: Vec<_> = pins.iter().map(|(_, name)| name.clone()).collect();
-            let mut key = format!("{workspace}|{sw}|{s}|{recorder}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
+            let (start, available) = if i == dock { span } else { (sx, sw) };
+            let mut key = format!("{expanded}|{progress}|{workspace}|{available}|{s}|{recorder}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
             for e in entries.iter() {
-                key.push_str(&format!("|{}{}{}{}", e.slot, e.focused, e.minimized, e.title));
+                key.push_str(&format!("|{}{}{}{:?}{:?}", e.slot, e.focused, e.minimized, e.app, e.title));
             }
+            let local = |act| match act {
+                Some(Act::Launch(index)) => pins.iter().position(|p| p.0 == index).map(Act::Launch),
+                other => other,
+            };
+            let (hover, pressed) = (local(hover), local(pressed));
+            let mut frame = panel.dock_highlights.sample(Instant::now(), pressed.or(hover), entries, animate);
+            if let Some((id, border, phase, active)) = join_candidates[i].take() {
+                let f = d.frames.get_mut(&id).unwrap();
+                let (x, y, w, h) = f.outer;
+                let joined = frame.join(f.outer, (start, sy + sh - expanded_dock::HEIGHT, available),
+                    progress, border, phase);
+                // At the join, run the verticals to the last client pixel. The opaque
+                // dock covers the straight bottom strip and draws its curved replacement.
+                let accent = (joined || active).then_some(pal.acc);
+                f.focus_marks(host, (x, y, w, h + i32::from(joined)), s, accent, border, phase, border::Corners::Square);
+            }
+            key.push_str(&format!("|{frame:?}"));
             if key != panel.dock_key {
-                let local = |act| match act {
-                    Some(Act::Launch(index)) => pins.iter().position(|p| p.0 == index).map(Act::Launch),
-                    other => other,
-                };
-                let (cv,w,mut zones) = draw_dock(&pal,s,recorder,&launch,entries,local(hover),local(pressed));
+                let (cv, w, mut zones) = expanded_dock::draw(&pal, s, available, expanded, progress,
+                    recorder, &launch, &d.pin_icons, entries, hover, pressed, &frame);
                 for (_, act) in &mut zones {
                     if let Act::Launch(i) = act { *i = pins[*i].0; }
                 }
-                panel.dock.show(host, &cv, w, DOCK);
+                panel.dock.show(host, &cv, w, DOCK + 2 * growth);
                 (panel.dock_zones, panel.dock_key, panel.dock_w) = (zones, key, w);
             }
-            // Centred on the screen; it lies over what is docked once it is wide enough.
-            let dx = sx + (sw - panel.dock_w).max(0) / 2;
-            let dy = sy + sh - DOCK - DOCK_GAP;
+            let dx = start + (available - panel.dock_w).max(0) / 2;
+            let dy = sy + sh - DOCK - DOCK_GAP - growth;
             panel.dock.put(dx, dy);
             if recorder {
                 let [x, y, width, height] = RECORDER;
-                recorder_bounds = Some([dx + x, dy + y, width, height]);
+                recorder_bounds = Some([dx + x, dy + y + growth, width, height]);
             }
         }
         d.drag_layers.dock(recorder_bounds);
-        // Open panels carry their tabs. Closed panels leave a button at the screen edge.
-        let panels_enabled = d.panel_apps(&self.screens);
-        let running = |app: &str| panels_enabled && self.windows.iter().any(|w| docked(&w.shell).is_some_and(|a| a == app));
-        let up: Vec<&ctl::Dock> =
-            d.docks.iter().filter(|k| (k.shown || d.slides.contains_key(&k.app)) && running(&k.app)).collect();
-        let (_, top, _, height) = tall((sw, sh));
-        let beside = (sx, sy + top, sw, height);
-        let mut shown = ctl::layout(&up, beside).1;
-        d.slide_offsets = slid(&mut shown, &d.docks, &d.slides);
         // Anchor the overlay to the outer corner, independent of panel resizing.
         for (side, edge) in [ctl::Edge::Left, ctl::Edge::Right].into_iter().enumerate() {
             let items: Vec<(usize, &str, bool)> = d.docks.iter().enumerate().filter(|(_, k)| k.edge == edge).map(|(i, k)| (i, k.app.as_str(), k.shown)).collect();
@@ -3440,7 +3480,11 @@ impl Ext for State {
                 layer.show(host, &cv, w, height);
                 (*zones, *was) = (at, key);
             }
-            layer.put(sx + if side == 0 { 0 } else { sw - w }, sy + sh - height);
+            // Lift a tray only when the dock would cover it.
+            let margin = (span.1 - d.panels[dock].dock_w).max(0) / 2;
+            let room = if side == 0 { span.0 - sx } else { sx + sw - span.0 - span.1 };
+            let lift = if looks[dock].0.is_none() && room + margin < w { expanded_dock::HEIGHT } else { 0 };
+            layer.put(sx + if side == 0 { 0 } else { sw - w }, sy + sh - height - lift);
         }
         d.hits.retain(|_, hit| !matches!(hit, Hit::Handle(_) | Hit::Sash(_)));
         let mut edged = HashSet::new();
@@ -3561,6 +3605,11 @@ impl Ext for State {
                                 }
                             }
                         }
+                        if d.scheme == settings::ID {
+                            let expanded = d.themes.rows[d.workspace].expanded_dock
+                                && (d.menu_scope == workspaces::Scope::Current || d.themes.rows.iter().all(|t| t.expanded_dock));
+                            sections[0].1.insert(1, ("Expanded dock".into(), expanded, Act::ExpandedDock(!expanded)));
+                        }
                         if d.glow_menu && d.scheme == settings::ID {
                             sections[2] = ("FIREFLIES", fireflies::menu(d));
                         }
@@ -3597,7 +3646,7 @@ impl Ext for State {
             if matches!(d.menu_kind, Act::PanelMenu(_)) {
                 let (_, width, height) = d.menu.picture.unwrap_or((0, width, 0));
                 let x = (d.menu_at.0 - width / 2).clamp(sx, sx + (sw - width).max(0));
-                let y = if matches!(d.menu_kind, Act::PanelMenu(pins::Source::Title(_))) {
+                let y = if matches!(d.menu_kind, Act::PanelMenu(pins::Source::Title(_) | pins::Source::Program(_))) {
                     pins::header_menu_y(d.menu_at.1, height, sy + BAR, sy + self.screens[i].rect.3)
                 } else {
                     (d.menu_at.1 - height - 6).max(sy + BAR)
@@ -3708,9 +3757,9 @@ impl Ext for State {
         // Fullscreen covers desktop chrome while system overlays remain accessible.
         order.extend(over);
         notifications::sync(d, host, &self.screens, self.active, &mut order);
-        order.push((d.menu.sub.clone(), d.menu.surface.clone()));
         order.push((d.scrim.sub.clone(), d.scrim.surface.clone()));
         order.push((d.launch.sub.clone(), d.launch.surface.clone()));
+        order.push((d.menu.sub.clone(), d.menu.surface.clone()));
         shot::sync(self, &mut order);
         let d = desk!(self).as_mut().unwrap();
         fireflies::sync(d, &self.host, &self.windows, &self.mirrors);
@@ -3820,13 +3869,14 @@ impl Ext for State {
                 }
                 Some(Hit::Bar(i)) => {
                     self.active = *i;
-                    hover = zone_at(&d.panels[*i].bar_zones, px, py).map(|a| (id, a));
-                    shape = Some(if matches!(hover, Some((_, Act::Monitor | Act::Torrents | Act::Vpn | Act::Network | Act::Audio(_)))) { Shape::Pointer } else { Shape::Default });
+                    let action = zone_at(&d.panels[*i].bar_zones, px, py);
+                    hover = action.map(|a| (id, a));
+                    shape = Some(bar_cursor(action));
                 }
                 Some(Hit::Dock(i)) => {
                     self.active = *i;
                     hover = zone_at(&d.panels[*i].dock_zones, px, py).map(|a| (id, a));
-                    shape = Some(Shape::Default);
+                    shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Menu) => {
                     self.active=d.menu_output.min(self.screens.len()-1);
@@ -3992,7 +4042,8 @@ impl Ext for State {
             campfire::act(self, campfire::Action::Close, self.active);
             return true;
         }
-        if d.launcher.is_some() && !matches!(over.as_ref().and_then(|id| d.hits.get(id)), Some(Hit::Launcher)) {
+        let program_menu = d.menu_open && matches!(d.menu_kind, Act::PanelMenu(pins::Source::Program(_)));
+        if d.launcher.is_some() && !program_menu && !matches!(over.as_ref().and_then(|id| d.hits.get(id)), Some(Hit::Launcher)) {
             // A press anywhere else puts the launcher away, and is no more.
             (d.launcher, d.dirty, d.swallow) = (None, true, true);
             d.held += 1;
@@ -4007,9 +4058,19 @@ impl Ext for State {
         }
         let Some(id) = over else { return false };
         let Some(hit) = d.hits.get(&id).cloned() else { return false };
-        if button == BTN_RIGHT && d.panel_apps(&self.screens) {
-            let action = d.hover.as_ref().filter(|(h, _)| *h == id).map(|(_, a)| *a);
+        if button == BTN_RIGHT && (d.panel_apps(&self.screens) || matches!(hit, Hit::Launcher)
+            || matches!(hit, Hit::Dock(i) if d.panels[i].shell.is_none())) {
+            let (px, py) = self.host.pointer_at;
+            let action = match &hit {
+                Hit::Dock(i) => zone_at(&d.panels[*i].dock_zones, px, py),
+                Hit::Launcher => zone_at(&d.launch_zones, px, py),
+                _ => d.hover.as_ref().filter(|(h, _)| *h == id).map(|(_, a)| *a),
+            };
             let target = match (&hit, action) {
+                (Hit::Launcher, Some(Act::Pick(i))) if d.launcher.as_ref().and_then(|l| l.program(i)).is_some() => {
+                    let output = d.placement.index(&self.screens, d.placement.launcher.as_deref());
+                    d.panels[output].shell.is_none().then_some((output, pins::Source::Program(i), &d.launch))
+                }
                 (Hit::Title(surface), _) if d.themes.rows[d.workspace].scheme == settings::ID => {
                     let frame = d.frames.get(&surface.id()).filter(|f| !f.fixed && f.title.picture.is_some_and(|(_, _, h)| h >= TITLE));
                     let window = self.windows.iter().find(|w| w.toplevel.wl_surface() == surface);
@@ -4038,15 +4099,23 @@ impl Ext for State {
             };
             if let Some((output, source, layer)) = target {
                 let (x, y) = layer.input_origin().unwrap_or_default();
-                let header = matches!(source, pins::Source::Title(_));
-                let y = if header {
+                let y = if matches!(source, pins::Source::Title(_) | pins::Source::Program(_)) {
                     d.clicked = None;
                     y + self.host.pointer_at.1.round() as i32
                 } else { y };
                 d.menu_at = (x + self.host.pointer_at.0.round() as i32, y);
                 d.panel_target = match (&hit, source) {
-                    (Hit::Title(surface), pins::Source::Title(_)) => Some(pins::Target {
-                        app: pins::window_id(surface), surface: Some(surface.clone()), confirm: false, error: None,
+                    (_, pins::Source::Title(slot) | pins::Source::Window(slot)) => self.windows.iter()
+                        .find(|w| w.shell.slot == slot && docked(&w.shell).is_none())
+                        .map(|w| {
+                            let surface = w.toplevel.wl_surface();
+                            pins::Target { app: pins::window_id(surface), surface: Some(surface.clone()), confirm: false, error: None }
+                        }),
+                    (_, pins::Source::Pin(i)) => d.shortcuts.get(i).map(|pin| pins::Target {
+                        app: pin.app.clone(), surface: None, confirm: false, error: None,
+                    }),
+                    (_, pins::Source::Program(i)) => d.launcher.as_ref().and_then(|l| l.program(i)).map(|app| pins::Target {
+                        app: pins::program_id(app).into(), surface: None, confirm: false, error: None,
                     }),
                     (_, pins::Source::Rail(i)) => d.docks.get(i).map(|k| pins::Target {
                         app: k.app.clone(), confirm: false, error: None,
@@ -4307,6 +4376,7 @@ impl Ext for State {
                     d.dirty = true;
                 }
             }
+            (Act::PinDock(pin), _) => pins::change(self, pin),
             (Act::ForcePanel(_), _) => {
                 let Some(d) = desk!(self).as_mut() else { return };
                 if !d.menu_open || !matches!(d.menu_kind, Act::PanelMenu(pins::Source::Rail(_))) { return; }
@@ -4332,7 +4402,7 @@ impl Ext for State {
             (Act::MovePanel(edge), _) => {
                 if let Err(error) = pins::move_to(self, edge) {
                     if let Some(d) = desk!(self).as_mut() {
-                        if matches!(d.menu_kind, Act::PanelMenu(pins::Source::Title(_))) {
+                        if matches!(d.menu_kind, Act::PanelMenu(pins::Source::Title(_) | pins::Source::Window(_) | pins::Source::Pin(_))) {
                             if let Some(target) = &mut d.panel_target { target.error = Some(error); }
                             d.menu_key.clear();
                             d.menu_open = true;
@@ -4344,7 +4414,7 @@ impl Ext for State {
                 }
             }
             (Act::Launch(i), _) => {
-                if let Some(command) = desk!(self).as_ref().and_then(|d| d.cfg.dock.get(i)).map(|(_, c)| c.clone()) {
+                if let Some(command) = desk!(self).as_ref().and_then(|d| d.shortcuts.get(i)).map(|s| s.command.clone()) {
                     self.desk_run(&command);
                 }
             }
@@ -4429,6 +4499,17 @@ impl Ext for State {
                 d.menu.hide();
                 d.menu_open = false;
                 d.dirty = true;
+            }
+            (Act::ExpandedDock(on), _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    let ws = d.panels.iter().position(|p| p.dock.id() == *layer)
+                        .map_or(d.workspace, |i| d.views.on(i));
+                    let scope = if *layer == d.menu.id() { d.menu_scope } else { workspaces::Scope::Current };
+                    d.themes.update(ws, scope, |t| t.expanded_dock = on);
+                    d.themes.save();
+                    d.menu_key.clear();
+                    d.dirty = true;
+                }
             }
             (Act::Glow(control), _) => {
                 use fireflies::Control;
@@ -4651,6 +4732,10 @@ impl Ext for State {
         let Some(d) = &mut desk!(self) else { return };
         let Some(l) = &mut d.launcher else { return };
         d.dirty = true;
+        if d.menu_open && matches!(d.menu_kind, Act::PanelMenu(pins::Source::Program(_))) {
+            d.menu_open = false;
+            if sym == 0xff1b { return; }
+        }
         if l.confirming {
             match sym {
                 0xff1b => self.launcher_go(launcher::CANCEL),
@@ -4912,9 +4997,7 @@ impl Ext for State {
         let (wx, wy, ww, wh) = if output == self.dock_screen() {
             self.dock_cells().0
         } else {
-            let room = self.room_for(output);
-            desk_ref!(self).as_ref().filter(|d| d.themes.rows[d.views.on(output)].scheme == settings::ID)
-                .map_or(room, |_| maximize_room(room, room))
+            self.room_for(output)
         };
         let g = self.bounds(surface).unwrap_or_default();
         let Some(win) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) else { return };
@@ -5090,12 +5173,23 @@ fn mirror_input(state: &mut State, surface: &WlSurface) {
     let Some(d) = desk!(state).as_mut() else { return };
     let id = surface.id();
     let Some(m) = state.mirrors.get(&id) else { return };
-    let rects = compositor::with_states(surface, |st| {
+    let mut rects = compositor::with_states(surface, |st| {
         let mut attrs = st.cached_state.get::<SurfaceAttributes>();
         attrs.current().input_region.as_ref().map(|r| r.rects.iter().map(|(kind, r)| {
             (matches!(kind, compositor::RectangleKind::Add), (r.loc.x, r.loc.y, r.size.w, r.size.h))
         }).collect::<Vec<_>>())
     });
+    // A client shadow can extend over our title and accept resize clicks.
+    // Exclude its top inset after the client's own input operations. Popups
+    // and subsurfaces keep their independent input regions.
+    if let Some(g) = geometry(surface).filter(|g| g.loc.y > 0 && m.size.0 > 0 && m.size.1 > 0) {
+        if state.windows.iter().any(|w| w.toplevel.wl_surface() == surface && w.shell.framed
+            && docked(&w.shell).is_none()
+            && !w.toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Fullscreen))) {
+            rects.get_or_insert_with(|| vec![(true, (0, 0, m.size.0, m.size.1))])
+                .push((false, (0, 0, m.size.0, g.loc.y.min(m.size.1))));
+        }
+    }
     if let Some(rects) = rects {
         if d.input_regions.get(&id).is_some_and(|r| r.rects == rects && r.offset == m.crop_offset) { return; }
         let mut input = InputRegion { rects, offset: (0, 0) };
@@ -5270,7 +5364,7 @@ mod tests {
     }
 
     #[test]
-    fn floating_maximize_tracks_each_panel_and_extends_under_dock() {
+    fn floating_maximize_tracks_each_panel_and_clears_the_dock() {
         let area = (2560, 36, 3840, 2064);
         let panel = |edge, size| ctl::Dock {
             app: format!("{edge:?}"), edge, size, span: None, shown: true, run: String::new(),
@@ -5282,7 +5376,7 @@ mod tests {
             (vec![&right], 2560, 3010), (vec![], 2560, 3840),
         ] {
             let free = ctl::layout(&up, (2560, 36, 3840, 2084)).0;
-            assert_eq!(maximize_room(area, free), (x, 36, width, 2124));
+            assert_eq!(maximize_room(area, free), (x, 36, width, 2064));
         }
     }
 
@@ -5291,9 +5385,9 @@ mod tests {
         let make = |rect| Monitor { name: String::new(), rect, scale: 1., refresh: 60000 };
         let screens = [make((0, 0, 2560, 2880)), make((2560, 240, 3840, 2160))];
         let second = area(screens[1].rect);
-        assert_eq!(maximize_room(second, second), (2560, 240 + BAR, 3840, 2160 - BAR));
+        assert_eq!(second, (2560, 240 + BAR, 3840, 2160 - BAR - DOCK - 2 * DOCK_GAP));
         let first = (300, BAR, 2260, 2784);
-        assert_eq!(rooms(&screens, 0, first), [first, (2560, 240 + BAR, 3840, 2064)]);
+        assert_eq!(rooms(&screens, 0, first), [first, second]);
     }
 
     #[test]
@@ -5547,7 +5641,7 @@ mod tests {
         for (w, h) in [(12, 4), (83, 57), (128, 72)] {
             for scale in [1., 1.25, 2.] {
                 let mut seen = HashSet::new();
-                for (dx, dy, sw, sh) in focus_edges(w, h, false) {
+                for (dx, dy, sw, sh) in focus_edges(w, h, border::Corners::Square) {
                     for y in dy..dy + sh {
                         for x in dx..dx + sw {
                             assert!(x == 0 || y == 0 || x == w - 1 || y == h - 1);
@@ -5616,8 +5710,8 @@ mod tests {
         for (width, scale, pixels) in [(1920, 1.25, 2400), (1280, 1.25, 1600), (1920, 1.25, 2400), (1279, 1.5, 1919)] {
             let (canvas, hits) = draw_bar(&p, scale, width, &bar);
             assert_eq!(canvas.w, pixels);
-            assert_eq!(zone_at(&hits, 39.75, 18.25), Some(Act::Workspace(0)));
-            assert_eq!(zone_at(&hits, 40.0, 18.25), Some(Act::Workspace(4)));
+            assert_eq!(zone_at(&hits, 75.75, 18.25), Some(Act::Workspace(0)));
+            assert_eq!(zone_at(&hits, 76.0, 18.25), Some(Act::Workspace(4)));
             assert_eq!(zone_at(&hits, width as f64 / 2., 18.25), Some(Act::Campfire(campfire::Action::Open)));
             assert_eq!(zone_at(&hits, width as f64 - 1.25, 18.25), Some(Act::Clock));
             assert_eq!(zone_at(&hits, width as f64, 18.25), None);
@@ -5632,10 +5726,16 @@ mod tests {
         assert!(zones.iter().any(|z| z.1 == Act::Network));
         // Workspace 05 is empty but current. Keep the real numbers and
         // collapse both the drawing and the hit targets for empty neighbors.
-        assert_eq!(zone_at(&zones, 12.0, 18.0), Some(Act::Workspace(0)));
-        assert_eq!(zone_at(&zones, 45.0, 18.0), Some(Act::Workspace(4)));
-        assert_eq!(zone_at(&zones, 78.0, 18.0), Some(Act::Workspace(9)));
-        assert_eq!(zone_at(&zones, 115.0, 18.0), Some(Act::Menu));
+        assert_eq!(zone_at(&zones, 0.0, 0.0), Some(Act::Menu));
+        assert_eq!(zone_at(&zones, 20.0, 18.0), Some(Act::Menu));
+        for (x, y) in [(0., 0.), (20., 18.), (39.99, 35.99)] {
+            assert_eq!(bar_cursor(zone_at(&zones, x, y)), Shape::Pointer);
+        }
+        assert_eq!(bar_cursor(zone_at(&zones, 40., 18.)), Shape::Default);
+        assert_eq!(zones.iter().filter(|z| z.1 == Act::Menu).count(), 1);
+        assert_eq!(zone_at(&zones, 59.0, 18.0), Some(Act::Workspace(0)));
+        assert_eq!(zone_at(&zones, 91.0, 18.0), Some(Act::Workspace(4)));
+        assert_eq!(zone_at(&zones, 123.0, 18.0), Some(Act::Workspace(9)));
         assert_eq!(zones.iter().filter(|z| matches!(z.1, Act::Workspace(_))).count(), 3);
         assert_eq!(zone_at(&zones, 640.0, 18.0), Some(Act::Campfire(campfire::Action::Open)));
         assert!(!zones.iter().any(|z| matches!(z.1, Act::Handle(_))));
@@ -5645,10 +5745,10 @@ mod tests {
         // The workspace in use is the accent's.
         assert!(lit(&cv, p.acc) > 1000);
         let entries = [Entry { app: String::new(), slot: 'A', title: "Terminal".into(), focused: true, minimized: false }, Entry { app: String::new(), slot: 'C', title: "Notes".into(), focused: false, minimized: true }];
-        let (_, w, zones) = draw_dock(&p, 1.0, false, &["FILES".to_string()], &entries, None, None);
-        assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Run, Act::Launch(0), Act::Window('A'), Act::Window('C')]);
+        let (_, w, zones) = expanded_dock::draw(&p, 1.0, 1280, false, 0., false, &["FILES".to_string()], &Default::default(), &entries, None, None, &Default::default());
+        assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Run, Act::Launch(0), Act::Window('A'), Act::Window('C'), Act::ExpandedDock(true)]);
         assert!(zones.last().is_some_and(|z| z.0 .0 + z.0 .2 <= w as f32));
-        let (_, pinned, shifted) = draw_dock(&p, 1.0, true, &["FILES".to_string()], &entries, None, None);
+        let (_, pinned, shifted) = expanded_dock::draw(&p, 1.0, 1280, false, 0., true, &["FILES".to_string()], &Default::default(), &entries, None, None, &Default::default());
         assert_eq!(pinned, w + RECORDER[2] + 4);
         assert_eq!(shifted[0], zones[0]);
         for ((rect, action), (prior, was)) in shifted[1..].iter().zip(&zones[1..]) {
@@ -5679,10 +5779,11 @@ mod tests {
         assert_eq!(retro_zones[0].1, Act::ThemeScope(workspaces::Scope::Current));
         assert_eq!(retro_zones[1].1, Act::ThemeScope(workspaces::Scope::All));
         assert!(retro_zones.iter().skip(2).all(|z| z.0.1 >= SCOPE_H as f32 && matches!(z.1, Act::Scheme(_))));
-        let menu = desk_menu("graphite", border::Cycle::default(), border::Border::default(), palette::Variant::Graphite, settings::ID, 0, Some(false), None);
+        let mut menu = desk_menu("graphite", border::Cycle::default(), border::Border::default(), palette::Variant::Graphite, settings::ID, 0, Some(false), None);
+        menu[0].1.insert(1, ("Expanded dock".into(), false, Act::ExpandedDock(true)));
         let (_, h, zones) = draw_menu(&p, 1., 784, &menu, None, Some((1, workspaces::Scope::Current)));
         assert!(h + BAR + 4 <= 480);
-        assert_eq!(zones.len(), 2 + starwm::scheme::SCHEMES.len() + palette::NAMES.len() + pattern::NAMES.len() + 8 + palette::Variant::ALL.len() + border::Style::ALL.len() + border::OPACITIES.len() + 3 + border::Cycle::ALL.len());
+        assert_eq!(zones.len(), 3 + starwm::scheme::SCHEMES.len() + palette::NAMES.len() + pattern::NAMES.len() + 8 + palette::Variant::ALL.len() + border::Style::ALL.len() + border::OPACITIES.len() + 3 + border::Cycle::ALL.len());
         assert!(menu.iter().any(|(head, rows)| *head == "VARIANT" &&
             rows.iter().any(|(label, _, act)| label == "Newsprint" && *act == Act::Variant(palette::Variant::Newsprint))));
         assert!(!menu[1].1.iter().any(|(label, _, _)| label == "Newsprint"));

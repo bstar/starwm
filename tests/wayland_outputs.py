@@ -285,6 +285,8 @@ def run(directory):
         until(lambda: first()["output"] == "HEADLESS-2")
         call(STAR, "win", "maximize", "A", "on")
         until(lambda: first()["w"] == 1280 and first()["x"] == 1024)
+        work = status()["outputs"][1]["work"]
+        until(lambda: (w := first())["y"] + w["h"] == work[1] + work[3])
         for line in call(STAR, "scheme").splitlines():
             scheme = line.lstrip("* ").split()[0]
             call(STAR, "scheme", scheme)

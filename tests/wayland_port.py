@@ -96,9 +96,9 @@ os.execlp("foot", "foot", "--app-id=probe-" + sys.argv[2], "sleep", "90")
                 state = named("alpha")
                 output, = state["outputs"]
                 client, = state["windows"]
-                # Maximized windows extend under the dock.
+                # Maximized windows stop at the bottom of the work area.
                 title = 36 if client["header"] else 0
-                expected = (0, 36 + title, width, height - 36 - title)
+                expected = (0, 36 + title, width, height - 96 - title)
                 return (output["rect"] == [0, 0, width, height]
                         and output["work"] == [0, 36, width, height - 96]
                         and client["visible"]
@@ -264,8 +264,8 @@ os.execlp("foot", "foot", "--app-id=probe-" + sys.argv[2], "sleep", "90")
         call(STAR, "win", "maximize", slot, "on")
         until(lambda: window().get("w") == 3200)
         maximized = window()
-        # The host panel and the viewer caption each take 36 logical pixels.
-        assert (maximized["y"], maximized["h"]) == (72, 1900 - 72), maximized
+        # Reserve 36 each for panel and caption, plus 60 for the dock.
+        assert (maximized["y"], maximized["h"]) == (72, 1900 - 72 - 60), maximized
         call(STAR, "win", "maximize", slot, "off")
         until(lambda: window().get("w") == 1920)
         assert window()["h"] == 1080

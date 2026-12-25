@@ -1,12 +1,15 @@
 //! Move an existing window or pinned launcher between the dock and panel rails.
 use super::*;
 use ctl::Edge;
+mod shortcuts;
+pub(super) use shortcuts::{change, load, program_id, Shortcut};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Source {
     Pin(usize),
     Window(char),
     Title(char),
+    Program(usize),
     Rail(usize),
     Side(Edge),
     Tray(Edge),
@@ -18,7 +21,7 @@ pub(super) fn window_id(surface: &WlSurface) -> String {
 }
 
 fn app_id(label: &str, command: &str) -> String {
-    if label.eq_ignore_ascii_case("term") && command == "starport" {
+    if command == "starport" {
         return "starport".into();
     }
     if let Some(app) = VIEWER_APPS.iter().find(|app| {
@@ -26,13 +29,17 @@ fn app_id(label: &str, command: &str) -> String {
     }) {
         return app.binary.into();
     }
+    // A simple configured command also identifies its running windows.
+    let binary = command.split_whitespace().next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+    if !binary.is_empty() && !command.contains(char::is_whitespace) {
+        return binary.to_string();
+    }
     format!("pin-{}", label.to_lowercase())
 }
 
-pub(super) fn launchers(cfg: &Config, docks: &[ctl::Dock]) -> Vec<(usize, String)> {
-    cfg.dock.iter().enumerate().filter_map(|(i, (label, cmd))| {
-        let app = app_id(label, cmd);
-        (!docks.iter().any(|k| k.app == app)).then(|| (i, label.to_uppercase()))
+pub(super) fn launchers(shortcuts: &[Shortcut], docks: &[ctl::Dock]) -> Vec<(usize, String)> {
+    shortcuts.iter().enumerate().filter_map(|(i, pin)| {
+        pin.visible(docks).then(|| (i, pin.label.to_uppercase()))
     }).collect()
 }
 
@@ -108,9 +115,16 @@ pub(super) fn header_menu_y(click: i32, height: i32, top: i32, bottom: i32) -> i
 }
 
 pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
-    if let (Source::Title(_), Some(target)) = (source, &d.panel_target) {
+    let mut sections = Vec::new();
+    if let (Source::Title(_) | Source::Window(_) | Source::Pin(_) | Source::Program(_), Some(target)) = (source, &d.panel_target) {
         if let Some(error) = &target.error {
-            return draw_menu(palette, scale, super::MENU_W, &[("CANNOT MOVE WINDOW", vec![(error.clone(), false, Act::DismissPanel)])], hover, None);
+            return draw_menu(palette, scale, super::MENU_W, &[("DOCK", vec![(error.clone(), false, Act::DismissPanel)])], hover, None);
+        }
+        let pinned = d.shortcuts.iter().any(|s| s.app.eq_ignore_ascii_case(&target.app) && s.visible(&d.docks));
+        let label = if pinned { "Unpin from dock" } else { "Pin to dock" };
+        sections.push(("DOCK", vec![(label.into(), false, Act::PinDock(!pinned))]));
+        if matches!(source, Source::Program(_)) {
+            return draw_menu(palette, scale, super::MENU_W, &sections, hover, None);
         }
     }
     let panel = match source {
@@ -140,7 +154,6 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
     if panel.is_some() {
         rows.push(("Return to dock".into(), false, Act::MovePanel(None)));
     }
-    let mut sections = Vec::new();
     let tray = match source {
         Source::Tray(edge) => Some(edge),
         _ => panel.map(|k| k.edge),
@@ -176,10 +189,11 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), Strin
     d.dirty = true;
     let Act::PanelMenu(source) = d.menu_kind else { return Ok(()) };
     let (app, slot, run) = match source {
-        Source::Side(_) | Source::Tray(_) => return Ok(()),
+        Source::Side(_) | Source::Tray(_) | Source::Program(_) => return Ok(()),
         Source::Pin(i) => {
-            let Some((label, cmd)) = d.cfg.dock.get(i) else { return Ok(()) };
-            let app = app_id(label, cmd);
+            let Some(pin) = d.shortcuts.get(i) else { return Ok(()) };
+            let app = pin.app.clone();
+            let cmd = &pin.command;
             let slot = state.windows.iter().rev().find(|w| {
                 docked(&w.shell).is_none() && w.shell.workspace == d.workspace
                     && window_id(w.toplevel.wl_surface()) == app
@@ -193,17 +207,14 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>) -> Result<(), Strin
         Source::Window(slot) | Source::Title(slot) => {
             let Some(w) = state.windows.iter().find(|w| w.shell.slot == slot) else { return Ok(()) };
             let app = window_id(w.toplevel.wl_surface());
-            if matches!(source, Source::Title(_)) {
-                let expected = d.panel_target.as_ref().and_then(|target| target.surface.as_ref());
-                if expected != Some(w.toplevel.wl_surface()) || docked(&w.shell).is_some() {
-                    return Ok(());
-                }
-                if state.windows.iter().any(|other| docked(&other.shell) == Some(app.as_str())) {
-                    return Err("App already in a panel".into());
-                }
+            let expected = d.panel_target.as_ref().and_then(|target| target.surface.as_ref());
+            if expected != Some(w.toplevel.wl_surface()) || docked(&w.shell).is_some() {
+                return Ok(());
             }
-            let run = d.cfg.dock.iter().find(|(label, cmd)| app_id(label, cmd) == app)
-                .map(|(_, cmd)| cmd.clone());
+            if state.windows.iter().any(|other| docked(&other.shell) == Some(app.as_str())) {
+                return Err("App already in a panel".into());
+            }
+            let run = d.shortcuts.iter().find(|pin| pin.app == app).map(|pin| pin.command.clone());
             let run = run.or_else(|| d.docks.iter().find(|k| k.app == app).map(|k| k.run.clone()));
             (app, Some(slot), run)
         }
@@ -260,7 +271,8 @@ mod tests {
         cfg.dock = [("TERM","starport"), ("FOLD","starport fold --standalone"), ("AMP","staramp-native"), ("FLUX","starflux-native")]
             .map(|(label, cmd)| (label.into(),cmd.into())).to_vec();
         let dock = ctl::Dock {app:"starfold".into(),edge:Edge::Right,size:730,span:None,shown:false,run:String::new()};
-        assert_eq!(launchers(&cfg, &[dock]), [(0,"TERM".into()), (2,"AMP".into()), (3,"FLUX".into())]);
-        assert_eq!(launchers(&cfg, &[]).len(), 4);
+        let pins = shortcuts::defaults(&cfg);
+        assert_eq!(launchers(&pins, &[dock]), [(0,"TERM".into()), (2,"AMP".into()), (3,"FLUX".into())]);
+        assert_eq!(launchers(&pins, &[]).len(), 4);
     }
 }

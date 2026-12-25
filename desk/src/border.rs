@@ -1,5 +1,75 @@
 //! Focus outline shared by the frame and the appearance menu samples.
-use super::{palette, Cv};
+use super::{ctl, palette, Cv, Host, HostId, Layer, FOOT};
+use wayland_client::Proxy;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Corners {
+    Square,
+    Bottom,
+    All,
+}
+
+// A maximized client fills its rectangle right up to the last pixel. Cover
+// only the two outside arcs with the matching wallpaper, beneath the focus
+// outline. This keeps the client size and input region stable across toggles.
+pub(super) struct BottomCorners {
+    pub layers: [Layer; 2],
+    key: (HostId, ctl::Rect, f32),
+}
+
+impl BottomCorners {
+    pub fn update(slot: &mut Option<Self>, host: &Host, rect: ctl::Rect, scale: f32) {
+        let Some(bg) = &host.background else {
+            *slot = None;
+            return;
+        };
+        let key = (bg.buffer.id(), rect, scale);
+        if slot.as_ref().is_some_and(|c| c.key == key) {
+            return;
+        }
+        let corners = slot.get_or_insert_with(|| Self {
+            layers: Layer::overlays(host),
+            key: key.clone(),
+        });
+        // desk_ground publishes an immutable, tightly packed XRGB8888 mapping.
+        // Its scale can differ from this monitor's scale on a mixed-DPI desktop.
+        let pixels = unsafe { std::slice::from_raw_parts(bg.ptr.cast::<u32>(), bg.len / 4) };
+        let (x, y, w, h) = rect;
+        let top = y + h - FOOT;
+        let sample = |v: f32, size: i32, extent: i32| {
+            (v * size as f32 / extent.max(1) as f32)
+                .floor()
+                .clamp(0., (size - 1) as f32) as usize
+        };
+        for (side, layer) in corners.layers.iter_mut().enumerate() {
+            let left = if side == 0 { x } else { x + w - FOOT };
+            let cv = corner_mask(scale, side == 1, |dx, dy| {
+                let sx = sample(left as f32 + dx, bg.w, host.size.0);
+                let sy = sample(top as f32 + dy, bg.h, host.size.1);
+                pixels[sy * bg.w as usize + sx]
+            });
+            layer.show(host, &cv, FOOT, FOOT);
+            layer.put(left, top);
+        }
+        corners.key = key;
+    }
+}
+
+fn corner_mask(scale: f32, right: bool, wallpaper: impl Fn(f32, f32) -> u32) -> Cv {
+    let mut cv = Cv::new(FOOT, FOOT, scale);
+    let r = FOOT as f32;
+    let left = if right { -2. * r } else { 0. };
+    cv.rrect(left, -2. * r, 3. * r, 3. * r, r, 0xffffffff);
+    let unit = r / cv.w as f32;
+    for (y, row) in cv.px.chunks_mut(cv.w as usize).enumerate() {
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let alpha = 255 - (*pixel >> 24);
+            let color = wallpaper((x as f32 + 0.5) * unit, (y as f32 + 0.5) * unit);
+            *pixel = (alpha << 24) | palette::mix(0, color, alpha);
+        }
+    }
+    cv
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Style {
@@ -138,7 +208,6 @@ impl Border {
         } else {
             0.
         };
-        // Only floating frames send a full-radius top or bottom strip.
         // Use the same antialiased outline as the title and foot, then tint it.
         if w > 1 && h == super::FOOT {
             let mut cap = Cv::new(w, h, scale);
@@ -229,11 +298,28 @@ mod tests {
     }
 
     #[test]
-    fn only_floating_caps_clip_the_corners() {
+    fn maximized_masks_only_cover_the_outside_of_the_lower_arcs() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let left = corner_mask(scale, false, |_, _| 0xff89abcd);
+            let right = corner_mask(scale, true, |_, _| 0xff89abcd);
+            let w = left.w as usize;
+            assert_eq!(left.px[(left.h as usize - 1) * w], 0xff89abcd);
+            assert_eq!(left.px[w - 1], 0);
+            assert!(left.px.iter().any(|p| (1..255).contains(&(p >> 24))));
+            for (a, b) in left.px.chunks(w).zip(right.px.chunks(w)) {
+                assert!(a.iter().eq(b.iter().rev()));
+            }
+        }
+    }
+
+    #[test]
+    fn focus_outline_matches_each_frame_shape() {
         for scale in [1., 1.25, 2.] {
-            for rounded in [false, true] {
-                let edges = super::super::focus_edges(150, 100, rounded);
+            for corners in [Corners::Square, Corners::Bottom, Corners::All] {
+                let edges = super::super::focus_edges(150, 100, corners);
+                assert_eq!(edges[0].3 + edges[2].3 + edges[1].3, 100);
                 for (x, y, w, h) in &edges[..2] {
+                    let rounded = corners == Corners::All || (corners == Corners::Bottom && *y > 0);
                     let cap = Border::default().strip(*x, *y, *w, *h, scale, 0xffffffff, 0);
                     let row = if *y == 0 { 0 } else { cap.h as usize - 1 };
                     let start = row * cap.w as usize;
@@ -286,7 +372,7 @@ mod tests {
             color: Color::Rainbow,
             ..Default::default()
         };
-        let edges = super::super::focus_edges(91, 54, false);
+        let edges = super::super::focus_edges(91, 54, Corners::Square);
         for scale in [1., 1.25, 2.] {
             let [top, bottom, left, right] =
                 edges.map(|(x, y, w, h)| border.strip(x, y, w, h, scale, 0, 0).px);

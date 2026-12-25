@@ -236,7 +236,7 @@ impl Assets {
 }
 
 // Source images and the host buffer both use premultiplied ARGB.
-pub(super) fn stamp(cv: &mut Cv, img: &Image, x: i32, y: i32, w: i32, h: i32, frame: Option<i32>) {
+pub(crate) fn stamp(cv: &mut Cv, img: &Image, x: i32, y: i32, w: i32, h: i32, frame: Option<i32>) {
     let scale = |n: i32| (n as f32 * cv.s).round() as i32;
     let (x, y, w, h) = (scale(x), scale(y), scale(w), scale(h));
     if w < 1 || h < 1 {

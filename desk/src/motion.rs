@@ -509,6 +509,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
     a.last = last;
     let fading = !stop && (d.buttons_moving || d.scrim_start.is_some()
         || d.handles.iter().flatten().any(|(_, _, fade)| fade.last.is_some())
+        || d.panels.iter().any(|panel| panel.dock_motion.last.is_some() || panel.dock_highlights.moving())
         || d.rail_fades.iter().any(|fade| fade.last.is_some()));
     if !a.active() && !fading && (stop || !d.notifications.animating()) {
         a.clock = None;

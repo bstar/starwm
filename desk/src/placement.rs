@@ -116,8 +116,7 @@ pub(super) fn frame_y(screen: Rect, work_y: i32, content_y: i32, trim: i32, fram
     below_panel(screen.1, work_y, y, trim)
 }
 
-/// A new floating window must fit above the dock, even though a
-/// deliberately maximized window can extend underneath it.
+/// Opening and maximizing both respect the bottom dock and side panels.
 pub(super) fn opening_room(state: &State, output: usize, framed: bool) -> Rect {
     let (mut x, y, mut width, height) = state.room_for(output);
     if output == state.dock_screen() {

@@ -53,6 +53,7 @@ pub struct Item {
 #[derive(Clone, Debug, PartialEq)]
 pub struct App {
     pub id: String,
+    pub startup_class: String,
     pub name: String,
     pub generic: String,
     pub keywords: String,
@@ -130,6 +131,7 @@ pub fn parse_desktop(id: &str, text: &str) -> Option<App> {
     }
     Some(App {
         id: id.to_string(),
+        startup_class: f.get("StartupWMClass").copied().unwrap_or_default().into(),
         name,
         generic: f.get("GenericName").or(f.get("Comment")).copied().unwrap_or_default().to_string(),
         keywords: f.get("Keywords").copied().unwrap_or_default().replace(';', " "),
@@ -175,7 +177,7 @@ pub fn programs() -> Vec<App> {
         for (app, command) in super::viewer_apps() {
             let id = app.binary.to_string();
             seen.insert(id.clone(), Some(App {
-                id, name: format!("STAR/{}", app.label), generic: app.description.into(),
+                id, startup_class: String::new(), name: format!("STAR/{}", app.label), generic: app.description.into(),
                 keywords: app.binary.into(), exec: command.into(), terminal: false, tag: "APP",
             }));
         }
@@ -267,6 +269,12 @@ impl Launcher {
 
     pub fn programs(&self) -> usize {
         self.apps.len()
+    }
+
+    pub(crate) fn program(&self, row: usize) -> Option<&App> {
+        let item = self.items.get(row)?;
+        if !matches!(item.go, Go::Exec { .. }) || self.confirming { return None; }
+        self.apps.iter().find(|a| a.id == item.id)
     }
 
     /// What having been picked is worth: often, and lately.
@@ -521,7 +529,7 @@ mod tests {
     use super::*;
 
     fn app(name: &str, generic: &str) -> App {
-        App { id: name.to_lowercase(), name: name.into(), generic: generic.into(), keywords: String::new(), exec: name.to_lowercase(), terminal: false, tag: "APP" }
+        App { id: name.to_lowercase(), startup_class: String::new(), name: name.into(), generic: generic.into(), keywords: String::new(), exec: name.to_lowercase(), terminal: false, tag: "APP" }
     }
 
     #[test]

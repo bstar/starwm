@@ -343,7 +343,11 @@ impl Cv {
 
     /// Fill a 16-unit title glyph from closed contours with subpixel coverage.
     pub fn glyph_outline(&mut self, x: f32, y: f32, contours: &[&[(f32, f32)]], color: u32) {
-        let n = self.dev(16.);
+        self.outline(x, y, 16., contours, color);
+    }
+
+    pub fn outline(&mut self, x: f32, y: f32, size: f32, contours: &[&[(f32, f32)]], color: u32) {
+        let n = self.dev(size);
         let (left, top) = (self.dev(x), self.dev(y));
         let scaled: Vec<Vec<_>> = contours.iter().map(|points| {
             points.iter().map(|&(u, v)| (u * self.s, v * self.s)).collect()
