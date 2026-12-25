@@ -952,10 +952,16 @@ fn draw_rail(badges: &badges::Library, p: &Palette, s: f32, w: i32, edge: ctl::E
             // Keep selection clear of the panel focus border above.
             cv.rrect(x + 10.0, h - 4.0 - lift, 18.0, 2.0, 1.0, p.acc);
         }
+        let scale = badges::panel_scale(*shown, 1.);
+        let (cx, cy) = (x + 19., h / 2. - 1. - lift);
         if let Some(badge) = badges.get(app) {
-            badge.paint(&mut cv, x + 19., h / 2. - 1. - lift, 20.);
+            badge.paint(&mut cv, cx, cy, 20. * scale);
         } else {
-            draw_icon(&mut cv, app, x + 19.0, h / 2.0 - 1.0 - lift, if *shown { p.fg } else { p.dim });
+            // Draw in scaled logical units around the same device-space center.
+            let original = cv.s;
+            cv.s *= scale;
+            draw_icon(&mut cv, app, cx / scale, cy / scale, if *shown { p.fg } else { p.dim });
+            cv.s = original;
         }
         zones.push(((x, 0.0, 38.0, h), Act::Handle(*i)));
         x += 38.0;

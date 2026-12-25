@@ -5,6 +5,12 @@ use std::sync::LazyLock;
 const MASKS: &[u8] = include_bytes!("badges/atlas.bin");
 const GROUPS: [&str; 7] = ["All", "STAR", "Social", "Apps", "Tools", "Play", "Nature"];
 const PAGE: usize = 32;
+
+/// Hold the hover peak on the open panel without compounding magnification.
+pub(super) fn panel_scale(shown: bool, hover: f32) -> f32 {
+    if shown { hover.max(1.21) } else { hover }
+}
+
 const COLORS: [u32; 16] = [
     0xe6edf5, 0xa7b5c7, 0x68778b, 0x29323f, 0xff8979, 0xffad68, 0xffd773, 0xc8df74, 0x80dda5,
     0x62dbcf, 0x72d3fa, 0x75acff, 0x998bff, 0xc995ff, 0xf18bc6, 0xff688d,
@@ -296,7 +302,7 @@ impl Picker {
                 &mut cv,
                 x + 23.,
                 y + 20.,
-                if over { 26. } else { 23. },
+                if active || over { 26. } else { 23. },
             );
         }
         if results.is_empty() {
@@ -494,6 +500,12 @@ pub(super) fn key(d: &mut Desk, sym: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn open_panel_keeps_hover_size_without_double_zoom() {
+        assert_eq!(panel_scale(true, 1.), 1.21);
+        assert_eq!(panel_scale(true, 1.21), 1.21);
+        assert_eq!(panel_scale(false, 1.1), 1.1);
+    }
     #[test]
     fn every_icon_has_ink() {
         assert_eq!(MASKS.len(), ICONS.len() * 2304);
