@@ -1948,6 +1948,7 @@ dependencies = [
  "wayland-protocols",
  "xcursor",
  "zbus",
+ "zune-jpeg",
 ]
 
 [[package]]

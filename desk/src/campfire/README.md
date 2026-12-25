@@ -63,7 +63,7 @@ and [Standard Ebooks on Wells](https://standardebooks.org/ebooks/h-g-wells).
 
 Choose **Next story** or press **W** to sit by the fire. The last page of
 today’s story stays on screen until you advance once more. Reopening
-Campfire after finishing the daily story also takes you to the lake.
+Campfire after finishing the daily story also takes you to the fire.
 
 **Resume** keeps your place in an unfinished story. **Read again** goes
 back to its first page and keeps your rating and read status. The stars
@@ -76,3 +76,13 @@ missed days in the current rotation even when the desktop was offline.
 **Unread** means there is no saved progress. **Incomplete** means you can
 open the story to pick up at your bookmark. With desktop animations disabled,
 the fire stays still and the countdown updates by the minute.
+
+## Painting
+
+The fireside uses Winslow Homer’s [*Camp Fire*, 1880](https://www.metmuseum.org/art/collection/search/11112),
+oil on canvas, The Metropolitan Museum of Art, 27.181. Gift of Josephine
+Pomeroy Hendrick, in the name of Henry Keney Pomeroy, 1927.
+The bundled JPEG is the 1,920-pixel reproduction of [The Met’s CC0 image
+on Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Camp_Fire_MET_DT2829.jpg).
+Campfire frames the painting for the current display and gently varies
+the light on the brush marks around the flames.
