@@ -725,6 +725,7 @@ pub struct Desk {
     recovery: recovery::Recovery,
     launcher: Option<launcher::Launcher>,
     reader: Option<campfire::Reader>,
+    campfire_copy: Option<campfire::CopyJob>,
     launch: Layer,
     launch_key: String,
     launch_zones: Vec<Zone>,
@@ -828,6 +829,7 @@ impl Desk {
             recovery: Default::default(),
             launcher: None,
             reader: None,
+            campfire_copy: None,
             launch: Layer::new(host),
             launch_key: String::new(),
             launch_zones: Vec::new(),
@@ -2818,6 +2820,7 @@ impl Ext for State {
         shot::tick(self);
         notifications::tick(self);
         let Some(d) = &mut desk!(self) else { return };
+        campfire::tick(d);
         if d.pictures.poll(&mut d.themes) {
             d.views.ground.clear();
             d.ground = None;

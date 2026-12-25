@@ -22,3 +22,39 @@ by ⁂. File order sets the daily rotation. The reader sorts the library by
 author and title separately.
 
 Liberation Serif is distributed under the [SIL Open Font License](../../../fonts/Liberation-OFL.txt).
+
+## Dates and attributions
+
+Each row of `dates.tsv` pairs a stable edition and chapter ID with the date
+label shown in the reader. **Written** is a documented composition year.
+**Published** is a publication year in the original language, which can be
+later. **Circa** is approximate and **Written by** gives an upper bound.
+The dates in History and Daily refer to opening a story and its appearance
+in Campfire, respectively.
+
+* The [Kate Chopin International Society’s chronology](https://www.katechopin.org/kate-chopins-short-stories-composition-publication-dates/)
+  documents the writing dates, including alternate titles for *The Dream
+  of an Hour* and *Nég Créole*.
+* The Standard Ebooks publication notes in the spines of
+  [O. Henry](https://github.com/standardebooks/o-henry_short-fiction/blob/master/src/epub/content.opf)
+  and [Saki](https://github.com/standardebooks/saki_short-fiction/blob/master/src/epub/content.opf)
+  identify issues and collections. See also [The Annotated Saki](https://www.annotated-saki.info/first-publication/)
+  and the [Library of America’s note on *The Purple Dress*](https://loa-shared.s3.us-west-2.amazonaws.com/static/pdf/OHenry-Purple-Dress.pdf).
+  *Cupid’s Exile Number Two* uses an approximate year from its position
+  among the early chapters of *Cabbages and Kings*. For posthumous work
+  without a composition date, the author’s lifetime bounds the estimate.
+* The [Chekhov bibliography](https://en.wikipedia.org/wiki/Anton_Chekhov_bibliography)
+  lists Russian publication years. Alternate titles were matched to the
+  [chronological Garnett edition](https://github.com/standardebooks/anton-chekhov_short-fiction_constance-garnett/blob/master/src/epub/content.opf).
+  *In Trouble* is the 1887 entry between *The Lion and the Sun* and *The Kiss*.
+* The [Wells short fiction index](https://www.ittdb.com/feature/wells.html)
+  supplies publication years. *The Pearl of Love* is approximate because
+  the index and [other bibliographies](https://en.wikipedia.org/wiki/The_Pearl_of_Love)
+  differ by a year.
+
+The brief author notes identify these writers and other works they are
+known for. See the [Royal Society of Literature on Saki](https://rsliterature.org/anthologies/saki/),
+[Penguin Random House on O. Henry](https://www.penguinrandomhouse.com/authors/12671/o-henry/),
+[Oregon Shakespeare Festival on Chekhov](https://www.osfashland.org/en/artist-biographies/playwrights/anton-chekhov-1860-1904.aspx),
+[the Kate Chopin International Society](https://www.katechopin.org/biography/)
+and [Standard Ebooks on Wells](https://standardebooks.org/ebooks/h-g-wells).

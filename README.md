@@ -628,15 +628,30 @@ the daily story on the current display. Click outside or press Escape to
 dismiss it. The reader remembers your story and reading position across
 restarts. A new local day starts with a fresh selection.
 
-Use the arrows, Page Up and Page Down to turn pages. **L** opens the
-library, **T** switches between Ember and Paper, **D** toggles the dimming
-pattern, and **+** or **−** changes type size. Choose **Today** to return to
-the daily selection. Preferences and bookmarks live in
-`$XDG_STATE_HOME/starwm/playtronics/campfire.json`.
+Turn pages with the arrow keys, Page Up or Page Down. **Today** returns to
+the daily selection. **T** switches between Ember and Paper, **D** toggles
+the dimming pattern, and **+** or **−** changes the type size.
 
-The offline library contains 433 stories from [Standard Ebooks](https://standardebooks.org/).
-The source link opens the original edition’s XHTML file. Text credits
-and extraction notes are in [the library directory](desk/src/campfire/README.md).
+* **History** (**H**) lists the most recently opened stories first. **Daily**
+  includes missed days from the current rotation. **Library** (**L**) opens
+  all 433 stories. **Read** and **Unread** filter the collection. Unfinished
+  stories stay under Unread with their place saved.
+* Turning to the final page marks a story read. **Mark read** or **Mark
+  unread** (**R**) changes the status without losing your place. On upgrade,
+  older bookmarks count as read when they match the last page of the old
+  layout. **Earlier** means the old bookmark had no recorded date.
+* Click one to five stars or press **1–5**. Click the same star again or press
+  **0** to remove the rating. In a list, **Rating** (**S**) cycles through
+  highest first, lowest first and the original order. Unrated stories sort last.
+* **Share** (**S** in the reader) copies a link or the entire credited story
+  via `wl-copy`, opens the reading edition, or starts an unsent email in your
+  default mail handler. Escape returns from a list or Share to the story.
+
+History, ratings, preferences and bookmarks stay in
+`$XDG_STATE_HOME/starwm/playtronics/campfire.json`. The offline library comes
+from [Standard Ebooks](https://standardebooks.org/). The reader distinguishes
+writing dates from publication dates and estimates. See the
+[library notes](desk/src/campfire/README.md) for credits and sources.
 
 ### Notifications
 

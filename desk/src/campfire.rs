@@ -3,9 +3,17 @@ use super::*;
 use std::sync::OnceLock;
 use Action::*;
 use Font::{MonoMedium as Mono, Serif};
+mod controls;
+mod history;
+mod sharing;
+use history::{Entry, Listing, Order, Section};
+pub(super) use sharing::{tick, CopyJob};
+use Section::*;
 
 struct Story {
     sequence: usize,
+    id: String,
+    date: &'static str,
     title: &'static str,
     author: &'static str,
     repo: &'static str,
@@ -16,6 +24,10 @@ struct Story {
 fn shelf() -> &'static [Story] {
     static BOOKS: OnceLock<Vec<Story>> = OnceLock::new();
     BOOKS.get_or_init(|| {
+        let dates: HashMap<_, _> = include_str!("campfire/dates.tsv")
+            .lines()
+            .map(|row| row.split_once('\t').unwrap())
+            .collect();
         let mut books: Vec<_> = include_str!("campfire/stories.txt")
             .trim()
             .split("\n\n")
@@ -23,12 +35,19 @@ fn shelf() -> &'static [Story] {
             .map(|(sequence, s)| {
                 let (meta, body) = s.split_once('\n').unwrap();
                 let mut parts = meta.split('\t');
+                let title = parts.next().unwrap();
+                let author = parts.next().unwrap();
+                let repo = parts.next().unwrap();
+                let file = parts.next().unwrap();
+                let id = format!("{repo}/{file}");
                 Story {
                     sequence,
-                    title: parts.next().unwrap(),
-                    author: parts.next().unwrap(),
-                    repo: parts.next().unwrap(),
-                    file: parts.next().unwrap(),
+                    title,
+                    author,
+                    repo,
+                    file,
+                    date: dates[id.as_str()],
+                    id,
                     minutes: parts
                         .next()
                         .unwrap()
@@ -43,13 +62,16 @@ fn shelf() -> &'static [Story] {
         books
     })
 }
-fn daily(at: clock::At) -> usize {
+const FIRST_DAY: i32 = 740279;
+fn day_number(at: clock::At) -> i32 {
     // Gregorian day number, independent of local DST transitions.
     let m = at.month as i32 + 1;
     let y = at.year - i32::from(m <= 2);
-    let days = y * 365 + y / 4 - y / 100 + y / 400 + (153 * ((m + 9) % 12) + 2) / 5 + at.day;
+    y * 365 + y / 4 - y / 100 + y / 400 + (153 * ((m + 9) % 12) + 2) / 5 + at.day
+}
+fn daily(at: clock::At) -> usize {
     // The first issue, 2026-12-23, starts with The Open Window.
-    let index = (days - 740279).rem_euclid(shelf().len() as i32) as usize;
+    let index = (day_number(at) - FIRST_DAY).rem_euclid(shelf().len() as i32) as usize;
     shelf()
         .iter()
         .position(|b| b.sequence == index)
@@ -65,7 +87,15 @@ pub(super) enum Action {
     Less,
     Theme,
     Dots,
-    Library,
+    Browse(Section),
+    Back,
+    Rate(u8),
+    Sort,
+    ToggleRead,
+    Share,
+    CopyLink,
+    CopyStory,
+    Email,
     Today,
     Source,
     Read(usize),
@@ -78,7 +108,12 @@ pub(super) struct Reader {
     layout: Option<(usize, i32, i32, i32, u32)>,
     pages: Vec<Vec<(usize, String, f32)>>,
     page: usize,
-    library: Option<usize>,
+    list: Option<Listing>,
+    order: Order,
+    recent: Vec<Entry>,
+    sharing: bool,
+    notice: Option<(&'static str, Instant)>,
+    hover: Option<Action>,
     rows: usize,
     size: i32,
     paper: bool,
@@ -90,14 +125,30 @@ pub(super) struct Reader {
 fn path() -> std::path::PathBuf {
     ctl::path().with_file_name("campfire.json")
 }
+fn dimensions(m: &Monitor) -> (i32, i32) {
+    (
+        (m.rect.2 - 16).clamp(424, 850),
+        (m.rect.3 - BAR - 10).clamp(270, 648),
+    )
+}
+
 impl Reader {
-    fn new(output: String) -> Self {
+    fn new(m: &Monitor) -> Self {
         let prefs: serde_json::Value = std::fs::read(path())
             .ok()
             .and_then(|p| serde_json::from_slice(&p).ok())
             .filter(|p: &serde_json::Value| p.is_object())
             .unwrap_or_else(|| serde_json::json!({}));
-        let today = daily(clock::At::now());
+        let legacy = !prefs["history"].is_array();
+        let mut reader = Self::from_prefs(m.name.clone(), prefs, clock::At::now());
+        if legacy {
+            let (w, h) = dimensions(m);
+            reader.import_completion((w - 48).min(625) as f32, (h - 102) as f32, m.scale as f32);
+        }
+        reader
+    }
+    fn from_prefs(output: String, prefs: serde_json::Value, now: clock::At) -> Self {
+        let today = daily(now);
         let mut r = Self {
             output,
             index: today,
@@ -106,7 +157,12 @@ impl Reader {
             layout: None,
             pages: vec![],
             page: 0,
-            library: None,
+            list: None,
+            order: Order::Default,
+            recent: history::recent(&prefs),
+            sharing: false,
+            notice: None,
+            hover: None,
             rows: 1,
             size: prefs["size"].as_i64().unwrap_or(20).clamp(16, 28) as i32,
             paper: prefs["paper"].as_bool().unwrap_or(false),
@@ -115,32 +171,29 @@ impl Reader {
             prefs,
             shade: None,
         };
-        let current = clock::At::now().date("iso");
-        let last = if r.prefs["date"] == current {
-            shelf()
-                .iter()
-                .position(|b| r.prefs["last"] == format!("{}/{}", b.repo, b.file))
-        } else {
-            None
-        };
-        r.read(last.unwrap_or(today));
+        let current = now.date("iso");
+        let last = shelf()
+            .iter()
+            .position(|b| r.prefs["date"] == current && r.prefs["last"] == b.id);
+        r.open_story(last.unwrap_or(today), current);
         r
     }
-    fn read(&mut self, i: usize) {
+    fn open_story(&mut self, i: usize, date: String) {
         self.index = i;
-        self.library = None;
-        self.offset = self.prefs[self.id()].as_u64().unwrap_or(0) as usize;
+        self.list = None;
+        self.sharing = false;
+        self.offset = self.prefs[&shelf()[i].id].as_u64().unwrap_or(0) as usize;
+        self.remember(date);
+        self.prefs["last"] = shelf()[i].id.clone().into();
+        self.prefs["date"] = self.recent[0].date.clone().into();
     }
-    fn id(&self) -> String {
-        let b = &shelf()[self.index];
-        format!("{}/{}", b.repo, b.file)
+    fn read(&mut self, i: usize) {
+        self.open_story(i, clock::At::now().date("iso"));
     }
     fn save(&mut self) {
         self.prefs["paper"] = self.paper.into();
         self.prefs["dots"] = self.dots.into();
         self.prefs["size"] = self.size.into();
-        self.prefs["date"] = clock::At::now().date("iso").into();
-        self.prefs["last"] = self.id().into();
         let p = path();
         let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
         let result = std::fs::create_dir_all(p.parent().unwrap())
@@ -150,57 +203,116 @@ impl Reader {
             eprintln!("starwm: Campfire settings: {e}")
         }
     }
-    fn change(&mut self, act: Action) {
+    // Return whether durable preferences changed. Browsing alone never
+    // changes the order or dates in the user's history.
+    fn change(&mut self, act: Action) -> bool {
+        self.rev += 1;
+        self.notice = None;
         match act {
             Next | Prev => {
-                if let Some(start) = self.library {
-                    self.library = Some(if act == Next {
-                        (start + self.rows).min((shelf().len() - 1) / self.rows * self.rows)
+                if let Some(list) = &mut self.list {
+                    list.start = if act == Next {
+                        (list.start + self.rows).min(list.last_page(self.rows))
                     } else {
-                        start.saturating_sub(self.rows)
-                    });
-                } else if !self.pages.is_empty() {
-                    self.page = if act == Next {
-                        (self.page + 1).min(self.pages.len() - 1)
-                    } else {
-                        self.page.saturating_sub(1)
+                        list.start.saturating_sub(self.rows)
                     };
-                    self.offset = self.pages[self.page][0].0;
-                    let id = self.id();
-                    self.prefs[id] = self.offset.into();
+                    return false;
                 }
+                if self.layout.is_none_or(|layout| layout.0 != self.index) || self.pages.is_empty()
+                {
+                    return false;
+                }
+                let previous = self.page;
+                self.page = if act == Next {
+                    (self.page + 1).min(self.pages.len() - 1)
+                } else {
+                    self.page.saturating_sub(1)
+                };
+                if self.page != previous && self.page + 1 == self.pages.len() {
+                    self.set_finished(true);
+                }
+                self.offset = self.pages[self.page][0].0;
+                self.prefs[&shelf()[self.index].id] = self.offset.into();
             }
             Theme => self.paper = !self.paper,
             Dots => self.dots = !self.dots,
             More => self.size = (self.size + 2).min(28),
             Less => self.size = (self.size - 2).max(16),
-            Library => {
-                self.library = if self.library.is_some() {
-                    None
-                } else {
-                    Some(self.index / self.rows * self.rows)
-                }
+            ToggleRead if self.list.is_none() => self.set_finished(!self.finished(self.index)),
+            Sort if self.list.is_some() => {
+                self.order = match self.order {
+                    Order::Default => Order::Highest,
+                    Order::Highest => Order::Lowest,
+                    Order::Lowest => Order::Default,
+                };
+                self.browse(self.list.as_ref().unwrap().section);
+                self.list.as_mut().unwrap().start = 0;
+                return false;
             }
-            Read(i) => self.read(i),
-            Today => self.read(self.today),
-            _ => return,
+            Browse(section) => {
+                self.browse(section);
+                return false;
+            }
+            Back => {
+                self.list = None;
+                self.sharing = false;
+                return false;
+            }
+            Share if self.list.is_none() => {
+                self.sharing = !self.sharing;
+                return false;
+            }
+            Rate(n @ 0..=5) if self.list.is_none() && !self.sharing => self.rate(n),
+            Read(i) if i < shelf().len() => self.read(i),
+            Today => {
+                self.today = daily(clock::At::now());
+                self.read(self.today);
+            }
+            _ => return false,
         }
-        self.rev += 1;
-        self.save()
+        true
     }
-    fn paginate(&mut self, width: f32, height: f32, s: f32) {
-        let sz = self.size as f32;
+    // Older bookmarks record a page's first word but no completion flag.
+    // Require an exact match to the final page of the previous layout.
+    fn import_completion(&mut self, width: f32, height: f32, scale: f32) {
+        let mut read = serde_json::Map::new();
+        for entry in &self.recent {
+            let b = &shelf()[entry.index];
+            let Some(offset) = self.prefs[&b.id].as_u64().filter(|&n| n > 0) else {
+                continue;
+            };
+            let pages = Self::typeset(b, width, height, scale, self.size, 153.);
+            if pages.last().is_some_and(|p| p[0].0 == offset as usize) {
+                read.insert(b.id.clone(), true.into());
+            }
+        }
+        self.prefs["read"] = read.into();
+    }
+
+    fn typeset(
+        story: &Story,
+        width: f32,
+        height: f32,
+        s: f32,
+        size: i32,
+        heading: f32,
+    ) -> Vec<Vec<(usize, String, f32)>> {
+        let sz = size as f32;
         let step = (sz * 1.52).ceil();
         let space = measure(Serif, sz, s, " ");
         let mut word = 0;
-        let mut y = if height > 265. { 153. + sz * 0.8 } else { 52. + sz * 0.8 };
-        self.pages.clear();
+        let mut y = if height > 265. {
+            heading + sz * 0.8
+        } else {
+            52. + sz * 0.8
+        };
+        let mut pages = Vec::new();
         let mut page = Vec::new();
-        for para in shelf()[self.index].body.lines() {
+        for para in story.body.lines() {
             let mut words = para.split_whitespace().peekable();
             while words.peek().is_some() {
                 if y + sz > height && !page.is_empty() {
-                    self.pages.push(std::mem::take(&mut page));
+                    pages.push(std::mem::take(&mut page));
                     y = 52. + sz * 0.8;
                 }
                 let mut line = String::new();
@@ -225,8 +337,12 @@ impl Reader {
             y += step * 0.48;
         }
         if !page.is_empty() {
-            self.pages.push(page)
+            pages.push(page)
         }
+        pages
+    }
+    fn paginate(&mut self, width: f32, height: f32, s: f32) {
+        self.pages = Self::typeset(&shelf()[self.index], width, height, s, self.size, 170.);
         self.page = self
             .pages
             .partition_point(|p| p[0].0 <= self.offset)
@@ -260,97 +376,14 @@ impl Reader {
                 };
             }
         }
-        const PAD: f32 = 24.;
-        let mut button =
-            |cv: &mut Cv, x: f32, y: f32, width: f32, label: &str, action: Action, color: u32| {
-                zones.push(((x, y, width, 42.), Act::Campfire(action)));
-                match action {
-                    Today => { cv.text(Mono, 13., PAD, y + 26., label, color); }
-                    Theme => { cv.text_right(Mono, 13., wf - PAD, y + 26., label, color); }
-                    _ => cv.text_mid(Mono, 13., x + width / 2., y + 26., label, color),
-                }
-            };
-        let warm = 0xffffbd88;
-        let white = 0xffe2ded9;
         let story = &shelf()[self.index];
         let ht = hf - 102.;
-        let margin = ((wf - 625.) / 2.).max(PAD);
-        let label = if self.index == self.today {
-            "STORY OF THE DAY"
+        let margin = ((wf - 625.) / 2.).max(24.);
+        self.rows = ((ht - 12.) / 58.).max(1.) as usize;
+        let (page, count) = if self.list.is_some() {
+            self.draw_list(&mut cv, &mut zones, wf, hf, fg, ink)
         } else {
-            "TODAY"
-        };
-        button(&mut cv, 8., 5., 151., label, Today, warm);
-        if w >= 720 {
-            cv.text_mid(
-                Mono,
-                12.,
-                wf / 2. - 36.,
-                31.,
-                &format!(
-                    "{}   ·   {} MIN READ",
-                    clock::At::now().date("us"),
-                    story.minutes
-                ),
-                0xffbcc2c7,
-            );
-        }
-        button(
-            &mut cv,
-            wf - 234.,
-            5.,
-            82.,
-            if self.dots { "Dim + dots" } else { "Dim only" },
-            Dots,
-            white,
-        );
-        button(&mut cv, wf - 150., 5., 40., "A−", Less, white);
-        button(&mut cv, wf - 110., 5., 40., "A+", More, white);
-        button(
-            &mut cv,
-            wf - 70.,
-            5.,
-            58.,
-            if self.paper { "Ember" } else { "Paper" },
-            Theme,
-            0xffff92d6,
-        );
-        self.rows = ((ht - 16.) / 40.).max(1.) as usize;
-        let (page, count) = if let Some(start) = self.library {
-            let start =
-                (start / self.rows * self.rows).min((shelf().len() - 1) / self.rows * self.rows);
-            self.library = Some(start);
-            for (row, (i, b)) in shelf()
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(self.rows)
-                .enumerate()
-            {
-                let y = 60. + 40. * row as f32;
-                if i == self.index {
-                    cv.fill(10., y, wf - 20., 39., 0x22ff9870)
-                }
-                let name = fit(
-                    Serif,
-                    18.,
-                    s,
-                    &format!("{}  ·  {}", b.author, b.title),
-                    wf - 136.,
-                );
-                cv.text(Serif, 18., PAD, y + 26., &name, fg);
-                cv.text_right(
-                    Mono,
-                    12.,
-                    wf - PAD,
-                    y + 26.,
-                    &format!("{} min", b.minutes),
-                    ink,
-                );
-                zones.push(((10., y, wf - 20., 40.), Act::Campfire(Read(i))));
-            }
-            (start / self.rows, shelf().len().div_ceil(self.rows))
-        } else {
+            self.draw_header(&mut cv, &mut zones, wf);
             let width = wf - 2. * margin;
             let layout = (self.index, w, h, self.size, s.to_bits());
             if self.layout != Some(layout) {
@@ -358,38 +391,49 @@ impl Reader {
                 self.layout = Some(layout);
             }
             if self.page == 0 && ht > 265. {
-                cv.text_mid(Mono, 12., wf / 2., 87., "S H O R T   F I C T I O N", ink);
+                let (by, context) = story.byline();
+                let date = format!(
+                    "{}   ·   {} MIN READ",
+                    story.date.to_uppercase(),
+                    story.minutes
+                );
+                cv.text_mid(Mono, 12., wf / 2., 85., &date, ink);
                 let size = (width * 40. / measure(Serif, 40., s, story.title)).clamp(18., 40.);
                 cv.text_mid(
                     Serif,
                     size,
                     wf / 2.,
-                    137.,
+                    133.,
                     &fit(Serif, size, s, story.title, width),
                     fg,
                 );
-                let by = if story.author == "Anton Chekhov" {
-                    "Anton Chekhov · translated by Constance Garnett"
-                } else {
-                    story.author
-                };
-                cv.text_mid(Serif, 18., wf / 2., 166., &format!("by {by}"), ink);
-                cv.hline(wf / 2. - 110., 181., 220., 0x6683614a);
-            } else {
                 cv.text_mid(
                     Serif,
-                    16.,
+                    18.,
                     wf / 2.,
-                    80.,
-                    &fit(
-                        Serif,
-                        16.,
-                        s,
-                        &format!("{}  ·  {}", story.title, story.author),
-                        width,
-                    ),
+                    163.,
+                    &fit(Serif, 18., s, by, width),
                     ink,
                 );
+                cv.text_mid(
+                    Font::Sans,
+                    13.,
+                    wf / 2.,
+                    185.,
+                    &fit(Font::Sans, 13., s, context, width),
+                    fg,
+                );
+                cv.hline(wf / 2. - 110., 203., 220., 0x6683614a);
+            } else {
+                let credit = format!("  ·  {}  ·  {}", story.author, story.date);
+                let title = fit(
+                    Serif,
+                    16.,
+                    s,
+                    story.title,
+                    width - measure(Serif, 16., s, &credit),
+                );
+                cv.text_mid(Serif, 16., wf / 2., 80., &format!("{title}{credit}"), ink);
             }
             for (_, line, y) in &self.pages[self.page] {
                 cv.text(Serif, self.size as f32, margin, 52. + y, line, fg);
@@ -403,36 +447,7 @@ impl Reader {
             2.,
             0xffff92d6,
         );
-        let y = hf - 46.;
-        let mut bottom = |x: f32, width: f32, label: &str, action: Action| {
-            zones.push(((x, y, width, 42.), Act::Campfire(action)));
-            match action {
-                Source => { cv.text(Mono, 13., PAD, y + 26., label, warm); }
-                Library => { cv.text_right(Mono, 13., wf - PAD, y + 26., label, warm); }
-                _ => cv.text_mid(Mono, 13., x + width / 2., y + 26., label, warm),
-            }
-        };
-        bottom(12., 154., "Standard Ebooks ↗", Source);
-        bottom(wf / 2. - 70., 36., "‹", Prev);
-        bottom(wf / 2. + 34., 36., "›", Next);
-        bottom(
-            wf - 130.,
-            124.,
-            if self.library.is_some() {
-                "Back to story"
-            } else {
-                "Library"
-            },
-            Library,
-        );
-        cv.text_mid(
-            Mono,
-            13.,
-            wf / 2.,
-            y + 26.,
-            &format!("{}/{}", page + 1, count),
-            white,
-        );
+        self.draw_footer(&mut cv, &mut zones, wf, hf, page, count);
         (cv, zones)
     }
 }
@@ -514,7 +529,9 @@ pub(super) fn act(state: &mut State, action: Action, output: usize) {
             d.launcher = None;
             d.menu_open = false;
             d.notifications.open = false;
-            d.reader = Some(Reader::new(m.name.clone()));
+            let mut reader = Reader::new(m);
+            reader.save();
+            d.reader = Some(reader);
             d.scrim_start =
                 (d.motion.enabled && state.loop_handle.is_some() && d.launch.viewport.is_some())
                     .then(Instant::now);
@@ -523,13 +540,15 @@ pub(super) fn act(state: &mut State, action: Action, output: usize) {
             d.reader = None;
             d.scrim_start = None
         }
-        Source => {
+        CopyLink | CopyStory => sharing::copy(d, &state.display_name, action),
+        Source | Email => {
             if let Some(r) = &d.reader {
-                let b = &shelf()[r.index];
-                let url = format!(
-                    "https://github.com/standardebooks/{}/blob/master/src/epub/text/{}",
-                    b.repo, b.file
-                );
+                let story = &shelf()[r.index];
+                let url = if action == Email {
+                    story.mailto()
+                } else {
+                    story.url()
+                };
                 d.reader = None;
                 d.scrim_start = None;
                 state.desk_run(&format!("xdg-open '{url}'"));
@@ -537,28 +556,32 @@ pub(super) fn act(state: &mut State, action: Action, output: usize) {
         }
         _ => {
             if let Some(r) = &mut d.reader {
-                r.change(action)
+                if r.change(action) {
+                    r.save();
+                }
             }
         }
     }
 }
 pub(super) fn key(state: &mut State, sym: u32) {
+    let Some(r) = desk_ref!(state).as_ref().and_then(|d| d.reader.as_ref()) else {
+        return;
+    };
+    let section = r.list.as_ref().map(|l| l.section);
     let action = match sym {
-        0xff1b => {
-            if desk!(state)
-                .as_ref()
-                .and_then(|d| d.reader.as_ref())
-                .is_some_and(|r| r.library.is_some())
-            {
-                Library
-            } else {
-                Close
-            }
-        }
+        0xff1b if section.is_some() || r.sharing => Back,
+        0xff1b => Close,
         0xff51 | 0xff52 | 0xff55 => Prev,
         0xff53 | 0xff54 | 0xff56 | SPACE => Next,
         0x64 | 0x44 => Dots,
-        0x6c | 0x4c => Library,
+        0x6c | 0x4c if section == Some(Library) => Back,
+        0x6c | 0x4c => Browse(Library),
+        0x68 | 0x48 if section == Some(Recent) => Back,
+        0x68 | 0x48 => Browse(Recent),
+        0x73 | 0x53 if section.is_some() => Sort,
+        0x73 | 0x53 => Share,
+        0x72 | 0x52 => ToggleRead,
+        0x30..=0x35 => Rate((sym - 0x30) as u8),
         0x74 | 0x54 => Theme,
         0x2b | 0x3d => More,
         0x2d => Less,
@@ -571,10 +594,13 @@ pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
     let r = d.reader.as_mut().unwrap();
     let m = &screens[d.placement.index(screens, Some(&r.output))];
     let (x, y, sw, sh) = m.rect;
-    let w = (sw - 16).clamp(424, 850);
-    let h = (sh - BAR - 10).clamp(270, 648);
+    let (w, h) = dimensions(m);
     let s = m.scale as f32;
-    let key = format!("reader:{w}:{h}:{s}:{}", r.rev);
+    r.hover = match &d.hover {
+        Some((layer, Act::Campfire(a))) if *layer == d.launch.id() => Some(*a),
+        _ => None,
+    };
+    let key = format!("reader:{w}:{h}:{s}:{}:{:?}", r.rev, r.hover);
     if d.launch_key != key {
         let (cv, zones) = r.draw(w, h, s);
         d.launch.show(host, &cv, w, h);
@@ -618,9 +644,174 @@ pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture() -> Reader {
+        Reader::from_prefs("test".into(), serde_json::json!({}), clock::At::now())
+    }
+
+    #[test]
+    fn history_imports_earlier_bookmarks_without_guessing_dates() {
+        let now = clock::At::now();
+        let mut prefs =
+            serde_json::json!({"last":shelf()[2].id, "date":now.date("iso"),"paper":true});
+        prefs[&shelf()[2].id] = 120.into();
+        prefs[&shelf()[5].id] = 45.into();
+        let mut r = Reader::from_prefs("test".into(), prefs, now);
+        assert_eq!((r.index, r.offset, r.recent.len()), (2, 120, 2));
+        assert_eq!(r.recent[1].date, "");
+        assert!(r.paper);
+        r.change(Read(5));
+        r.change(Rate(3));
+        r.change(ToggleRead);
+        r.change(Read(2));
+        r.change(Rate(5));
+        let mut r = Reader::from_prefs("test".into(), r.prefs, now);
+        assert_eq!(r.recent.iter().map(|v| v.index).collect::<Vec<_>>(), [2, 5]);
+        assert_eq!((r.rating(2), r.rating(5)), (5, 3));
+        assert!(r.finished(5));
+        r.change(Read(5));
+        assert_eq!(r.offset, 45);
+        r.change(Rate(3));
+        assert_eq!(r.rating(5), 0);
+        r.change(Rate(2));
+        r.change(Rate(0));
+        assert_eq!(r.rating(5), 0);
+        r.change(ToggleRead);
+        assert!(!r.finished(5));
+    }
+
+    #[test]
+    fn only_exact_legacy_last_page_bookmarks_count_as_read() {
+        let mut r = fixture();
+        r.read(0);
+        r.read(1);
+        for index in [0, 1] {
+            let b = &shelf()[index];
+            let pages = Reader::typeset(b, 625., 546., 1., 20, 153.);
+            let offset = pages.last().unwrap()[0].0;
+            assert!(offset > 1);
+            r.prefs[&b.id] = (offset - index).into();
+        }
+        r.import_completion(625., 546., 1.);
+        assert!(r.finished(0));
+        assert!(!r.finished(1));
+    }
+
+    #[test]
+    fn reading_filters_and_rating_order_are_independent() {
+        let mut r = fixture();
+        for (i, stars) in [(0, 5), (1, 1), (2, 4)] {
+            r.change(Read(i));
+            r.change(Rate(stars));
+            if i != 1 {
+                r.change(ToggleRead);
+            }
+        }
+        let order = |r: &Reader| {
+            r.list
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .map(|e| e.index)
+                .collect::<Vec<_>>()
+        };
+        r.change(Browse(Finished));
+        assert_eq!(order(&r), [2, 0]);
+        r.change(Sort);
+        assert_eq!(order(&r), [0, 2]);
+        r.change(Browse(Unread));
+        let unread = order(&r);
+        assert_eq!(unread.len(), shelf().len() - 2);
+        assert!(!unread.contains(&2) && !unread.contains(&0));
+        r.change(Browse(Library));
+        assert_eq!(order(&r)[..4], [0, 2, 1, 3]);
+        r.change(Sort);
+        assert_eq!(order(&r)[..4], [1, 2, 0, 3]);
+        r.change(Sort);
+        assert_eq!(order(&r)[..4], [0, 1, 2, 3]);
+        r.change(Browse(Recent));
+        assert_eq!(order(&r)[..3], [2, 1, 0]);
+    }
+
+    #[test]
+    fn reaching_last_page_marks_read_and_explicit_unread_survives_reopen() {
+        let mut r = fixture();
+        r.read(0);
+        r.draw(550, 410, 1.);
+        assert!(r.pages.len() > 1);
+        while r.page + 1 < r.pages.len() {
+            assert!(!r.finished(0));
+            r.change(Next);
+        }
+        assert!(r.finished(0));
+        let position = r.offset;
+        r.change(ToggleRead);
+        r.read(0);
+        r.draw(550, 410, 1.);
+        assert!(!r.finished(0));
+        assert_eq!(r.offset, position);
+    }
+
+    #[test]
+    fn share_copies_the_entire_credited_edition_and_protects_uri_delimiters() {
+        let story = shelf()
+            .iter()
+            .find(|b| b.title == "The Post" && b.author == "Anton Chekhov")
+            .unwrap();
+        assert_eq!(story.url(),"https://standardebooks.org/ebooks/anton-chekhov/short-fiction/constance-garnett/text/the-post");
+        let copied = story.full_text();
+        assert!(copied.contains("Constance Garnett") && copied.contains("Published 1887"));
+        assert!(
+            copied.contains(&story.body.replace('\n', "\n\n")) && copied.ends_with(&story.url())
+        );
+        let dates = include_str!("campfire/dates.tsv");
+        assert_eq!(dates.lines().count(), shelf().len());
+        for b in shelf() {
+            assert!(b
+                .date
+                .split_whitespace()
+                .last()
+                .unwrap()
+                .parse::<u16>()
+                .is_ok_and(|year| (1880..=1930).contains(&year)));
+            assert!(!b.byline().1.is_empty());
+            let uri = b.mailto();
+            assert_eq!(uri.matches('&').count(), 1);
+            assert!(uri.is_ascii() && !uri.contains(['\'', ' ', '#', '\n']));
+        }
+    }
+
+    #[test]
+    fn actions_do_not_overlap_at_compact_or_full_width() {
+        let mut r = fixture();
+        for (w, h, scale) in [
+            (424, 270, 1.),
+            (540, 395, 1.25),
+            (580, 648, 1.),
+            (850, 648, 1.),
+        ] {
+            for action in [Back, Share, Browse(Finished), Browse(Library)] {
+                r.change(action);
+                let (_, zones) = r.draw(w, h, scale);
+                for (i, &((x, y, dx, dy), a)) in zones.iter().enumerate() {
+                    assert!(x >= 0. && y >= 0. && x + dx <= w as f32 && y + dy <= h as f32);
+                    for &((x2, y2, dx2, dy2), b) in &zones[i + 1..] {
+                        assert!(
+                            x + dx <= x2 + 0.01
+                                || x2 + dx2 <= x + 0.01
+                                || y + dy <= y2
+                                || y2 + dy2 <= y,
+                            "{w}px: {a:?} overlaps {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn only_the_bottom_corners_are_rounded() {
-        let mut reader = Reader::new("test".into());
+        let mut reader = fixture();
         for scale in [1., 1.25, 2.] {
             let (cv, _) = reader.draw(850, 648, scale);
             let right = cv.w as usize - 1;
@@ -659,7 +850,7 @@ mod tests {
     }
     #[test]
     fn reflow_preserves_story_and_reading_position() {
-        let mut r = Reader::new("test".into());
+        let mut r = fixture();
         r.read(0);
         r.offset = 135;
         for size in [16, 20, 28] {
