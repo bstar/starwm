@@ -6,6 +6,6 @@
     "matches": ["https://music.apple.com/*"],
     "css": ["panel.css"],
     "js": ["panel.js"],
-    "run_at": "document_idle"
+    "run_at": "document_start"
   }]
 }

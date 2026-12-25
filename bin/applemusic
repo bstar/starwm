@@ -13,9 +13,11 @@ if [ -r "$installed" ] && [ ! -e "$profile/$hint" ]; then
     mkdir -p "$profile/WidevineCdm"
     cp "$installed" "$profile/$hint"
 fi
+url=https://music.apple.com/
+if [ "${1:-}" = --library ]; then url="${url}#pt-library"; fi
 browser=chromium
 if [ -x /usr/lib/chromium/chromium ]; then browser=/usr/lib/chromium/chromium; fi
 exec "$browser" --ozone-platform=wayland --user-data-dir="$profile" \
     --no-first-run --no-default-browser-check --disable-background-mode --force-dark-mode \
     --disable-extensions-except="$root/share/applemusic" \
-    --load-extension="$root/share/applemusic" --app=https://music.apple.com/
+    --load-extension="$root/share/applemusic" --app="$url"

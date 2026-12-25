@@ -51,11 +51,30 @@ try {
       check(header.inert)
       q('[data-tab=search]').click()
       check(location.hash==='#search')
-      let signed=false
-      q('.signin').onclick=()=>signed=true
-      q('.pt-sign').click()
-      check(signed && header.inert)
-      document.body.dataset.passed='yes'
+      let prompts=0
+      q('.signin').onclick=()=>prompts++
+      const playlists=q('[data-tab=playlists]'), recent=q('[data-tab=recent]')
+      check(q('.pt-sign').textContent==='Sign In')
+      for(const b of [q('.pt-sign'),playlists,recent]) b.click()
+      check(prompts===3 && header.inert)
+      q('.signin').remove()
+      q('nav').insertAdjacentHTML('beforeend','<a href="/us/library/recently-added">Recently Added</a><div class="navigation-items--playlists"><a href="#mix">Mix</a></div>')
+      queueMicrotask(()=>{
+        check(q('.pt-sign').textContent==='Signed in')
+        let routed=false
+        q('a[href*="recently-added"]').onclick=e=>{e.preventDefault();routed=true}
+        playlists.click()
+        check(!header.inert && playlists.getAttribute('aria-expanded')==='true')
+        q('a[href="#mix"]').click()
+        check(location.hash==='#mix' && header.inert)
+        recent.click()
+        check(routed && header.inert)
+        q('nav').insertAdjacentHTML('beforeend','<button class="signin">Sign In</button>')
+        queueMicrotask(()=>{
+          check(q('.pt-sign').textContent==='Sign In')
+          document.body.dataset.passed='yes'
+        })
+      })
     </script>`)
   for (const width of [360, 599, 900]) {
     const html = execFileSync('/usr/lib/chromium/chromium', [
