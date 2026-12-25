@@ -672,6 +672,7 @@ pub struct Desk {
     handles: [Option<(Layer, String, TabFade)>; 2],
     last_panel: [String; 2],
     /// The rails of the left edge and the right: what is drawn, and where a press lands.
+    rail_motion: [rail_order::Strip; 2],
     rail_dragged: bool,
     rail_over: Option<usize>,
     rail_fades: [TabFade; 2],
@@ -792,6 +793,7 @@ impl Desk {
             cursor_theme: cursors::Theme::load(),
             cursors: HashMap::new(),
             shots: shot::Shots::default(),
+            rail_motion: Default::default(),
             rail_dragged: false,
             rail_over: None,
             rail_fades: Default::default(),
@@ -929,7 +931,11 @@ fn rail_width(icons: usize) -> i32 {
 
 /// The rail of one edge, under what is docked there: an icon for each
 /// program, lit while the program is out.
+#[cfg(test)]
 fn draw_rail(badges: &badges::Library, p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool, height: i32) -> (Cv, Vec<Zone>) {
+    draw_rail_frame(&Default::default(), badges, p, s, w, edge, items, hover, sliding, height)
+}
+fn draw_rail_frame(frame: &rail_order::Frame, badges: &badges::Library, p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool, height: i32) -> (Cv, Vec<Zone>) {
     let (wf, h) = (w as f32, RAIL as f32);
     let mut cv = Cv::themed(w, height, s, p);
     if height == RAIL_STRIP {
@@ -946,8 +952,10 @@ fn draw_rail(badges: &badges::Library, p: &Palette, s: f32, w: i32, edge: ctl::E
     let left = edge == ctl::Edge::Left;
     let lift = 3.0;
     // From the screen's edge inward on the left; ending at it on the right.
-    let mut x = if left { 8.0 } else { wf - rail_width(items.len()) as f32 + 8.0 };
-    for (i, app, shown) in items {
+    let start = if left { 8.0 } else { wf - rail_width(items.len()) as f32 + 8.0 };
+    for n in frame.order(items.len()) {
+        let (i, app, shown) = &items[n];
+        let x = start + frame.position(n) * 38.;
         if hover == Some(Act::Handle(*i)) {
             cv.rrect(x, 5.0 - lift, 38.0, h - 9.0, 5.0, p.raise);
         }
@@ -966,8 +974,7 @@ fn draw_rail(badges: &badges::Library, p: &Palette, s: f32, w: i32, edge: ctl::E
             draw_icon(&mut cv, app, cx / scale, cy / scale, if *shown { p.fg } else { p.dim });
             cv.s = original;
         }
-        zones.push(((x, 0.0, 38.0, h), Act::Handle(*i)));
-        x += 38.0;
+        zones.push(((start + n as f32 * 38., 0.0, 38.0, h), Act::Handle(*i)));
     }
     (cv, zones)
 }
@@ -3501,6 +3508,7 @@ impl Ext for State {
             let allowed = d.panel_allowed(&self.screens, edge);
             let (layer, was, zones) = &mut d.rails[side];
             if !panels_enabled || !allowed || items.is_empty() {
+                d.rail_motion[side] = Default::default();
                 d.rail_fades[side] = TabFade::default();
                 if d.rail_over == Some(side) { d.rail_over = None; }
                 layer.hide();
@@ -3514,9 +3522,19 @@ impl Ext for State {
             let progress = d.rail_fades[side].sample(Instant::now(), d.panel_scope.tray_pinned(edge) || d.rail_over == Some(side),
                 d.motion.enabled && self.loop_handle.is_some());
             let (w, height) = rail_size(items.len(), progress as i32);
-            let key = format!("{s}|{w}|{height}|{items:?}|{hover:?}|{sliding}|{pal:?}");
+            let pressed = d.press.as_ref().filter(|(h, _)| *h == layer.id()).map(|(_, a)| *a);
+            let now = Instant::now();
+            let animate = d.motion.enabled && self.loop_handle.is_some();
+            let drag = pressed.filter(|_| d.rail_dragged).and_then(|act| {
+                let n = items.iter().position(|item| Act::Handle(item.0) == act)?;
+                let ((x, _, pitch, _), _) = zones.iter().find(|(_, a)| *a == act)?;
+                let pos = n as f32 + (host.pointer_at.0 as f32 - x) / pitch.max(1.) - 0.5;
+                Some((n, pos.clamp(0., (items.len() - 1) as f32)))
+            });
+            let frame = d.rail_motion[side].sample(now, items.iter().map(|i| i.1), drag, animate);
+            let key = format!("{s}|{w}|{height}|{frame:?}|{items:?}|{hover:?}|{sliding}|{pal:?}");
             if key != *was {
-                let (cv, at) = draw_rail(&d.badges, &pal, s, w, edge, &items, hover, sliding, height);
+                let (cv, at) = draw_rail_frame(&frame, &d.badges, &pal, s, w, edge, &items, hover, sliding, height);
                 layer.show(host, &cv, w, height);
                 (*zones, *was) = (at, key);
             }
@@ -3962,11 +3980,11 @@ impl Ext for State {
                     hover = zone_at(&d.rails[*side].2, px, py).map(|a| (id.clone(), a));
                     if let Some((surface, Act::Handle(from))) = &mut d.press {
                         if *surface == id && (d.rail_dragged || (px - self.host.pressed_at.0).abs() >= 5.) {
+                            d.rail_dragged = true;
+                            d.dirty = true;
                             if let Some((_, Act::Handle(to))) = &hover {
                                 if rail_order::slide(&mut d.docks, *from, *to) {
                                     *from = *to;
-                                    d.rail_dragged = true;
-                                    d.dirty = true;
                                 }
                             }
                         }

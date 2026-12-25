@@ -4,6 +4,79 @@ use super::*;
 use ctl::Rect;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
+#[derive(Clone, Copy)]
+pub(super) struct Transition {
+    pub(super) seconds: f32,
+    pub(super) curve: (f32, f32, f32),
+}
+
+// CSS cubic-bezier(x1, y1, x2, 1). Time is the x coordinate, not the
+// curve parameter. Bisection also handles the steep start of the slide.
+fn ease(time: f32, x1: f32, y1: f32, x2: f32) -> f32 {
+    if time <= 0. {
+        return 0.;
+    }
+    let cubic = |t: f32, a, b| {
+        let u = 1. - t;
+        3. * t * u * (u * a + t * b) + t * t * t
+    };
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..15 {
+        let t = (lo + hi) * 0.5;
+        if cubic(t, x1, x2) < time {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    cubic((lo + hi) * 0.5, y1, 1.)
+}
+
+#[derive(Default)]
+pub(super) struct Tween {
+    target: f32,
+    start: Option<(Instant, f32, Transition)>,
+}
+
+impl Tween {
+    pub(super) fn at(target: f32) -> Self {
+        Self { target, start: None }
+    }
+
+    pub(super) fn moving(&self) -> bool {
+        self.start.is_some()
+    }
+
+    pub(super) fn target(&self) -> f32 {
+        self.target
+    }
+
+    pub(super) fn sample(&mut self, now: Instant, target: f32, transition: Transition, animate: bool) -> f32 {
+        if !animate {
+            self.target = target;
+            self.start = None;
+            return target;
+        }
+        // Retarget from the current position, even during a reversal.
+        let mut value = self.target;
+        if let Some((at, from, running)) = self.start {
+            let elapsed = now.saturating_duration_since(at).as_secs_f32() / running.seconds;
+            if elapsed >= 1. {
+                self.start = None;
+            } else {
+                let (x1, y1, x2) = running.curve;
+                let t = ease(elapsed, x1, y1, x2);
+                value = from + (self.target - from) * t;
+            }
+        }
+        if self.target != target {
+            self.start = (value != target).then_some((now, value, transition));
+            self.target = target;
+        }
+        value
+    }
+}
+
 type Vector = [f64; 4];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -510,6 +583,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
     let fading = !stop && (d.buttons_moving || d.scrim_start.is_some()
         || d.handles.iter().flatten().any(|(_, _, fade)| fade.last.is_some())
         || d.panels.iter().any(|panel| panel.dock_motion.last.is_some() || panel.dock_highlights.moving())
+        || d.rail_motion.iter().any(rail_order::Strip::moving)
         || d.rail_fades.iter().any(|fade| fade.last.is_some()));
     if !a.active() && !fading && (stop || !d.notifications.animating()) {
         a.clock = None;
