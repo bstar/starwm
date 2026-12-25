@@ -79,6 +79,7 @@ type Zone = ((f32, f32, f32, f32), Act);
 enum Act {
     ExpandedDock(bool),
     Campfire(campfire::Action),
+    Ghost(ghost::Action),
     PanelMenu(pins::Source),
     PinDock(bool),
     ForcePanel(bool),
@@ -165,6 +166,7 @@ enum Hit {
     Bar(usize),
     Dock(usize),
     Menu,
+    LaunchNote(usize),
     Launcher,
     /// The handle of a docked program.
     Handle(usize),
@@ -446,6 +448,7 @@ struct Panel {
     dock: Layer,
     dock_key: String,
     dock_zones: Vec<Zone>,
+    launch_note: ghost::Note,
     dock_w: i32,
     dock_motion: TabFade,
     dock_highlights: expanded_dock::Highlights,
@@ -462,6 +465,7 @@ impl Panel {
             dock: Layer::new(host),
             dock_key: String::new(),
             dock_zones: Vec::new(),
+            launch_note: ghost::Note::new(host),
             dock_w: 0,
             dock_motion: TabFade::default(),
             dock_highlights: Default::default(),
@@ -722,6 +726,7 @@ pub struct Desk {
     rainbow_phase: Option<(border::Cycle, u16)>,
     /// The launcher, while it is up.
     placement: placement::Placement,
+    ghost: ghost::Tracker,
     recovery: recovery::Recovery,
     launcher: Option<launcher::Launcher>,
     reader: Option<campfire::Reader>,
@@ -826,6 +831,7 @@ impl Desk {
             buttons_moving: false,
             rainbow_phase: None,
             placement: Default::default(),
+            ghost: Default::default(),
             recovery: Default::default(),
             launcher: None,
             reader: None,
@@ -1489,6 +1495,7 @@ fn draw_bar(p: &Palette, s: f32, w: i32, b: &Bar) -> (Cv, Vec<Zone>) {
 }
 
 struct Entry {
+    launch: Option<ghost::Tab>,
     app: String,
     slot: char,
     title: String,
@@ -1752,6 +1759,7 @@ mod border;
 mod expanded_dock;
 mod fireflies;
 mod campfire;
+mod ghost;
 mod navigation;
 mod notifications;
 mod monitor;
@@ -1791,8 +1799,8 @@ trait Ext {
     fn desk_button(&mut self, button: u32, pressed: bool) -> bool;
     fn desk_act(&mut self, act: Act, layer: &HostId);
     fn desk_clock(&mut self, key: &str, value: &str);
-    fn desk_run(&mut self, command: &str) { self.desk_spawn(command, None); }
-    fn desk_spawn(&mut self, command: &str, panel: Option<String>);
+    fn desk_run(&mut self, command: &str) { self.desk_spawn(command, None, None); }
+    fn desk_spawn(&mut self, command: &str, panel: Option<String>, launch: Option<ghost::Request>);
     fn desk_key(&mut self, key: Key);
     fn desk_takes(&mut self, code: u32, sym: u32, pressed: bool, held: bool) -> Option<Key>;
     fn desk_show(&mut self, surface: &WlSurface);
@@ -2335,7 +2343,7 @@ impl Ext for State {
                         w.shell.kept.insert("dock".into(), name.clone());
                     }
                 } else if !self.windows.iter().any(|w| docked(&w.shell) == Some(&name)) {
-                    self.desk_spawn(&run, Some(name));
+                    self.desk_spawn(&run, Some(name), None);
                 }
                 Ok(said)
             }
@@ -2381,7 +2389,7 @@ impl Ext for State {
                     if !ticking { self.slide_run(); }
                 }
                 if k.shown && !running && !k.run.is_empty() {
-                    self.desk_spawn(&k.run, Some(k.app.clone()));
+                    self.desk_spawn(&k.run, Some(k.app.clone()), None);
                 }
                 self.docks_settle();
                 self.desk_hide();
@@ -2822,6 +2830,7 @@ impl Ext for State {
         notifications::tick(self);
         let Some(d) = &mut desk!(self) else { return };
         campfire::tick(d);
+        ghost::tick(d);
         if d.pictures.poll(&mut d.themes) {
             d.views.ground.clear();
             d.ground = None;
@@ -2855,7 +2864,7 @@ impl Ext for State {
             d.dock_start = false;
             let runs: Vec<_> = d.docks.iter().filter(|k| k.shown && !k.run.is_empty() && !self.windows.iter().any(|w| docked(&w.shell) == Some(&k.app))).map(|k| (k.app.clone(), k.run.clone())).collect();
             for (app, run) in runs {
-                self.desk_spawn(&run, Some(app));
+                self.desk_spawn(&run, Some(app), None);
             }
         }
         // Those waiting for a window: it is there, or their time is up.
@@ -3024,6 +3033,7 @@ impl Ext for State {
         }
         let pal = looks[dock].1;
         let focus = self.keyboard.current_focus().filter(|f| f.is_alive());
+        d.ghost.focus(focus.as_ref());
 
         // Which windows are away, and which one is told it is in focus.
         let mut changed = Vec::new();
@@ -3082,10 +3092,12 @@ impl Ext for State {
             let drawn = self.mirrors.get(&id).is_some_and(|m| m.size.0 > 0 && m.size.1 > 0);
             let selected = period.is_none() && !fixed && !w.shell.hidden && drawn && !dock_selected[output];
             dock_selected[output] |= selected;
-            if !fixed && (w.shell.pinned || d.views.visible(w.shell.workspace)) {
+            if !fixed && (w.shell.pinned || d.views.visible(w.shell.workspace))
+                && (drawn || w.shell.seen.is_some() || !d.ghost.pending(self, surface)) {
                 let app = app_of(surface);
                 if let Some(shell)=d.panels[output].shell.as_mut().filter(|_|period.is_some()){shell.cache_icon(&app);}
                 entries[output].push(Entry {
+                    launch: None,
                     app, slot: w.shell.slot, title: if title.is_empty() { "Untitled".into() } else { title.clone() },
                     focused: if period.is_some() { active } else { selected }, minimized: w.shell.minimized,
                 });
@@ -3395,6 +3407,7 @@ impl Ext for State {
                 clock_menu: i == d.menu_output && d.menu_open && d.menu_kind == Act::Clock,
             };
             if let Some(sc) = period {
+                panel.launch_note.hide();
                 panel.dock_highlights = Default::default();
                 let mut shell = panel.shell.take().filter(|v|v.id==sc.id).unwrap_or_else(||themes::Shell::new(sc.id));
                 let hot = hover.or_else(||on(&d.hover,&panel.dock));
@@ -3420,9 +3433,11 @@ impl Ext for State {
             let pins = pins::launchers(&d.shortcuts, &d.docks);
             let launch: Vec<_> = pins.iter().map(|(_, name)| name.clone()).collect();
             let (start, available) = if i == dock { span } else { (sx, sw) };
+            d.ghost.append(entries, &screen.name, Instant::now(), d.motion.enabled);
             let mut key = format!("{expanded}|{progress}|{workspace}|{available}|{s}|{recorder}|{hover:?}|{pressed:?}|{}|{launch:?}", pal.acc ^ pal.panel ^ pal.fg);
             for e in entries.iter() {
                 key.push_str(&format!("|{}{}{}{:?}{:?}", e.slot, e.focused, e.minimized, e.app, e.title));
+                if let Some(tab) = e.launch { key.push_str(&format!("|{tab:?}")); }
             }
             let local = |act| match act {
                 Some(Act::Launch(index)) => pins.iter().position(|p| p.0 == index).map(Act::Launch),
@@ -3453,6 +3468,8 @@ impl Ext for State {
             let dx = start + (available - panel.dock_w).max(0) / 2;
             let dy = sy + sh - DOCK - DOCK_GAP - growth;
             panel.dock.put(dx, dy);
+            let hover = on(&d.hover, &panel.launch_note.layer);
+            panel.launch_note.sync(host, &d.ghost, &panel.dock_zones, (dx, dy), screen, &pal, hover);
             if recorder {
                 let [x, y, width, height] = RECORDER;
                 recorder_bounds = Some([dx + x, dy + y + growth, width, height]);
@@ -3750,6 +3767,8 @@ impl Ext for State {
                 order.push((panel.bar.sub.clone(), panel.bar.surface.clone()));
             }
             order.push((panel.dock.sub.clone(), panel.dock.surface.clone()));
+            let note = &panel.launch_note.layer;
+            if note.mapped { order.push((note.sub.clone(), note.surface.clone())); }
         }
         // Keep the narrow resize grip above the dock window so it can receive
         // pointer input at the seam between adjacent side panels.
@@ -3783,6 +3802,9 @@ impl Ext for State {
             }
             d.hits.insert(panel.bar.id(), Hit::Bar(i));
             d.hits.insert(panel.dock.id(), Hit::Dock(i));
+            if panel.launch_note.layer.mapped {
+                d.hits.insert(panel.launch_note.layer.id(), Hit::LaunchNote(i));
+            }
         }
         for (side, rail) in d.rails.iter().enumerate() {
             d.hits.insert(rail.0.id(), Hit::Rail(side));
@@ -3876,6 +3898,11 @@ impl Ext for State {
                     let action = zone_at(&d.panels[*i].bar_zones, px, py);
                     hover = action.map(|a| (id, a));
                     shape = Some(bar_cursor(action));
+                }
+                Some(Hit::LaunchNote(i)) => {
+                    self.active = *i;
+                    hover = zone_at(&d.panels[*i].launch_note.zones, px, py).map(|a| (id, a));
+                    shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Dock(i)) => {
                     self.active = *i;
@@ -4226,6 +4253,7 @@ impl Ext for State {
             if d.menu.id()==*layer && matches!(act,Act::Window(_)|Act::Workspace(_)|Act::Help|Act::QuitFront|Act::HideFront|Act::ShowDesktop|Act::Trash) {d.menu_open=false;d.dirty=true;}
         }
         match (act, window) {
+            (Act::Ghost(action), _) => ghost::act(self, action),
             (Act::Campfire(action), _) => {
                 let output = desk!(self).as_ref().and_then(|d| d.panels.iter().position(|p| p.bar.id() == *layer)).unwrap_or(self.active);
                 campfire::act(self,action,output);
@@ -4418,8 +4446,9 @@ impl Ext for State {
                 }
             }
             (Act::Launch(i), _) => {
-                if let Some(command) = desk!(self).as_ref().and_then(|d| d.shortcuts.get(i)).map(|s| s.command.clone()) {
-                    self.desk_run(&command);
+                if let Some(pin) = desk!(self).as_ref().and_then(|d| d.shortcuts.get(i)).cloned() {
+                    let launch = ghost::Request { app: pin.app, label: pin.label, class: String::new() };
+                    self.desk_spawn(&pin.command, None, Some(launch));
                 }
             }
             (Act::Shortcut(n),_) => {
@@ -4607,7 +4636,7 @@ impl Ext for State {
     }
 
     /// Start a program on this desktop, by a shell command.
-    fn desk_spawn(&mut self, command: &str, panel: Option<String>) {
+    fn desk_spawn(&mut self, command: &str, panel: Option<String>, launch: Option<ghost::Request>) {
         use std::os::unix::process::CommandExt;
         let command = if starwm::config::port() { viewer_command(command, on_path) } else { command };
         let output = desk!(self).as_mut().and_then(|d| {
@@ -4618,8 +4647,12 @@ impl Ext for State {
         reveal::launch(self, command, output);
         // A separate process group lets a slow-starting client keep its
         // initiating connector even when another program opens first.
-        let started = starwm::wl::deskhost::client_command("sh", &self.display_name)
-            .arg("-c")
+        let mut shell = starwm::wl::deskhost::client_command("sh", &self.display_name);
+        if let Some(request) = launch.filter(|_| desk_ref!(self).as_ref().is_some_and(|d| d.look(d.views.on(output)).0.is_none())) {
+            ghost::start(self, shell, command, connector, request);
+            return;
+        }
+        let started = shell.arg("-c")
             .arg(format!("( {command} ) </dev/null >/dev/null 2>&1 &"))
             .process_group(0)
             .spawn();
@@ -4841,9 +4874,18 @@ impl Ext for State {
         }
         match item.go {
             launcher::Go::Logout => unreachable!(),
-            launcher::Go::Exec { command, terminal: true } => self.desk_terminal(Some(&command)),
-            launcher::Go::Exec { command, .. } | launcher::Go::Shell(command) => self.desk_run(&command),
-            launcher::Go::Terminal => self.desk_terminal(None),
+            launcher::Go::Exec { command, terminal } => {
+                let class = l.program(i).map(|a| a.startup_class.clone()).unwrap_or_default();
+                let launch = ghost::Request { app: item.id, label: item.name, class };
+                let line = if terminal { viewer_terminal(d.cfg.terminal.as_deref(), Some(&command)) } else { command };
+                self.desk_spawn(&line, None, Some(launch));
+            }
+            launcher::Go::Shell(command) => self.desk_run(&command),
+            launcher::Go::Terminal => {
+                let line = viewer_terminal(d.cfg.terminal.as_deref(), None);
+                let launch = ghost::Request { app: "terminal".into(), label: item.name, class: String::new() };
+                self.desk_spawn(&line, None, Some(launch));
+            }
             launcher::Go::Window(slot) => self.desk_key(Key::Slot(slot)),
             launcher::Go::Workspace(n) => self.desk_workspace(n),
             launcher::Go::Variant(v) => self.desk_act(Act::Variant(v), &layer),
@@ -5121,6 +5163,9 @@ impl Ext for State {
                 self.windows[i].shell.kept.insert("opening-output".into(), name);
             } else if seen.is_some() && self.windows[i].shell.kept.contains_key("opening-output") {
                 placement::mapped(self, i);
+            }
+            if seen.is_some() && self.windows[i].shell.seen.is_none() {
+                ghost::mapped(self, surface);
             }
             self.windows[i].shell.seen = seen;
             self.desk_mark();
@@ -5753,7 +5798,7 @@ mod tests {
         assert_eq!(rail.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Handle(0), Act::Handle(1)]);
         // The workspace in use is the accent's.
         assert!(lit(&cv, p.acc) > 1000);
-        let entries = [Entry { app: String::new(), slot: 'A', title: "Terminal".into(), focused: true, minimized: false }, Entry { app: String::new(), slot: 'C', title: "Notes".into(), focused: false, minimized: true }];
+        let entries = [Entry { launch: None, app: String::new(), slot: 'A', title: "Terminal".into(), focused: true, minimized: false }, Entry { launch: None, app: String::new(), slot: 'C', title: "Notes".into(), focused: false, minimized: true }];
         let (_, w, zones) = expanded_dock::draw(&p, 1.0, 1280, false, 0., false, &["FILES".to_string()], &Default::default(), &entries, None, None, &Default::default());
         assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Run, Act::Launch(0), Act::Window('A'), Act::Window('C'), Act::ExpandedDock(true)]);
         assert!(zones.last().is_some_and(|z| z.0 .0 + z.0 .2 <= w as f32));

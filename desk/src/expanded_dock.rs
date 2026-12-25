@@ -48,6 +48,7 @@ pub(super) fn toggle(cv: &mut Cv, x: f32, y: f32, progress: f32, ink: u32) {
 }
 
 mod glide;
+mod launch;
 mod symbols;
 pub(super) use glide::Highlights;
 use symbols::Symbol;
@@ -274,6 +275,12 @@ pub(super) fn draw(
     }
 
     for e in entries {
+        if let Some(tab) = e.launch {
+            launch::draw(&mut cv, p, e, tab, x, cell, cy);
+            zones.push(((x, 0., cell, h), Act::Ghost(ghost::Action::Details(tab.id))));
+            x += cell;
+            continue;
+        }
         let act = Act::Window(e.slot);
         let mid = x + cell / 2.;
         let (over, active) = frame.level(act);
@@ -325,7 +332,7 @@ pub(super) fn draw(
         } else {
             let duplicate = entries
                 .iter()
-                .any(|other| other.slot != e.slot && other.app == e.app);
+                .any(|other| other.launch.is_none() && other.slot != e.slot && other.app == e.app);
             let title = if duplicate {
                 &e.title
             } else {
@@ -369,6 +376,7 @@ mod tests {
         let mut icons = PinIcons::new();
         icons.insert("ART".into(), starwm::canvas::Image::new(48, 48, 0xffc941a4));
         let windows = [Entry {
+            launch: None,
             app: "starfold".into(),
             slot: 'A',
             title: "Files".into(),
@@ -422,6 +430,7 @@ mod tests {
         assert!(crossing.level(pin).0 > 0.);
         assert!(crossing.level(win).0 > 0.);
         let windows = [Entry {
+            launch: None,
             app: "starflux".into(),
             slot: 'B',
             title: "Project".into(),
@@ -518,6 +527,7 @@ mod tests {
     fn every_window_keeps_a_target_on_narrow_and_scaled_outputs() {
         let windows: Vec<_> = ('A'..='Z')
             .map(|slot| Entry {
+                launch: None,
                 app: String::new(),
                 slot,
                 title: "Library".into(),

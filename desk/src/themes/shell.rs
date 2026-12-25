@@ -674,6 +674,7 @@ mod tests {
             clock_menu: false,
         };
         let entries = [Entry {
+            launch: None,
             app: String::new(),
             slot: 'A',
             title: "Editor".into(),

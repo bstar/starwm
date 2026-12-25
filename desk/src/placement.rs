@@ -72,16 +72,20 @@ pub(super) fn adopt(state: &State, shell: &mut Shell) -> (i32, i32) {
     (screen.rect.0, screen.rect.1)
 }
 
-pub(super) fn prepare(state: &mut State, i: usize) -> Option<String> {
-    let surface = state.windows[i].toplevel.wl_surface().clone();
-    let group = surface
+pub(super) fn process_group(state: &State, surface: &WlSurface) -> Option<i32> {
+    surface
         .client()
         .and_then(|c| c.get_credentials(&state.dh).ok())
         .and_then(|c| {
             // Only a placement hint. Never use a process group for authorization.
             let id = unsafe { libc::getpgid(c.pid) };
             (id > 0).then_some(id)
-        });
+        })
+}
+
+pub(super) fn prepare(state: &mut State, i: usize) -> Option<String> {
+    let surface = state.windows[i].toplevel.wl_surface().clone();
+    let group = process_group(state, &surface);
     let launch = group.and_then(|g| desk!(state).as_mut()?.placement.take(g));
     let (name, panel) = launch?;
     let d = desk_ref!(state).as_ref()?;

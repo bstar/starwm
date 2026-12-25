@@ -387,7 +387,7 @@ pub(crate) fn render_premultiplied(state: &State, d: &Desk, area: Rect, only: Op
         for l in d
             .panels
             .iter()
-            .flat_map(|p| [&p.bar, &p.dock])
+            .flat_map(|p| [&p.bar, &p.dock, &p.launch_note.layer])
             .chain(d.panels.iter().filter_map(|p| p.shell.as_ref()).flat_map(|shell| shell.objects.iter().map(|(layer, _)| layer)))
             .chain(d.fireflies.layers())
             .chain(d.rails.iter().map(|r| &r.0))
