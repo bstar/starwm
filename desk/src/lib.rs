@@ -80,6 +80,7 @@ enum Act {
     ExpandedDock(bool),
     Campfire(campfire::Action),
     Ghost(ghost::Action),
+    Badge(badges::Action),
     PanelMenu(pins::Source),
     PinDock(bool),
     ForcePanel(bool),
@@ -686,6 +687,7 @@ pub struct Desk {
     menu_open: bool,
     /// Which top-bar control owns the shared dropdown.
     menu_kind: Act,
+    badges: badges::Library,
     panel_target: Option<pins::Target>,
     menu_scope: workspaces::Scope,
     stats: monitor::Stats,
@@ -799,6 +801,7 @@ impl Desk {
             menu_zones: Vec::new(),
             menu_open: false,
             menu_kind: Act::Menu,
+            badges: badges::Library::load(),
             panel_target: None,
             menu_scope: workspaces::Scope::Current,
             stats: monitor::Stats::start(),
@@ -923,7 +926,7 @@ fn rail_width(icons: usize) -> i32 {
 
 /// The rail of one edge, under what is docked there: an icon for each
 /// program, lit while the program is out.
-fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool, height: i32) -> (Cv, Vec<Zone>) {
+fn draw_rail(badges: &badges::Library, p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str, bool)], hover: Option<Act>, sliding: bool, height: i32) -> (Cv, Vec<Zone>) {
     let (wf, h) = (w as f32, RAIL as f32);
     let mut cv = Cv::themed(w, height, s, p);
     if height == RAIL_STRIP {
@@ -949,7 +952,11 @@ fn draw_rail(p: &Palette, s: f32, w: i32, edge: ctl::Edge, items: &[(usize, &str
             // Keep selection clear of the panel focus border above.
             cv.rrect(x + 10.0, h - 4.0 - lift, 18.0, 2.0, 1.0, p.acc);
         }
-        draw_icon(&mut cv, app, x + 19.0, h / 2.0 - 1.0 - lift, if *shown { p.fg } else { p.dim });
+        if let Some(badge) = badges.get(app) {
+            badge.paint(&mut cv, x + 19., h / 2. - 1. - lift, 20.);
+        } else {
+            draw_icon(&mut cv, app, x + 19.0, h / 2.0 - 1.0 - lift, if *shown { p.fg } else { p.dim });
+        }
         zones.push(((x, 0.0, 38.0, h), Act::Handle(*i)));
         x += 38.0;
     }
@@ -1753,6 +1760,7 @@ macro_rules! desk_ref {
 }
 
 mod shot;
+mod badges;
 mod pins;
 mod panel_scope;
 mod border;
@@ -3499,7 +3507,7 @@ impl Ext for State {
             let (w, height) = rail_size(items.len(), progress as i32);
             let key = format!("{s}|{w}|{height}|{items:?}|{hover:?}|{sliding}|{pal:?}");
             if key != *was {
-                let (cv, at) = draw_rail(&pal, s, w, edge, &items, hover, sliding, height);
+                let (cv, at) = draw_rail(&d.badges, &pal, s, w, edge, &items, hover, sliding, height);
                 layer.show(host, &cv, w, height);
                 (*zones, *was) = (at, key);
             }
@@ -4169,6 +4177,7 @@ impl Ext for State {
                     }),
                     _ => None,
                 };
+                d.badges.edit = None;
                 d.menu_kind = Act::PanelMenu(source);
                 d.menu_output = output;
                 d.menu_key.clear();
@@ -4428,6 +4437,7 @@ impl Ext for State {
                     d.dirty = true;
                 }
             }
+            (Act::Badge(action), _) => badges::act(desk!(self).as_mut().unwrap(), action),
             (Act::PinDock(pin), _) => pins::change(self, pin),
             (Act::ForcePanel(_), _) => {
                 let Some(d) = desk!(self).as_mut() else { return };
@@ -4920,6 +4930,12 @@ impl Ext for State {
         if !pressed {
             d.held += 1;
             return d.keys.remove(&code).then_some(Key::Release);
+        }
+        if d.menu_open && matches!(d.menu_kind, Act::PanelMenu(pins::Source::Rail(_)))
+            && d.badges.edit.is_some() && !modifier(sym) {
+            d.keys.insert(code);
+            badges::key(d, sym);
+            return Some(Key::Release);
         }
         if d.reader.is_some() && !modifier(sym) {
             d.keys.insert(code);
@@ -5592,7 +5608,7 @@ mod tests {
         for p in palette::PALETTES.iter() {
             for edge in [ctl::Edge::Left, ctl::Edge::Right] {
                 let (w, h) = rail_size(3, 0);
-                let (cv, _) = draw_rail(p, 1., w, edge, &[], None, false, h);
+                let (cv, _) = draw_rail(&Default::default(), p, 1., w, edge, &[], None, false, h);
                 let strip = (w * (h - 3)) as usize;
                 assert!(cv.px[..strip].iter().all(|&pixel| pixel == 0));
                 assert!(cv.px[strip..].iter().all(|&pixel| pixel == p.acc));
@@ -5607,7 +5623,7 @@ mod tests {
             for progress in 0..=112 {
                 let (w, height) = rail_size(1, progress);
                 assert!(w >= 76 && height >= 7);
-                let (cv, zones) = draw_rail(&p, 1., w, edge, &[(0, "starfold", true)], None, false, height);
+                let (cv, zones) = draw_rail(&Default::default(), &p, 1., w, edge, &[(0, "starfold", true)], None, false, height);
                 assert_eq!(cv.h as i32, height);
                 assert_eq!(zones.is_empty(), height == RAIL_STRIP);
                 if height == RAIL_STRIP {
@@ -5625,7 +5641,7 @@ mod tests {
         let p = palette::PALETTES[0];
         for (edge, x) in [(ctl::Edge::Left, 239), (ctl::Edge::Right, 0)] {
             for sliding in [false, true] {
-                let (cv, _) = draw_rail(&p, 1., 240, edge, &[(0, "staramp", false)], None, sliding, RAIL);
+                let (cv, _) = draw_rail(&Default::default(), &p, 1., 240, edge, &[(0, "staramp", false)], None, sliding, RAIL);
                 for y in 1..RAIL as usize {
                     assert_eq!(cv.px[y * 240 + x], if sliding { p.panel } else { p.line });
                 }
@@ -5814,7 +5830,7 @@ mod tests {
         assert_eq!(zone_at(&zones, 640.0, 18.0), Some(Act::Campfire(campfire::Action::Open)));
         assert!(!zones.iter().any(|z| matches!(z.1, Act::Handle(_))));
         let items = [(0, "staramp", true), (1, "btop", false)];
-        let (_, rail) = draw_rail(&p, 2.0, 240, ctl::Edge::Left, &items, None, false, RAIL);
+        let (_, rail) = draw_rail(&Default::default(), &p, 2.0, 240, ctl::Edge::Left, &items, None, false, RAIL);
         assert_eq!(rail.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Handle(0), Act::Handle(1)]);
         // The workspace in use is the accent's.
         assert!(lit(&cv, p.acc) > 1000);

@@ -115,6 +115,11 @@ pub(super) fn header_menu_y(click: i32, height: i32, top: i32, bottom: i32) -> i
 }
 
 pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
+    if matches!(source, Source::Rail(_)) {
+        if let Some(picker) = &d.badges.edit {
+            return picker.draw(palette, scale, hover);
+        }
+    }
     let mut sections = Vec::new();
     if let (Source::Title(_) | Source::Window(_) | Source::Pin(_) | Source::Program(_), Some(target)) = (source, &d.panel_target) {
         if let Some(error) = &target.error {
@@ -131,6 +136,9 @@ pub(super) fn menu(d: &Desk, palette: &Palette, source: Source, scale: f32, hove
         Source::Rail(i) => d.docks.get(i),
         _ => None,
     };
+    if panel.is_some() {
+        sections.push(("APPEARANCE", vec![("Change icon…".into(), false, Act::Badge(badges::Action::Open))]));
+    }
     let mut rows = Vec::new();
     for (edge, name) in [(Edge::Left, "Move to left panel"), (Edge::Right, "Move to right panel")] {
         if !matches!(source, Source::Side(_) | Source::Tray(_)) && !panel.is_some_and(|k| k.edge == edge) {
