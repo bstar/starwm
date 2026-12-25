@@ -28,11 +28,11 @@ impl Symbol {
             "google-chrome" | "google-chrome-stable" => (Browser, "Chrome"),
             "firefox" | "org.mozilla.firefox" => (Browser, "Firefox"),
             "zen" | "app.zen_browser.zen" => (Browser, "Zen"),
-            "starflux" | "starflux-native" | "flux" => (Code, "STAR/Flux"),
+            "starflux" | "starflux-native" | "flux" => (Terminal, "STAR/Flux"),
             "code" | "code-oss" => (Code, "Code"),
             "notes" | "org.gnome.texteditor" => (Note, "Notes"),
             "studio" => (Photo, "Studio"),
-            "starport" => (Terminal, "STAR/Port"),
+            "starport" => (Code, "STAR/Port"),
             "term" | "terminal" | "foot" | "kitty" | "alacritty" | "com.mitchellh.ghostty" => {
                 (Terminal, "Terminal")
             }
@@ -169,5 +169,20 @@ impl Symbol {
             .map(|&(x, y, u, v)| (at(x, y), at(u, v)))
             .collect();
         cv.stroke(&segments, 1.75 * k, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Symbol;
+
+    #[test]
+    fn flux_uses_the_prompt_and_port_uses_brackets() {
+        for app in ["starflux", "starflux-native", "flux", "starwm.dock.starflux"] {
+            assert!(Symbol::identify(app) == (Symbol::Terminal, Some("STAR/Flux")));
+        }
+        for app in ["starport", "starport.desktop", "starwm.dock.starport"] {
+            assert!(Symbol::identify(app) == (Symbol::Code, Some("STAR/Port")));
+        }
     }
 }
