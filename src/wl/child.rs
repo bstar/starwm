@@ -44,6 +44,9 @@ pub fn client_command(program: &str, display: &str) -> std::process::Command {
     let mut child = std::process::Command::new(program);
     // An inherited Wayland fd takes precedence over the selected socket name.
     child.env("WAYLAND_DISPLAY", display).env_remove("WAYLAND_SOCKET").env_remove("DISPLAY");
+    if let Some(x) = super::satellite::display_for(display) {
+        child.env("DISPLAY", x).env_remove("XAUTHORITY");
+    }
     if crate::config::port() {
         // Chromium forwards launches to the process owning its profile,
         // even when that process is connected to another Wayland display.

@@ -261,15 +261,21 @@ fn start_x(state: &mut State) {
 
 /// Tell the user's services where the session is, so the desktop portal,
 /// notifications and the like reach it.
-pub fn announce(socket: &str, x: bool) {
+pub fn announce(socket: &str, x: Option<&str>) {
     let mut vars = vec!["XCURSOR_THEME", "XCURSOR_SIZE", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP"];
-    if x {
+    let command = |program: &str| {
+        let mut cmd = Command::new(program);
+        cmd.env("WAYLAND_DISPLAY", socket);
+        if let Some(display) = x { cmd.env("DISPLAY", display); }
+        cmd
+    };
+    if x.is_some() {
         vars.push("DISPLAY");
     }
     if crate::config::on_path("dbus-update-activation-environment") {
-        let _ = Command::new("dbus-update-activation-environment").env("WAYLAND_DISPLAY", socket).arg("--systemd").args(&vars).status();
+        let _ = command("dbus-update-activation-environment").arg("--systemd").args(&vars).status();
     } else if crate::config::on_path("systemctl") {
-        let _ = Command::new("systemctl").env("WAYLAND_DISPLAY", socket).args(["--user", "import-environment"]).args(&vars).status();
+        let _ = command("systemctl").args(["--user", "import-environment"]).args(&vars).status();
     }
 }
 
@@ -439,7 +445,7 @@ pub fn run(args: &[String]) -> Res<()> {
 
         start_x(&mut state);
         if !windowed {
-            announce(&socket_name, state.x_display.is_some());
+            announce(&socket_name, state.x_display.as_deref());
         }
         autostart(&socket_name, state.x_display.as_deref());
         if !command.is_empty() {

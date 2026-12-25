@@ -82,6 +82,7 @@ use wayland_protocols::xdg::decoration::zv1::client::{
 pub use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 mod child;
+mod satellite;
 pub mod deskhost;
 pub mod outputs;
 mod presentation;
@@ -2463,8 +2464,10 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
         }
         Err(e) => eprintln!("starwm: {}: {e}", at.display()),
     }
+    let mut satellite = native.then(|| satellite::Service::open(&name)).flatten();
+    let x_display = satellite.as_ref().map(|service| service.display.as_str());
     if native {
-        crate::session::announce(&name, false);
+        crate::session::announce(&name, x_display);
     } else if !port {
         crate::clipboard::spawn_between(&name);
     }
@@ -2472,7 +2475,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
         crate::session::desktop::start_portal(portal, &name);
     }
     if autostart {
-        crate::session::autostart(&name, None);
+        crate::session::autostart(&name, x_display);
     }
     let mut child = child::initial_child(command, &name)?;
     let stats = std::env::var_os("STARWM_WL_STATS").is_some();
@@ -2488,6 +2491,7 @@ pub fn run_on(command: &[String], link: Option<crate::session::desktop::Link>) -
         state.unhold();
         state.release_constraints();
         state.scheme_tick();
+        if let Some(service) = &mut satellite { service.tick(); }
         state.desk_tick();
         state.desk_sync();
         state.update_idle();
