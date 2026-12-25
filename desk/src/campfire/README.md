@@ -29,8 +29,8 @@ Each row of `dates.tsv` pairs a stable edition and chapter ID with the date
 label shown in the reader. **Written** is a documented composition year.
 **Published** is a publication year in the original language, which can be
 later. **Circa** is approximate and **Written by** gives an upper bound.
-The dates in History and Daily refer to opening a story and its appearance
-in Campfire, respectively.
+History shows the latest opening date for a visited story and the issue
+date for a missed story. Daily always shows the issue date.
 
 * The [Kate Chopin International Society’s chronology](https://www.katechopin.org/kate-chopins-short-stories-composition-publication-dates/)
   documents the writing dates, including alternate titles for *The Dream
@@ -70,6 +70,9 @@ back to its first page and keeps your rating and read status. The stars
 and **Share** apply to the story you just left. **History** and **Library**
 stay available while you wait.
 
-The next story opens at local midnight if the fireside is visible. Reading
-and browsing continue uninterrupted. With desktop animations disabled,
+At local midnight Campfire switches to the new daily story, including
+when the reader is open. An open list refreshes in place. History includes
+missed days in the current rotation even when the desktop was offline.
+**Unread** means there is no saved progress. **Incomplete** means you can
+open the story to pick up at your bookmark. With desktop animations disabled,
 the fire stays still and the countdown updates by the minute.

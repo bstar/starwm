@@ -108,6 +108,7 @@ pub(super) struct Reader {
     output: String,
     index: usize,
     today: usize,
+    local_day: clock::At,
     offset: usize,
     layout: Option<(usize, i32, i32, i32, u32)>,
     pages: Vec<Vec<(usize, String, f32)>>,
@@ -146,12 +147,14 @@ impl Reader {
             .filter(|p: &serde_json::Value| p.is_object())
             .unwrap_or_else(|| serde_json::json!({}));
         let legacy = !prefs["history"].is_array();
-        let mut reader = Self::from_prefs(m.name.clone(), prefs, clock::At::now());
+        let now = clock::At::now();
+        let same_day = prefs["date"] == now.date("iso");
+        let mut reader = Self::from_prefs(m.name.clone(), prefs, now);
         if legacy {
             let (w, h) = dimensions(m);
             reader.import_completion((w - 48).min(625) as f32, (h - 102) as f32, m.scale as f32);
         }
-        if reader.index == reader.today && reader.finished(reader.index) {
+        if same_day && reader.index == reader.today && reader.finished(reader.index) {
             reader.wait();
         }
         reader
@@ -162,6 +165,7 @@ impl Reader {
             output,
             index: today,
             today,
+            local_day: now,
             offset: 0,
             layout: None,
             pages: vec![],
@@ -186,21 +190,52 @@ impl Reader {
         let last = shelf()
             .iter()
             .position(|b| r.prefs["date"] == current && r.prefs["last"] == b.id);
-        r.open_story(last.unwrap_or(today), current);
+        if let Some(i) = last {
+            r.read(i);
+        } else {
+            r.start_daily();
+        }
         r
     }
-    fn open_story(&mut self, i: usize, date: String) {
+    fn start_daily(&mut self) {
+        self.read(self.today);
+        // A reader may already know this story from the library or a
+        // previous rotation. Keep their rating and any unfinished bookmark.
+        if self.finished(self.today) {
+            self.rewind();
+        }
+    }
+    fn rewind(&mut self) {
+        self.offset = 0;
+        self.page = 0;
+        self.prefs[&shelf()[self.index].id] = 0.into();
+    }
+    fn advance_date(&mut self, now: clock::At) -> bool {
+        if day_number(self.local_day) == day_number(now) {
+            return false;
+        }
+        let section = self.list.as_ref().map(|l| l.section);
+        self.local_day = now;
+        self.today = daily(now);
+        self.start_daily();
+        if let Some(section) = section {
+            self.browse(section);
+        }
+        self.rev += 1;
+        true
+    }
+    fn read(&mut self, i: usize) {
         self.index = i;
-        self.fire.edition = None;
+        self.fire.showing = false;
+        self.notice = None;
+        self.layout = None;
+        self.page = 0;
         self.list = None;
         self.sharing = false;
         self.offset = self.prefs[&shelf()[i].id].as_u64().unwrap_or(0) as usize;
-        self.remember(date);
+        self.remember(self.local_day.date("iso"));
         self.prefs["last"] = shelf()[i].id.clone().into();
         self.prefs["date"] = self.recent[0].date.clone().into();
-    }
-    fn read(&mut self, i: usize) {
-        self.open_story(i, clock::At::now().date("iso"));
     }
     fn save(&mut self) {
         self.prefs["paper"] = self.paper.into();
@@ -230,8 +265,8 @@ impl Reader {
                     };
                     return false;
                 }
-                if self.fire.edition.is_some() {
-                    self.fire.edition = None;
+                if self.fire.showing {
+                    self.fire.showing = false;
                     return false;
                 }
                 if self.layout.is_none_or(|layout| layout.0 != self.index) || self.pages.is_empty()
@@ -283,15 +318,13 @@ impl Reader {
                 self.wait();
                 return false;
             }
-            Resume if self.fire.edition.is_some() => {
+            Resume if self.fire.showing => {
                 self.sharing = false;
-                self.fire.edition = None;
+                self.fire.showing = false;
                 if !self.finished(self.index) {
                     return false;
                 }
-                self.offset = 0;
-                self.page = 0;
-                self.prefs[&shelf()[self.index].id] = 0.into();
+                self.rewind();
             }
             Share if self.list.is_none() => {
                 self.sharing = !self.sharing;
@@ -299,10 +332,7 @@ impl Reader {
             }
             Rate(n @ 0..=5) if self.list.is_none() && !self.sharing => self.rate(n),
             Read(i) if i < shelf().len() => self.read(i),
-            Today => {
-                self.today = daily(clock::At::now());
-                self.read(self.today);
-            }
+            Today => self.read(self.today),
             _ => return false,
         }
         true
@@ -384,7 +414,7 @@ impl Reader {
             .saturating_sub(1);
     }
     fn draw(&mut self, w: i32, h: i32, s: f32) -> (Cv, Vec<Zone>) {
-        if self.fire.edition.is_some() && self.list.is_none() {
+        if self.fire.showing && self.list.is_none() {
             return self.fireside(w, h, s);
         }
         let mut cv = Cv::new(w, h, s);
@@ -562,6 +592,16 @@ pub(super) fn act(state: &mut State, action: Action, output: usize) {
         }
         return;
     }
+    // A click may arrive before the first clock tick after midnight.
+    // Never apply an action from the previous page to the new daily.
+    if !matches!(action, Open | Close) {
+        if let Some(r) = &mut d.reader {
+            if r.advance_date(clock::At::now()) {
+                r.save();
+                return;
+            }
+        }
+    }
     match action {
         Open if d.reader.is_none() => {
             let m = &state.screens[output];
@@ -620,7 +660,7 @@ pub(super) fn key(state: &mut State, sym: u32) {
         0x73 | 0x53 if section.is_some() => Sort,
         0x73 | 0x53 => Share,
         0x72 | 0x52 => ToggleRead,
-        0x77 | 0x57 if r.fire.edition.is_some() && section.is_none() => Resume,
+        0x77 | 0x57 if r.fire.showing && section.is_none() => Resume,
         0x77 | 0x57 => Wait,
         0x30..=0x35 => Rate((sym - 0x30) as u8),
         0x74 | 0x54 => Theme,

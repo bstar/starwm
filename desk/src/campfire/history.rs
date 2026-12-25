@@ -123,10 +123,35 @@ impl Reader {
         self.prefs["read"][&shelf()[self.index].id] = read.into();
     }
 
+    pub(super) fn status(&self, index: usize) -> &'static str {
+        if self.finished(index) {
+            "Read"
+        } else if self.prefs[&shelf()[index].id].as_u64().unwrap_or(0) > 0 {
+            "Incomplete"
+        } else {
+            "Unread"
+        }
+    }
+
+    fn history(&self) -> Vec<Entry> {
+        // Derive missed editions from the calendar, even after days offline.
+        // Keep the visit log honest: browsing never records an opening.
+        let visited: HashSet<_> = self.recent.iter().map(|entry| entry.index).collect();
+        let mut items = self.recent.clone();
+        items.extend(
+            archive(self.local_day)
+                .into_iter()
+                .skip(1)
+                .filter(|entry| !visited.contains(&entry.index)),
+        );
+        items.sort_by(|a, b| b.date.cmp(&a.date));
+        items
+    }
+
     pub(super) fn browse(&mut self, section: Section) {
         let mut items: Vec<Entry> = match section {
-            Section::Recent => self.recent.clone(),
-            Section::Daily => archive(clock::At::now()),
+            Section::Recent => self.history(),
+            Section::Daily => archive(self.local_day),
             Section::Finished => self
                 .recent
                 .iter()
@@ -189,6 +214,87 @@ fn archive(mut at: clock::At) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn christmas(day: i32) -> clock::At {
+        clock::At {
+            year: 2026,
+            month: 11,
+            day,
+            ..clock::At::now()
+        }
+    }
+
+    #[test]
+    fn midnight_replaces_the_story_and_keeps_an_incomplete_bookmark() {
+        let mut r = Reader::from_prefs("test".into(), serde_json::json!({}), christmas(25));
+        let old = r.index;
+        r.draw(550, 410, 1.);
+        assert_eq!(r.status(old), "Unread");
+        r.change(Next);
+        r.change(Rate(4));
+        let position = r.offset;
+        assert!(position > 0 && !r.finished(old));
+        assert!(!r.advance_date(christmas(25)));
+        assert!(r.advance_date(christmas(26)));
+        assert_eq!(r.index, daily(christmas(26)));
+        assert_eq!((r.offset, r.page), (0, 0));
+        assert_eq!(r.prefs["date"], "2026-12-26");
+        assert_eq!(r.status(old), "Incomplete");
+        assert_eq!(r.status(r.index), "Unread");
+        assert_eq!(r.rating(old), 4);
+        assert!(!r.advance_date(christmas(26)));
+
+        let mut r = Reader::from_prefs("test".into(), r.prefs, christmas(26));
+        r.change(Browse(Recent));
+        let items = &r.list.as_ref().unwrap().items;
+        assert_eq!(items[1].date, "2026-12-25");
+        assert_eq!(items[1].index, old);
+        r.change(Read(old));
+        r.draw(550, 410, 1.);
+        assert_eq!((r.page, r.offset), (1, position));
+        r.change(ToggleRead);
+        assert_eq!(r.status(old), "Read");
+    }
+
+    #[test]
+    fn missed_days_show_up_once_without_inventing_visits() {
+        let initial = Reader::from_prefs("test".into(), serde_json::json!({}), christmas(23));
+        let mut r = Reader::from_prefs("test".into(), initial.prefs, christmas(26));
+        assert_eq!(r.recent.len(), 2);
+        r.change(Browse(Recent));
+        let items = &r.list.as_ref().unwrap().items;
+        assert_eq!(items.len(), 4);
+        for (entry, day) in items.iter().zip((23..=26).rev()) {
+            assert_eq!(entry.index, daily(christmas(day)));
+            assert_eq!(entry.date, christmas(day).date("iso"));
+            assert_eq!(r.status(entry.index), "Unread");
+        }
+        assert_eq!(r.prefs["history"].as_array().unwrap().len(), 2);
+        r.change(Read(daily(christmas(24))));
+        assert_eq!(r.offset, 0);
+        assert_eq!(r.history().len(), 4);
+        assert_eq!(r.history()[0].index, daily(christmas(24)));
+    }
+
+    #[test]
+    fn midnight_refreshes_the_fireside_and_any_open_archive() {
+        for browsing in [false, true] {
+            let mut r = Reader::from_prefs("test".into(), serde_json::json!({}), christmas(24));
+            r.change(Wait);
+            if browsing {
+                r.change(Browse(Recent));
+            }
+            assert!(r.advance_date(christmas(25)));
+            assert_eq!(r.list.is_some(), browsing);
+            if browsing {
+                assert_eq!(r.list.as_ref().unwrap().items[0].index, r.today);
+                r.change(Back);
+            }
+            assert!(!r.fire.showing);
+            assert_eq!(r.index, daily(christmas(25)));
+            assert_eq!(r.status(daily(christmas(24))), "Unread");
+        }
+    }
 
     #[test]
     fn archive_starts_at_launch_and_crosses_leap_day_and_year() {

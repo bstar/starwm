@@ -4,8 +4,7 @@ use palette::mix;
 
 #[derive(Default)]
 pub(super) struct Fireside {
-    /// Daily edition at the time the reader sat down by the fire.
-    pub edition: Option<usize>,
+    pub showing: bool,
     background: Option<Cv>,
     minutes: i32,
     frame: u32,
@@ -27,31 +26,13 @@ impl Reader {
     pub(super) fn wait(&mut self) {
         self.sharing = false;
         self.notice = None;
-        self.fire.edition = Some(self.today);
+        self.fire.showing = true;
         self.fire.minutes = remaining(clock::At::now());
         self.fire.tick = None;
     }
 
-    pub(super) fn advance_date(&mut self, now: clock::At) -> bool {
-        let next = daily(now);
-        if next != self.today {
-            self.today = next;
-            self.rev += 1;
-            if self.list.as_ref().is_some_and(|l| l.section == Daily) {
-                self.browse(Daily);
-            }
-        }
-        // If midnight passes while browsing, wait until Back to fire.
-        if self.list.is_none() && self.fire.edition.is_some_and(|old| old != next) {
-            self.open_story(next, now.date("iso"));
-            self.rev += 1;
-            return true;
-        }
-        false
-    }
-
     pub(super) fn tick_fire(&mut self, motion: bool) -> bool {
-        let visible = self.fire.edition.is_some() && self.list.is_none();
+        let visible = self.fire.showing && self.list.is_none();
         let animate = visible && motion;
         let interval = if animate { 200 } else { 1000 };
         if self
@@ -67,7 +48,7 @@ impl Reader {
         if self.advance_date(now) {
             self.save();
         }
-        if self.fire.edition.is_some() && self.list.is_none() {
+        if self.fire.showing && self.list.is_none() {
             let minutes = remaining(now);
             if animate || minutes != self.fire.minutes {
                 self.fire.minutes = minutes;
@@ -509,37 +490,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_fireside_opens_a_new_story_at_midnight() {
-        let mut now = clock::At::now();
-        (now.year, now.month, now.day) = (2026, 11, 24);
-        let next = clock::At { day: 25, ..now };
-        let reader = || Reader::from_prefs("test".into(), serde_json::json!({}), now);
-        let mut r = reader();
-        assert!(!r.advance_date(next));
-        assert_eq!(r.index, daily(now));
-        assert_eq!(r.today, daily(next));
-        assert_eq!(r.recent.len(), 1);
-
-        for browsing in [false, true] {
-            let mut r = reader();
-            r.change(Wait);
-            assert!(!r.advance_date(now));
-            if browsing {
-                r.change(Browse(Recent));
-                assert!(!r.advance_date(next));
-                assert!(r.list.is_some());
-                assert_eq!(r.index, daily(now));
-                r.change(Back);
-            }
-            assert!(r.advance_date(next));
-            assert!(r.fire.edition.is_none());
-            assert_eq!(r.index, daily(next));
-            assert_eq!(r.recent[0].date, "2026-12-25");
-            assert!(!r.advance_date(next));
-        }
-    }
-
-    #[test]
     fn wait_preserves_progress_and_leaves_the_ending_for_the_reader() {
         let mut now = clock::At::now();
         (now.year, now.month, now.day) = (2026, 11, 25);
@@ -555,9 +505,9 @@ mod tests {
             r.change(Next);
         }
         assert!(r.finished(r.index));
-        assert!(r.fire.edition.is_none());
+        assert!(!r.fire.showing);
         r.change(Next);
-        assert_eq!(r.fire.edition, Some(r.today));
+        assert!(r.fire.showing);
         r.change(Resume);
         assert_eq!((r.page, r.offset), (0, 0));
         assert!(r.finished(r.index));

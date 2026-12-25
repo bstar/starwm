@@ -626,16 +626,19 @@ and `starwm mode monitor left`.
 Click the flame on the Playtronics bar or run `starwm msg campfire` to open
 the daily story on the current display. Click outside or press Escape to
 dismiss it. The reader remembers your story and reading position across
-restarts. A new local day starts with a fresh selection.
+restarts. At local midnight, the reader and fireside switch to the new
+story. If a list is open, it refreshes in place.
 
 Turn pages with the arrow keys, Page Up or Page Down. **Today** returns to
 the daily selection. **T** switches between Ember and Paper, **D** toggles
 the dimming pattern, and **+** or **−** changes the type size.
 
-* **History** (**H**) lists the most recently opened stories first. **Daily**
-  includes missed days from the current rotation. **Library** (**L**) opens
-  all 433 stories. **Read** and **Unread** filter the collection. Unfinished
-  stories stay under Unread with their place saved.
+* **History** (**H**) lists recent stories and missed days together. Stories
+  with no progress show **Unread**. Choose an **Incomplete** story to resume
+  at its bookmark. **Daily** follows the release calendar. **Library** (**L**)
+  opens all 433 stories. **Read** and **Unread** filter the collection.
+* **Next story** (**W**) opens the fireside countdown. After the final page
+  of today’s story, advance once more or reopen Campfire to wait by the fire.
 * Turning to the final page marks a story read. **Mark read** or **Mark
   unread** (**R**) changes the status without losing your place. On upgrade,
   older bookmarks count as read when they match the last page of the old

@@ -262,13 +262,7 @@ impl Reader {
                 }
                 _ => "",
             };
-            let status = if self.finished(i) {
-                "Read"
-            } else if self.prefs[&b.id].as_u64().unwrap_or(0) > 0 {
-                "In progress"
-            } else {
-                "Unread"
-            };
+            let status = self.status(i);
             let right = w - 24.;
             let caption = if date.is_empty() {
                 status.to_owned()
@@ -354,7 +348,7 @@ impl Reader {
             return;
         }
         let mid = w / 2.;
-        if self.fire.edition.is_some() && self.list.is_none() {
+        if self.fire.showing && self.list.is_none() {
             let label = if self.finished(self.index) {
                 "Read again"
             } else {
@@ -396,7 +390,7 @@ impl Reader {
             bar.button(
                 w - 139.,
                 127.,
-                if self.fire.edition.is_some() {
+                if self.fire.showing {
                     "Back to fire"
                 } else {
                     "Back to story"
