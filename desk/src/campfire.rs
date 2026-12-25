@@ -5,6 +5,7 @@ use Action::*;
 use Font::{MonoMedium as Mono, Serif};
 mod controls;
 mod fireside;
+mod fold;
 mod history;
 mod sharing;
 use history::{Entry, Listing, Order, Section};
@@ -124,7 +125,8 @@ pub(super) struct Reader {
     dots: bool,
     rev: u64,
     prefs: serde_json::Value,
-    shade: Option<(i32, i32, bool)>,
+    shade: Option<(i32, i32, bool, u8)>,
+    fold: fold::Fold,
 }
 fn path() -> std::path::PathBuf {
     ctl::path().with_file_name("campfire.json")
@@ -178,6 +180,7 @@ impl Reader {
             rev: 0,
             prefs,
             shade: None,
+            fold: fold::Fold::default(),
         };
         let current = now.date("iso");
         let last = shelf()
@@ -552,6 +555,13 @@ pub(super) fn act(state: &mut State, action: Action, output: usize) {
     d.dirty = true;
     d.hover = None;
     d.held += 1;
+    let animate = d.motion.enabled && state.loop_handle.is_some() && d.launch.viewport.is_some();
+    if d.reader.as_ref().is_some_and(|r| r.fold.closing) {
+        if action == Open {
+            fold::turn(d, false, animate);
+        }
+        return;
+    }
     match action {
         Open if d.reader.is_none() => {
             let m = &state.screens[output];
@@ -567,14 +577,9 @@ pub(super) fn act(state: &mut State, action: Action, output: usize) {
             let mut reader = Reader::new(m);
             reader.save();
             d.reader = Some(reader);
-            d.scrim_start =
-                (d.motion.enabled && state.loop_handle.is_some() && d.launch.viewport.is_some())
-                    .then(Instant::now);
+            d.scrim_start = animate.then(Instant::now);
         }
-        Open | Close => {
-            d.reader = None;
-            d.scrim_start = None
-        }
+        Open | Close => fold::turn(d, true, animate),
         CopyLink | CopyStory => sharing::copy(d, &state.display_name, action),
         Source | Email => {
             if let Some(r) = &d.reader {
@@ -584,8 +589,7 @@ pub(super) fn act(state: &mut State, action: Action, output: usize) {
                 } else {
                     story.url()
                 };
-                d.reader = None;
-                d.scrim_start = None;
+                fold::turn(d, true, animate);
                 state.desk_run(&format!("xdg-open '{url}'"));
             }
         }
@@ -630,6 +634,9 @@ pub(super) fn key(state: &mut State, sym: u32) {
 pub(super) fn tick(d: &mut Desk) {
     sharing::tick(d);
     if let Some(r) = &mut d.reader {
+        if r.fold.closing {
+            return;
+        }
         d.dirty |= r.tick_fire(d.motion.enabled);
         if r.notice
             .is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(2))
@@ -642,15 +649,21 @@ pub(super) fn tick(d: &mut Desk) {
 }
 
 pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
+    let folding = d.scrim_start.is_some();
+    let Some(visible) = fold::progress(d) else {
+        return;
+    };
     let r = d.reader.as_mut().unwrap();
     let m = &screens[d.placement.index(screens, Some(&r.output))];
     let (x, y, sw, sh) = m.rect;
     let (w, h) = dimensions(m);
     let s = m.scale as f32;
-    r.hover = match &d.hover {
-        Some((layer, Act::Campfire(a))) if *layer == d.launch.id() => Some(*a),
-        _ => None,
-    };
+    if !r.fold.closing {
+        r.hover = match &d.hover {
+            Some((layer, Act::Campfire(a))) if *layer == d.launch.id() => Some(*a),
+            _ => None,
+        };
+    }
     let key = format!("reader:{w}:{h}:{s}:{}:{:?}", r.rev, r.hover);
     if d.launch_key != key {
         let (cv, zones) = r.draw(w, h, s);
@@ -658,36 +671,40 @@ pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
         d.launch_zones = zones;
         d.launch_key = key;
     }
-    let shade = (sw, sh - BAR, r.dots);
+    let opacity = (visible * 255.).round() as u8;
+    let shade = (sw, sh - BAR, r.dots, opacity);
+    let black = |a: u32| ((a * u32::from(opacity) + 127) / 255) << 24;
     if r.shade != Some(shade) {
         if r.dots {
             let mut cv = Cv::new(sw, sh - BAR, 1.);
-            cv.px.fill(0x74000000);
+            cv.px.fill(black(0x74));
             for row in cv.px.chunks_mut(sw as usize).step_by(3) {
                 for pixel in row.iter_mut().step_by(3) {
-                    *pixel = 0xbc000000
+                    *pixel = black(0xbc)
                 }
             }
             d.scrim.show(host, &cv, sw, sh - BAR);
         } else {
-            d.scrim.solid(host, 0x89000000, sw, sh - BAR)
+            d.scrim.solid(host, black(0x89), sw, sh - BAR)
         }
         r.shade = Some(shade)
     }
     d.scrim.put(x, y + BAR);
     d.launch.put(x + (sw - w) / 2, y + BAR);
-    if let (Some(start), Some(v)) = (d.scrim_start, &d.launch.viewport) {
-        let t = (start.elapsed().as_secs_f64() / 0.21).min(1.);
-        let visible = ((1. - (1. - t).powi(3)) * h as f64).round().max(1.) as i32;
-        if visible == h {
-            v.set_source(-1., -1., -1., -1.);
-            d.scrim_start = None
-        } else {
+    if !folding {
+        return;
+    }
+    if let Some(v) = &d.launch.viewport {
+        let rows = (visible * h as f64).round().max(1.) as i32;
+        if rows < h {
+            // Crop from the top. The rounded foot travels with the paper.
             let bh = (h as f32 * s).round() as f64;
-            let vh = (bh * visible as f64 / h as f64).round().max(1.);
+            let vh = (bh * rows as f64 / h as f64).round().max(1.);
             v.set_source(0., bh - vh, (w as f32 * s).round() as f64, vh);
+        } else {
+            v.set_source(-1., -1., -1., -1.);
         }
-        v.set_destination(w, visible);
+        v.set_destination(w, rows);
         d.launch.surface.commit();
     }
 }
