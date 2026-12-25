@@ -23,6 +23,7 @@ pub mod clock;
 pub mod ctl;
 pub mod draw;
 pub mod launcher;
+mod rail_order;
 mod reveal;
 pub mod palette;
 mod themes;
@@ -671,6 +672,7 @@ pub struct Desk {
     handles: [Option<(Layer, String, TabFade)>; 2],
     last_panel: [String; 2],
     /// The rails of the left edge and the right: what is drawn, and where a press lands.
+    rail_dragged: bool,
     rail_over: Option<usize>,
     rail_fades: [TabFade; 2],
     rails: [(Layer, String, Vec<Zone>); 2],
@@ -790,6 +792,7 @@ impl Desk {
             cursor_theme: cursors::Theme::load(),
             cursors: HashMap::new(),
             shots: shot::Shots::default(),
+            rail_dragged: false,
             rail_over: None,
             rail_fades: Default::default(),
             rails: std::array::from_fn(|_| (Layer::panel_layer(host), String::new(), Vec::new())),
@@ -3956,7 +3959,18 @@ impl Ext for State {
                 }
                 Some(Hit::Rail(side)) => {
                     rail_over = Some(*side);
-                    hover = zone_at(&d.rails[*side].2, px, py).map(|a| (id, a));
+                    hover = zone_at(&d.rails[*side].2, px, py).map(|a| (id.clone(), a));
+                    if let Some((surface, Act::Handle(from))) = &mut d.press {
+                        if *surface == id && (d.rail_dragged || (px - self.host.pressed_at.0).abs() >= 5.) {
+                            if let Some((_, Act::Handle(to))) = &hover {
+                                if rail_order::slide(&mut d.docks, *from, *to) {
+                                    *from = *to;
+                                    d.rail_dragged = true;
+                                    d.dirty = true;
+                                }
+                            }
+                        }
+                    }
                     shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Sash(_)) => shape = Some(Shape::EwResize),
@@ -4071,6 +4085,15 @@ impl Ext for State {
                 d.press = None;
                 d.dirty = true;
                 self.desk_pointer();
+                return true;
+            }
+            if d.rail_dragged {
+                if button == BTN_LEFT {
+                    d.rail_dragged = false;
+                    d.press = None;
+                    d.dirty = true;
+                    save_docks(&d.docks);
+                }
                 return true;
             }
             let Some(press) = d.press.take() else { return std::mem::take(&mut d.swallow) };
