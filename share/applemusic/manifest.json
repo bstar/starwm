@@ -7,5 +7,10 @@
     "css": ["panel.css"],
     "js": ["panel.js"],
     "run_at": "document_start"
+  }, {
+    "matches": ["https://music.apple.com/*", "https://idmsa.apple.com/*", "https://account.apple.com/*"],
+    "all_frames": true,
+    "match_about_blank": true,
+    "js": ["visibility.js"]
   }]
 }

@@ -27,10 +27,24 @@ try {
         </div></div>
       </main></div>
     </div>
+    <form><input type="password"></form>
+    <script>${source('visibility.js')}</script>
     <script>${source('panel.js')}</script>
     <script>
       const q = s=>document.querySelector(s)
       const check = ok=>{if(!ok) throw Error("panel regression")}
+      const password=q('input'), eye=q('[aria-label="Show password"]')
+      check(password.type==='password' && eye.type==='button')
+      eye.click()
+      check(password.type==='text' && eye.title==='Hide password')
+      eye.click()
+      check(password.type==='password')
+      for(const [target,event] of [[window,new Event('blur')],[q('form'),new Event('submit')],[password,new KeyboardEvent('keydown',{key:'Escape'})]]) {
+        eye.click()
+        target.dispatchEvent(event)
+        check(password.type==='password')
+      }
+      q('form').remove()
       const header=q('.header'), toggle=q('#pt-music button')
       check(header.inert && q('main').offsetWidth===innerWidth)
       check(q('#pt-music').scrollWidth<=innerWidth)
@@ -60,7 +74,7 @@ try {
       q('.signin').remove()
       q('nav').insertAdjacentHTML('beforeend','<a href="/us/library/recently-added">Recently Added</a><div class="navigation-items--playlists"><a href="#mix">Mix</a></div>')
       queueMicrotask(()=>{
-        check(q('.pt-sign').textContent==='Signed in')
+        check(!eye.isConnected && q('.pt-sign').textContent==='Signed in')
         let routed=false
         q('a[href*="recently-added"]').onclick=e=>{e.preventDefault();routed=true}
         playlists.click()
