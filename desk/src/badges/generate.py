@@ -4,6 +4,7 @@ import subprocess,sys,re
 out=Path(__file__).parent
 src=Path(sys.argv[1])/'icons/outline'
 original={
+'starflux-f':'M5 3H22L19 7H9V10H18L15 14H9V19L5 22Z',
 'starflux':'M9 6L3 12L9 18M15 6L21 12L15 18M14 3L10 21',
 'starport':'M4 18V6L12 2L20 6V18L12 22ZM8 15L12 8L16 15L12 13Z',
 'starfold':'M3 6H10L12 8H21V19H3ZM6 11H18M6 14H12',
@@ -21,7 +22,7 @@ original={
 }
 social='whatsapp discord x instagram facebook telegram bluesky reddit linkedin tiktok threads youtube twitch slack messenger twitter snapchat mastodon pinterest wechat line matrix skype zoom teams tumblr vk weibo badoo bumble tinder grindr meetup medium substack kick bilibili blogger flickr dribbble behance deviantart patreon vimeo rumble zulip qq foursquare meta linktree disqus cohost ok-ru spacehey ao3'.split()
 first='gmail spotify steam github chrome firefox openai google-drive notion vscode apple android windows google-maps netflix dropbox blender figma amazon google youtube-kids xbox docker gitlab edge safari soundcloud vlc visual-studio paypal trello'.split()
-groups=[['starflux','starfold','starport','staramp','starmail','starweather','starmessages','starcord','playtronics'],['signal']+['brand-'+i for i in social],['claude','gemini','proton-mail','battle-net']+['brand-'+i for i in first]+sorted(i.stem for i in src.glob('brand-*.svg') if i.stem[6:] not in first+social)]
+groups=[['starflux-f','starflux','starfold','starport','staramp','starmail','starweather','starmessages','starcord','playtronics'],['signal']+['brand-'+i for i in social],['claude','gemini','proton-mail','battle-net']+['brand-'+i for i in first]+sorted(i.stem for i in src.glob('brand-*.svg') if i.stem[6:] not in first+social)]
 for group in [
 'terminal-2 code folder mail messages calendar clock search browser world device-desktop laptop phone printer camera video headphones microphone notebook files archive paperclip bookmark bell settings toolbox calculator compass map route plane car bike bus ship train building warehouse home briefcase shopping-cart basket credit-card cash coin wallet chart-line chart-bar database server cloud lock key shield fingerprint password wifi bluetooth satellite antenna radio cpu keyboard mouse command git-branch stack package box hexagon cube puzzle grid-dots layout-dashboard window apps edit pencil brush palette photo scissors ruler hammer tools plug battery power bolt bulb eye scan qrcode download upload link send inbox trash filter adjustments heart-rate-monitor medical-cross pill language translate book news school certificate clipboard-list target flag alarm alarm-clock hourglass calendar-event calendar-week list-check checks checklist',
 'device-gamepad-2 dice-5 chess-knight cards pokeball ghost alien rocket planet ufo robot skull sword swords shield-star crown trophy medal diamond crystal-ball wand sparkles star heart flame confetti balloon gift cake pizza coffee beer glass cocktail ice-cream cookie music guitar-pick vinyl piano player-play player-pause player-skip-forward volume equalizer wave-sine waveform movie popcorn ticket theater masks-theater sport-billard ball-football ball-basketball ball-tennis ball-baseball ping-pong run walk swimming skateboard ski-jumping mountain campfire tent beach sunglasses hat wizard cap bow arrow-big-up circle triangle square pentagon hexagons infinity yin-yang peace mood-smile mood-crazy mood-wink mood-cool mood-happy mood-sad mood-surprised mood-nerd mood-kid mood-sing mood-tongue',
@@ -30,7 +31,8 @@ for group in [
 rows=[]; parts=[]
 for group,icons in enumerate(groups):
     for name in dict.fromkeys(icons):
-        if name in original: body=f'<path d="{original[name]}"/>'
+        if name=='starflux-f': body=f'<path fill="white" stroke="none" d="{original[name]}"/>'
+        elif name in original: body=f'<path d="{original[name]}"/>'
         elif (src/(name+'.svg')).exists():
             body=(src/(name+'.svg')).read_text().split('>',1)[1].split('</svg>')[0]
         else: continue
