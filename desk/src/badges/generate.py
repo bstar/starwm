@@ -4,7 +4,7 @@ import subprocess,sys,re
 out=Path(__file__).parent
 src=Path(sys.argv[1])/'icons/outline'
 original={
-'starflux-f':'M4 20V4H18A2 2 0 0 1 18 8H8V20M12 12H16A2 2 0 0 1 16 16H12',
+'starflux-f':'M4 20V4H18A2 2 0 0 1 18 8H8V12H15A2 2 0 0 1 15 16H8V20',
 'starflux':'M9 6L3 12L9 18M15 6L21 12L15 18M14 3L10 21',
 'starport':'M4 18V6L12 2L20 6V18L12 22ZM8 15L12 8L16 15L12 13Z',
 'starfold':'M3 6H10L12 8H21V19H3ZM6 11H18M6 14H12',
