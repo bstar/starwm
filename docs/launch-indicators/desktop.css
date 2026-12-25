@@ -1,0 +1,273 @@
+/* Each study is a crop of the same desktop. Expand to place it at native size. */
+.sample{cursor:zoom-in;container-type:inline-size}
+.scene{--signal:var(--accent);--wash:color-mix(in srgb,var(--signal) 22%,transparent);position:absolute;inset:0;overflow:hidden;background:var(--paper);color:var(--ink);font:14px/1.35 Plex;user-select:none}
+.scene.slow{--signal:var(--delay)}
+.scene.failed{--signal:var(--bad)}
+.scene.opened{--signal:var(--good)}
+.scene .icon{color:var(--app)}
+.scene .wall{background-image:var(--drift);position:absolute;inset:0;opacity:.62;background-position:center;background-size:180px 132px}
+.news .scene .wall{opacity:.75}
+.sample .scene{--dock:48px;--bar:43px}
+@media(min-height:920px){
+  @container (min-width:490px){.sample .scene{zoom:1.16}}
+  @container (min-width:550px){.sample .scene{zoom:1.25}}
+}
+#desk .scene{--dock:42px;--bar:36px}
+.scene .wall:after{content:"";position:absolute;inset:0;background:radial-gradient(ellipse 80% 80% at center,transparent 32%,color-mix(in srgb,var(--base) 44%,transparent))}
+:is(.topbar,.dock,.active,.pending,.pin,.now,.clock,.tab,.tray,.handoff,.task,.prompt,.arrival .cap,.launcher .query,.launcher .choice,.summary,.readout,.statusbar,.mini,.buttons,.notch,.launch-row,.meter,.ready){display:flex;align-items:center}
+.topbar,.dock{position:absolute;left:0;right:0;background:var(--panel)}
+.topbar{top:0;height:var(--bar);border-bottom:1px solid var(--edge);padding:0 11px;gap:16px}
+.topbar .logo{width:21px;height:20px;overflow:visible}
+.workspace{font:12px var(--mono);background:var(--accent);color:var(--on);border-radius:4px;padding:3px 8px;background-image:radial-gradient(#1112 .85px,transparent 1px);background-size:4px 4px}
+.now{font-size:13px;gap:10px;border-left:1px solid var(--edge);padding-left:14px}
+.camp{position:absolute;display:flex;align-items:center;left:50%;transform:translateX(-50%);gap:9px;font:12px var(--mono)}
+.camp svg:last-child{transform:rotate(90deg);width:14px;color:var(--accent)}
+.tray{gap:16px;margin-left:auto;color:var(--pale)}
+.tray svg{width:16px;height:16px}
+.clock{font:13px var(--mono);gap:10px;color:var(--ink);border-left:1px solid var(--edge);padding-left:15px}
+.clock span{font-size:11px;color:var(--pale)}
+.meter{gap:4px}
+.meter b{width:6px;height:15px;background:linear-gradient(to top,var(--barcolor) var(--used),var(--edge) 0);border-radius:1px}
+.meter b:first-child{--barcolor:var(--lagoon);--used:52%}
+.meter b:nth-child(2){--barcolor:var(--delay);--used:34%}
+.meter b:nth-child(3){--barcolor:var(--port);--used:73%}
+.dock{bottom:0;height:var(--dock);border-top:1px solid var(--edge);justify-content:center;gap:6px}
+.pin{position:absolute;left:17px;gap:21px;color:var(--pale);border-right:1px solid var(--edge);padding-right:19px}
+.pin svg:first-child{color:var(--ink)}
+.pin svg:nth-child(2){color:var(--flux)}
+.pin svg:nth-child(3){color:var(--battle)}
+.active,.tab,.pending{position:relative;justify-content:center;gap:9px;height:100%;min-width:120px;padding:0 14px;font-weight:500;white-space:nowrap}
+.tab{color:var(--pale)}
+.active{isolation:isolate}
+.active:before{content:"";position:absolute;inset:-1px -10px 5px;background:linear-gradient(var(--paper),var(--raise));border:1px solid var(--edge);border-top:none;border-radius:0 0 12px 12px;z-index:-1;clip-path:polygon(0 0,100% 0,96% 8%,94% 18%,93% 75%,92% 86%,89% 96%,85% 100%,15% 100%,11% 96%,8% 86%,7% 75%,6% 18%,4% 8%)}
+.active:after{content:"";position:absolute;inset:0 0 5px;border-radius:8px 8px 12px 12px;background:radial-gradient(var(--pale) .56px,transparent .9px) 0 0/3px 3px;mask-image:linear-gradient(transparent,black);opacity:.22;z-index:-1}
+.dock .active svg:not(.icon),.dock .tab svg:not(.icon){color:var(--flux)}
+.sample .topbar,.sample .dock,.sample .camp,.sample .shelf{display:none}
+.sample :is(.v3,.v6) .topbar,.sample .v1 .dock,.sample .opened .dock{display:flex}
+.sample .v3 .tray,.sample .v6 :is(.now,.workspace,.logo){display:none}
+.sample .topbar{height:46px;gap:13px;padding:0 16px}
+.sample .v6 .topbar{justify-content:flex-end}
+.sample .active,.sample .pending{min-width:112px;font-size:15px}
+.sample .pin{left:14px;padding-right:13px;gap:16px}
+.sample .pin svg:not(:first-child){display:none}
+.sample .v1 .dock{height:55px}
+.sample .v1 .wall,.sample .v6 .wall{background-position:22px 18px}
+.sample .v3 .wall,.sample .v4 .wall{background-position:78px 95px}
+.sample .v2 .wall,.sample .v5 .wall{background-position:44px 32px}
+.shelf,.arrival,.launcher,.receipt,.launch-row,.repair{background:var(--panel);border:1px solid var(--edge);box-shadow:0 12px 30px var(--shade);border-radius:9px}
+.shelf{position:absolute;top:19%;left:8%;width:41%;height:53%;overflow:hidden;opacity:.74;background:var(--base)}
+.shelf .cap,.arrival .cap{height:35px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--edge);padding:0 14px;background:var(--panel);font-size:13px}
+.shelf .cap svg{color:var(--flux)}
+.winctl{margin-left:auto;color:var(--pale);letter-spacing:4px;font:16px var(--mono);white-space:nowrap}
+.shelf pre,.arrival pre{font:13px/1.9 var(--mono);color:var(--pale);padding:2px 20px}
+.shelf b,.arrival pre b{color:var(--fold);font-weight:400}
+.shelf em,.arrival pre em{color:var(--port);font-style:normal}
+.sample :is(.v1,.v3) .shelf{display:block;opacity:.68;width:89%;height:54%;top:-22%;left:-16%;box-shadow:0 6px 22px var(--shade);border-radius:9px}
+.sample .v1 .shelf pre{position:absolute;bottom:1px;left:18%;line-height:1.6;font-size:12px}
+.sample .v3 .shelf{top:72%;left:23%;right:-8%;height:56%}
+.sample :is(.opened,.selecting) .shelf{display:none}
+.scene :is(.loading-copy,.time){font:12px var(--mono);color:var(--signal);white-space:nowrap}
+.buttons{gap:5px;justify-content:center;position:relative;z-index:6}
+.buttons button{height:27px;padding:0 8px;gap:5px;font-size:13px;color:var(--signal);background:color-mix(in srgb,var(--signal) 10%,var(--panel));border:1px solid color-mix(in srgb,var(--signal) 19%,var(--panel))}
+.buttons button:hover{background:var(--signal);color:var(--on)}
+.buttons button:last-child{width:25px;padding:0;color:var(--pale);background:none;border-color:transparent}
+.buttons button:last-child:hover{background:var(--raise);color:var(--fg)}
+.buttons svg{width:14px;height:14px}
+.scene :is(.pulse,.handoff,.cursor,.finder,.launch-row,.receipt,.launcher,.arrival,.repair){animation:arrive .32s var(--ease) both}
+@keyframes arrive{from{opacity:0;translate:0 5px}}
+@keyframes run{from{transform:translateX(-100%)}to{transform:translateX(350%)}}
+@keyframes breathe{0%,100%{opacity:.4}50%{opacity:1}}
+@keyframes turn{to{transform:rotate(360deg)}}
+@keyframes sweep{0%{transform:translateX(-50%)}100%{transform:translateX(50%)}}
+@keyframes beat{0%,100%{transform:scaleY(.23);opacity:.4}42%{transform:scaleY(1);opacity:1}}
+@keyframes drawer{from{opacity:0;translate:0 -14px}}
+@keyframes resolve{from{opacity:.1;transform:translate(-50%,-46%) scale(.93)}}
+/* 01 · The indeterminate wash lives on the tab itself. */
+.pending{color:var(--ink);padding:0 20px;gap:10px;isolation:isolate}
+.pending:before,.pending:after,.pulse:before,.pulse:after,.tape:after{content:"";position:absolute;pointer-events:none}
+.pending:before{inset:0 2px 3px;background:radial-gradient(ellipse closest-side,var(--wash),transparent 100%);z-index:-1}
+.pending .pulse{position:absolute;inset:0;z-index:-1;overflow:hidden;mask-image:radial-gradient(ellipse 60% 60%,black 0%,transparent 100%)}
+.pulse:before{width:190%;left:-45%;height:100%;background:radial-gradient(var(--signal) .9px,transparent 1.1px) 0 0/3px 3px;mask-image:linear-gradient(90deg,transparent 9%,#0004 32%,black 50%,#0004 68%,transparent 91%);animation:sweep 1.95s ease-in-out alternate infinite;opacity:.77}
+.pending .runner,.tape{position:absolute;height:2px;bottom:4px;left:14%;width:72%;overflow:hidden;background:var(--wash)}
+.runner:after,.tape:after{content:"";display:block;width:32%;height:100%;background:linear-gradient(90deg,transparent,var(--signal),var(--signal),transparent);animation:run 1.6s ease-in-out infinite}
+.failed .pending,.failed .handoff{color:var(--signal)}
+.failed .pending .runner:after,.failed .tape:after{animation:none;width:100%;background:var(--signal)}
+.failed .pulse:before{animation:none;opacity:.32}
+.repair{position:absolute;bottom:calc(100% + 11px);left:50%;translate:-50% 0;display:flex;align-items:center;gap:10px;padding:7px 8px 7px 14px;font-size:13px;color:var(--ink);font-weight:400}
+.repair:after{content:"";position:absolute;width:7px;height:7px;bottom:-5px;left:50%;transform:rotate(45deg);background:var(--panel);border-bottom:1px solid var(--edge);border-right:1px solid var(--edge)}
+.repair>svg,.issue>svg{color:var(--signal);width:16px;height:16px}
+:is(.failed,.slow).v1 .shelf{display:none}
+/* 02 · Leave the pointer tip untouched. The small satellite tracks its tail. */
+.cursor{position:absolute;top:var(--cy,46%);left:var(--cx,45%);width:1px;height:1px;z-index:2;color:var(--signal)}
+.cursor .pointer{position:absolute;left:-21px;top:-26px;width:23px;height:30px;filter:drop-shadow(0 1px 2px #0008)}
+.orbit{position:absolute;left:1px;top:0;width:32px;height:32px;display:grid;place-items:center;border-radius:50%;background:var(--panel);box-shadow:0 0 21px var(--wash)}
+.orbit .icon{width:16px;height:16px}
+.orbit:before{content:"";position:absolute;inset:-1px;border-radius:50%;background:conic-gradient(from 40deg,transparent 10deg,var(--signal) 130deg,var(--signal) 166deg,transparent 167deg 195deg,var(--signal) 339deg,transparent 340deg);mask:radial-gradient(farthest-side,transparent calc(100% - 2.5px),black calc(100% - 2px));animation:turn 1.45s linear infinite}
+.cursor .mini{position:absolute;top:43px;left:12px;translate:-50% 0;white-space:nowrap;gap:7px;font-size:13px;font-weight:500;color:var(--ink);text-shadow:0 1px 6px var(--paper)}
+.sample .cursor{scale:1.24;top:41%;left:48%}
+.sample .slow .cursor{scale:1.08}
+#desk .v2:not(.failed,.opened,.dismissed,.selecting){cursor:none}
+.issue{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:11px;background:var(--panel);border:1px solid var(--edge);border-radius:9px;padding:12px;box-shadow:0 7px 24px var(--shade)}
+.issue>svg{width:23px;height:23px}
+.issue .summary{flex-direction:column;align-items:start;gap:3px;padding-right:8px}
+/* 03 · The three folds pass the launch along the panel. */
+.handoff{gap:10px;position:relative;height:100%;white-space:nowrap;padding:0 8px 0 13px}
+.handoff:before{content:"";position:absolute;left:0;width:1px;height:17px;background:var(--edge)}
+.handoff .task{gap:8px;font-size:14px;font-weight:500}
+.handoff .tape{background:transparent;width:100%;bottom:0;left:0;height:2px}
+.handoff .tape:after{width:34%;background:linear-gradient(90deg,transparent,var(--lagoon),var(--purple),var(--orange))}
+.strips{position:relative;width:32px;height:18px;display:flex;gap:1px;align-items:center;transform:skewX(-24deg)}
+.strips i{height:14px;width:6px;margin:0 1px;animation:pass 1.38s ease-in-out infinite;background:var(--orange)}
+.strips i:nth-child(2){background:var(--purple);animation-delay:.14s}
+.strips i:nth-child(3){background:var(--lagoon);animation-delay:.28s}
+@keyframes pass{0%,65%,100%{transform:translateX(-2px) scaleY(.8);opacity:.56}30%{transform:translateX(3px) scaleY(1.08);opacity:1}}
+.v3 :is(.handoff,.workspace)+.now{display:none}
+.v3 .handoff .repair{top:calc(100% + 8px);bottom:auto}
+.v3 .repair:after{bottom:auto;top:-5px;rotate:180deg}
+.failed .handoff .strips{display:none}
+.failed .handoff .tape:after{background:var(--signal)}
+/* 04 · A temporary window footprint, then the same bounds filled in. */
+.finder,.arrival{position:absolute;left:53%;top:50%;transform:translate(-50%,-50%);width:min(55%,715px);height:min(60%,453px);color:var(--signal)}
+.finder{display:grid;place-items:center;background:radial-gradient(ellipse closest-side,var(--wash),transparent),color-mix(in srgb,var(--paper) 75%,transparent);isolation:isolate}
+.finder:before{content:"";position:absolute;inset:0;background:radial-gradient(var(--signal) .65px,transparent .85px) 0 0/4px 4px;opacity:.22;mask-image:radial-gradient(ellipse 67% 78%,black,transparent);z-index:-1}
+.finder>i{position:absolute;width:21px;height:21px;border:solid currentColor;border-width:2px 0 0 2px;border-top-left-radius:5px;animation:register 2.1s var(--ease) infinite}
+.finder>i:nth-child(1){top:0;left:0}
+.finder>i:nth-child(2){top:0;right:0;rotate:90deg}
+.finder>i:nth-child(3){bottom:0;right:0;rotate:180deg}
+.finder>i:nth-child(4){bottom:0;left:0;rotate:270deg}
+@keyframes register{0%,100%{transform:translate(0,0);opacity:.86}46%{transform:translate(5px,5px);opacity:.45}}
+.failed .finder>i{animation:none}
+.finder .target{display:flex;flex-direction:column;align-items:center;gap:7px;color:var(--ink);font-size:15px;font-weight:500}
+.target>.icon{width:31px;height:31px;stroke-width:1.4}
+.target .summary{gap:8px}
+.target .summary svg{color:var(--signal)}
+.sample :is(.finder,.arrival){width:min(77%,340px);height:71%;left:50%}
+.sample .v4.opened .arrival{top:41%;height:63%}
+/* 05 · The selected launcher result survives the rest of the menu. */
+.launch-row,.launcher{position:absolute;left:50%;transform:translate(-50%,-50%);width:min(88%,500px);z-index:2;overflow:hidden}
+.launch-row{top:49%;min-height:60px;gap:12px;padding:11px 16px;border-radius:7px;box-shadow:0 10px 27px var(--shade);width:min(88%,368px)}
+.launch-row:before{content:"";position:absolute;left:0;top:23%;height:54%;width:3px;background:var(--signal);border-radius:0 2px 2px 0}
+.run{display:inline-grid;place-items:center;background:var(--signal);color:var(--on);font:11px var(--mono);width:43px;height:21px;border-radius:3px;flex-shrink:0}
+.launch-row .summary{align-items:flex-start;flex-direction:column;gap:3px;font-weight:500}
+.spectrum{display:flex;margin-left:auto;gap:3px;height:25px;align-items:center}
+.spectrum i{height:var(--length);width:2px;background:var(--signal);animation:beat 1.35s ease-in-out var(--lag) infinite}
+.launch-row .buttons{margin-left:auto}
+#desk .launch-row{top:31%}
+.launcher{top:50%;padding:0 5px;box-shadow:0 12px 70px #0005;border-color:var(--accent);border-radius:6px}
+.launcher .query{height:43px;gap:12px;padding-left:10px;border-bottom:1px solid var(--edge)}
+.query small{margin-left:auto;font:10px var(--mono);color:var(--pale);padding-right:11px}
+.choice{padding:0 10px;gap:12px;position:relative;height:38px;margin-block:4px;background:var(--raise);border-radius:4px;font-size:14px}
+.choice:before{content:"";position:absolute;left:0;height:21px;width:3px;border-radius:4px;background:var(--accent)}
+.choice svg{margin-left:auto;color:var(--pale)}
+.choice .run{font-size:10px}
+.choice span:nth-child(2){color:var(--accent);font-weight:500}
+.choice small{color:var(--pale)}
+.launcher .hint{font:10px var(--mono);word-spacing:3px;color:var(--pale);border-top:1px solid var(--edge);padding:8px 11px}
+#desk .launcher{width:min(92%,640px);top:31%}
+.selecting:after{content:"";position:absolute;inset:0;background:#0005;z-index:1}
+/* 06 · The right side keeps time without pretending to know progress. */
+.receipt{position:absolute;right:17px;top:calc(var(--bar) + 14px);width:min(290px,90%);padding:13px;display:flex;align-items:center;gap:13px;animation-name:drawer;overflow:hidden}
+.receipt .readout{flex-direction:column;align-items:start;gap:3px}
+.readout strong{font-weight:500;font-size:15px}
+.receipt .time{margin-left:auto;font-size:14px}
+.receipt .buttons{margin-left:auto;gap:0}
+.face{position:relative;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--signal);flex-shrink:0;background:var(--wash)}
+.face:before{content:"";border-radius:50%;position:absolute;inset:-1px;background:repeating-conic-gradient(currentColor 0 3deg,transparent 3deg 15deg);mask:radial-gradient(farthest-side,transparent calc(100% - 4px),black calc(100% - 3px))}
+.hand{position:absolute;inset:0;animation:turn 4s linear infinite}
+.hand:before{content:"";position:absolute;width:5px;height:5px;background:currentColor;left:calc(50% - 2.5px);top:-2px;border-radius:50%;box-shadow:0 0 8px currentColor}
+.failed .face:before{display:none}
+.failed .face{background:var(--wash)}
+.failed .face svg{width:22px;height:22px}
+.receipt .icon{width:20px;height:20px}
+/* A window is the success signal. There is no second success toast. */
+.arrival{animation-name:resolve;background:var(--panel);border-color:var(--accent);color:var(--ink);overflow:hidden;z-index:2}
+.arrival .cap{height:37px}
+.arrival .list{padding:7px 16px}
+.arrival .list div{height:38px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--edge)}
+.arrival .list small{margin-left:auto;color:var(--pale)}
+.arrival .list svg{color:var(--fold)}
+.arrival .list div:first-child{font-size:13px}
+.arrival pre{font-size:12px;line-height:1.7}
+.sample .arrival{top:11%;height:calc(100% - 23px);transform:translate(-50%,0);width:74%;animation-name:arrive}
+.sample .opened.v4 .arrival{top:11%;height:calc(100% - 30px)}
+.sample .opened .dock{z-index:3}
+.sample .opened .topbar{display:none}
+.sample .opened .arrival .cap{height:32px}
+.sample .arrival .list{padding:0 12px}
+.sample .arrival .list div{height:31px}
+.ready{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);gap:8px;color:var(--pale);font-size:14px}
+.ready button{background:var(--raise);color:var(--ink);border:1px solid var(--edge)}
+#desk .ready{z-index:3}
+@container (max-width:400px){
+  .sample .topbar{gap:9px;padding:0 11px}
+  .sample .active,.sample .pending{min-width:96px;padding:0 9px;font-size:13px}
+  .sample .pin{left:9px;padding-right:7px}
+  .sample .spectrum i:nth-child(n+13){display:none}
+  .sample .handoff{gap:7px;padding:0 3px 0 8px}
+  .sample .handoff .task{font-size:13px}
+  .sample .handoff .loading-copy{font-size:11px}
+  .sample .v1 .repair{left:21%}
+  .sample .v1 .repair:after{left:61%}
+  .sample .choice small{display:none}
+}
+@media(max-width:930px){
+  #desk .camp{display:none}
+  #desk .finder,#desk .arrival{width:66%;height:56%}
+  #desk .shelf{width:59%;left:5%}
+}
+@media(max-width:680px){
+  #desk .pin svg:not(:first-child),#desk .tray>svg,#desk .tray .meter,#desk .clock span,#desk .v3 .tray,#desk .choice small{display:none}
+  #desk .topbar{gap:11px}
+  #desk .finder,#desk .arrival{width:84%;left:50%}
+  #desk .pin{left:11px;padding-right:9px}
+  #desk .active,#desk .pending{min-width:90px;padding:0 9px}
+  #desk .shelf{width:72%}
+  #desk .v1 .repair{left:25%}
+  #desk :is(.launcher,.launch-row){top:39%}
+  .spectrum i:nth-child(n+13){display:none}
+}
+/* The selected launcher row folds into the launch indicator. */
+.selecting .launcher{animation:choose .92s var(--ease) both}
+@keyframes choose{
+  0%{opacity:0;scale:.97}
+  21%,76%{opacity:1;scale:1;clip-path:inset(0 round 6px)}
+  100%{opacity:.8;scale:.97;clip-path:inset(39% 2% 26% round 6px)}
+}
+.v5.selecting .launcher{animation-name:fold-row}
+@keyframes fold-row{
+  0%{opacity:0;scale:.97}
+  20%,71%{opacity:1;scale:1;clip-path:inset(0 round 6px)}
+  100%{clip-path:inset(34% 0 24% round 7px);width:min(88%,368px)}
+}
+.v5.loading .launch-row{animation:become-row .4s var(--ease) both}
+@keyframes become-row{from{clip-path:inset(18% 0 round 6px);translate:0 5px}}
+.v1.loading .pending{animation:take-place .48s var(--ease) both}
+@keyframes take-place{from{translate:-24px 0;opacity:0;clip-path:inset(0 75% 0 0)}to{clip-path:inset(0)}}
+.v1.opened .active:before{animation:glide .42s var(--ease) both}
+@keyframes glide{from{transform:translateX(-100%)}}
+.v3.loading .handoff{animation:unfold .49s var(--ease) both}
+@keyframes unfold{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+.v4.loading .finder{animation:register-frame .5s var(--ease) both}
+@keyframes register-frame{from{opacity:0;transform:translate(-50%,-50%) scale(.8)}}
+@container (max-width:340px){
+  .sample .v3 .workspace{display:none}
+  .sample .v3 .handoff .repair{left:56%}
+  .sample .v3.failed .handoff .repair{left:61%}
+  .sample .v1 .repair{left:8%}
+  .sample .v1 .repair:after{left:66%}
+  .sample .launch-row{gap:8px;padding:10px}
+  .sample .receipt{gap:9px;padding:10px}
+  .sample .issue{gap:7px}
+}
+@media(max-width:420px){
+  #desk .v3 .workspace{display:none}
+  #desk .v3 .handoff{gap:6px;padding:0 3px 0 7px}
+  #desk .v3 .handoff .repair{left:55%}
+  #desk .choice small{display:none}
+  #desk .v1 .repair{left:9%}
+  #desk .v1 .repair:after{left:66%}
+  #desk .launch-row{padding:9px;gap:8px}
+  #desk .launch-row .spectrum i:nth-child(n+10){display:none}
+  #desk .issue{gap:8px}
+  #desk .receipt{padding:9px;gap:9px}
+}
