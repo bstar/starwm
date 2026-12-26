@@ -1,0 +1,28 @@
+#!/usr/bin/python3 -B
+"""Playtronics Mail, a Gmail reader for the left panel."""
+import argparse
+import os
+from pathlib import Path
+import sys
+
+os.umask(0o077)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share" / "starmail"))
+import gmail
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="test saved login without changing mail")
+    args = parser.parse_args()
+    if args.check:
+        try:
+            gmail.check()
+        except Exception:
+            sys.exit("Gmail unavailable. Open Mail to check the connection.")
+        return
+    from panel import run
+    run()
+
+
+if __name__ == "__main__":
+    main()

@@ -16,46 +16,58 @@ html { scroll-padding-top: 72px; }
 [data-testid="sidebarColumn"] { display: none !important; }
 [data-testid="primaryColumn"] { width: 100% !important; max-width: none !important; border: 0 !important; }
 
-/* Reserve one compact column for X's fixed navigation and its spacer. */
-html:has(> #star-twitter) header[role="banner"] {
-  flex: 0 0 46px !important;
-  width: 46px !important;
+/* Keep the site's own links, account switcher and menu handlers. Their
+   optional shortcut row is outside the timeline's horizontal layout. */
+html:has(> #star-twitter) header[role="banner"] { display: none !important; }
+html[data-star-navigation="open"]:has(> #star-twitter):has(header[role="banner"] nav) {
+  scroll-padding-top: 116px;
+  & body { padding-top: 116px !important; }
+  & header[role="banner"] {
+    display: flex !important;
+    position: fixed !important;
+    inset: 72px 0 auto !important;
+    width: 100% !important;
+    height: 44px !important;
+    box-sizing: border-box !important;
+    z-index: 100;
+    background: #1e2124;
+    border-bottom: 1px solid #373e44;
+    overflow: auto hidden !important;
+    scrollbar-width: thin;
+    scrollbar-color: #485058 transparent;
+    align-items: center !important;
+    flex-flow: row nowrap !important;
+  }
+  & header[role="banner"] :is(div:has(nav), nav) {
+    position: static !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    flex: none !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  & header[role="banner"] :is(h1, nav a span:not(:has(svg)), [data-testid="SideNav_NewTweet_Button"]) {
+    display: none !important;
+  }
+  & header[role="banner"] :is(nav a, nav [role="button"], [data-testid="SideNav_AccountSwitcher_Button"]) {
+    flex: none !important;
+    width: 40px !important;
+    height: 40px !important;
+    overflow: hidden !important;
+    align-items: center !important;
+    justify-content: center !important;
+    padding: 0 !important;
+  }
 }
-html:has(> #star-twitter) header[role="banner"] > div {
-  width: 46px !important;
+header[role="banner"] nav svg {
+  width: 20px !important;
+  height: 20px !important;
 }
-header[role="banner"] > div > div:has(nav) {
-  top: 72px !important;
-  height: calc(100dvh - 72px) !important;
-  width: 46px !important;
-}
-header[role="banner"] > div > div > div:has(nav) {
-  width: 60px !important;
-  padding-inline: 0 !important;
-  zoom: .75;
-  align-items: center !important;
-}
-header[role="banner"] nav :is(a,button,[role="button"]) {
-  padding-block: 0 !important;
-}
-/* Keep the full compose hit target without the oversized white disc. */
-header[role="banner"] :is([data-testid="SideNav_NewTweet_Button"], a[href="/compose/post"]) {
-  background: transparent !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
-  color: inherit !important;
-}
-header[role="banner"] :is([data-testid="SideNav_NewTweet_Button"], a[href="/compose/post"]):hover {
-  background: rgba(128, 128, 128, .16) !important;
-}
-header[role="banner"] :is([data-testid="SideNav_NewTweet_Button"], a[href="/compose/post"]) :is(div, svg) {
-  color: inherit !important;
-}
-header[role="banner"] :is(nav, [data-testid="SideNav_NewTweet_Button"], a[href="/compose/post"]) svg {
-  width: 24px !important;
-  height: 24px !important;
-}
-html[data-star-rail="hidden"] header[role="banner"] { display: none !important; }
 main[role="main"]:has([data-testid="primaryColumn"]) {
   flex: 1 1 0 !important;
   min-width: 0 !important;

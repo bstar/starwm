@@ -404,14 +404,28 @@ Sway, swaymsg, grim and Foot installed.
 
 #### Pointer appearance
 
-STAR/WM uses the same Xcursor theme for its decorations and standard
-Wayland cursor roles. Set `XCURSOR_THEME` and `XCURSOR_SIZE` before starting
-the session to change them together. Defaults are `default` and 24.
-The session passes these settings to launched programs and activated services.
-Applications using `wp_cursor_shape_v1` can request a hand, text caret or
-resize cursor without supplying their own artwork. Applications that submit
-their own cursor images, including custom web and game cursors, retain control
-of those images. Hidden cursors stay hidden over application content.
+Open the Playtronics ribbon menu and choose **System**, **Stipple** or
+**Chicago** under **Cursor**. The choice applies to all monitors and workspaces
+in this desktop profile. Search the launcher for “Cursor” or use
+`starwm cursor stipple`, `starwm cursor chicago` or `starwm cursor system`.
+Run `starwm cursor` to see the current selection.
+
+Stipple has a dithered arrow and Chicago has a solid black arrow. Both arrows
+measure 14 × 19 visible pixels at 1×. Each theme includes [all 36 Wayland
+pointer roles](docs/cursor-reference.png) drawn in whole pixels on a 24 × 24
+canvas with integer magnification.
+
+The theme covers window frames, desktop controls and apps requesting named
+shapes. For clients that submit images, STAR/WM recognizes the stock artwork
+from the session theme, the system default, Adwaita and both Playtronics
+themes. It checks only the cursor image when it changes. This lets an open
+browser follow theme changes while custom artwork, unfamiliar cursors and
+hidden pointers remain under application control. New Xcursor clients also
+receive the theme with legacy names such as `left_ptr`, `hand2` and `xterm`.
+
+**System** follows the host cursor theme. Set `XCURSOR_THEME` and
+`XCURSOR_SIZE` before starting the session to customize it. The defaults are
+`default` and 24.
 
 #### Running directly on the monitors
 
@@ -553,6 +567,82 @@ Put `bin/starconnections` on PATH alongside `starwm`. It uses system Python 3
 with PyGObject, GTK 4, libnm introspection and dbus-python. The panel uses
 nmcli and bluetoothctl. Controls affect the machine running STAR/WM.
 
+### Panel alerts
+
+Mail, Messages, Cord, X and WhatsApp show **Pilot light** on their panel icons.
+The coral dot pops once when the unread count rises. With motion disabled
+it appears immediately. Hiding a running panel keeps its alert.
+
+Right-click a lit icon and choose **Clear alert**, or middle-click it
+without opening the panel. **Clear all alerts** is available by right-clicking
+any panel icon or the empty part of its footer while an alert is active.
+Clearing a light leaves messages unread. The light stays off through a
+desktop reload and partial reads. It returns when the reported count rises
+or a cleared badge disappears and reappears.
+
+Use `starwm dock clear-alerts` for every panel, or specify an app or panel
+label, for example `starwm dock clear-alerts R2`. In `starwm dock list --json`,
+`unread` reflects the app's state and `alert` tracks the Pilot light.
+
+The Messages and Cord controllers launched by the desktop publish their
+existing unread totals to private files under `$STARWM_PANEL_DIR` in the
+session runtime directory. Use builds of both apps with that support.
+The web panels use the site's title count or an unread badge. X includes
+notifications and direct messages. Only running panels report alerts.
+
+### Playtronics Mail
+
+Open the envelope in the left footer or run `starwm dock toggle starmail`.
+For first-time registration, use Python 3 with PyGObject, GTK 3, GdkPixbuf,
+libsoup 3, WebKitGTK 4.1 and libsecret. From this checkout, run
+
+    starwm dock starmail left --size 1259 --run "$PWD/bin/starmail"
+
+Mail uses the saved Gmail account from Tortuga Mail when available. Otherwise
+enter a Google app password when prompted. The password stays in the desktop
+keyring. Run `bin/starmail --check` to test read-only Inbox access.
+
+Mail opens to the full Gmail **Inbox**, with new conversations above previously
+seen ones. Choose **The Feed** for mailing lists or **Paper Trail** for purchases
+and receipts. The top **Folders** menu includes Imbox, All Mail, Starred, Sent,
+Quiet senders and the optional Screener for new senders. On small panels,
+use **…** for folders and queues. Ctrl+K searches Gmail. Use the sender menu
+in the reader to route future messages from that sender.
+Click the sender’s avatar in an open message to choose a PNG or JPEG photo
+or select **Use default**. Mail saves a small thumbnail locally for that
+address and account. By default, the inbox and reader show an embedded
+Face photo, an organization icon, or initials. With **Folders → Auto-load
+images** enabled, Mail requests visible senders’ icons from Google using
+the base domain only. It skips common personal mail providers. These icons
+are visual cues and do not verify the sender’s identity.
+
+Gmail labels appear on conversations and in the reader. Select a label in
+the reader or under **Folders → Gmail labels** to open that mailbox.
+Use **Reply Later** to queue a conversation, **Focus & Reply** to work through
+the queue, and **Set Aside** to keep a conversation handy.
+
+Sender rules and queue IDs live under `$XDG_DATA_HOME/starmail` (normally
+`~/.local/share/starmail`). They do not move mail or create labels in Gmail.
+Previews leave mail unread. The star, read state, archive and send controls
+act on Gmail. Compose and reply send plain text. **Reply All** uses Reply-To
+when supplied, includes the original To and Cc recipients and omits the
+connected account. Review and edit both fields before sending.
+The envelope's Pilot light
+tracks unread Inbox mail and refreshes about every 90 seconds.
+
+HTML opens in a sandboxed WebKit frame with scripts and cookies disabled.
+Opening an email loads its HTTPS images directly. This can tell senders
+you opened the message. Turn off **Folders → Auto-load images** to load
+only embedded artwork by default. **Load images** and **Hide images**
+apply to the open message. Focus & Reply skips automatic remote loading.
+Use **Plain text** or the zoom controls at the foot of the reader. Click an
+attachment to save a copy. Selecting a message opens the reader over the
+list at every width. Back, Close and Escape return to the same place in
+the folder. Mouse Back and Forward navigate messages, folders and searches.
+Web links in HTML and plain text open in the default browser and leave the
+message open in Mail.
+Mail fetches message bodies only when you open them.
+
 ### Playtronics weather
 
 STAR/WEATHER lives in the right panel. Select its sun icon in the tray or
@@ -610,12 +700,38 @@ The panel runs X in a Chromium app window with a dedicated profile under
 `$XDG_DATA_HOME/startwitter/chromium`. Sign in directly in the panel.
 The bundled extension adds STAR navigation on x.com only. Google sign-in
 opens in Chromium, sharing the panel profile. **+ Post** opens the composer.
+Use **Show X shortcuts** in the header to expand the extra navigation row.
+
+### WhatsApp
+
+Select the green handset in the right footer or run
+`starwm dock toggle whatsapp`. For first-time registration with
+Chromium installed, run this from the repository root, adjusting the width
+to match the other right-panel apps.
+
+    starwm dock whatsapp right --size 587 --run "$PWD/bin/whatsapp"
+
+Link your phone using the QR code or **Log in with phone number** in
+WhatsApp Web. Chromium keeps this device in a dedicated profile under
+`$XDG_DATA_HOME/whatsapp/chromium`. To disconnect it, log out in
+WhatsApp or unlink the device from your phone.
+
+Use **Chats** to search conversations or start a new one. Select a row to
+open it. In **Thread**, scroll the compact strip at the top to switch
+conversations without giving up chat width. **Alt+L** toggles between
+the list and the thread. Both views use the full panel width, even on a
+wide display. The bundled extension only runs on
+`web.whatsapp.com`. WhatsApp handles linking and messaging directly.
 
 ### Wayland windows
 
 Click the Ribbon icon at the far left of the top panel to open system settings.
 The Playtronics menu lists Playtronics first, followed by **Retro themes**
 grouped by platform. Select a theme to apply it to the chosen workspace scope.
+
+Click a workspace number next to the Ribbon to switch workspaces on that
+monitor. The dithered highlight glides to the selected number. Empty
+workspaces only appear while selected.
 
 In the Playtronics menu, **Window border** selects the focused window’s
 accent outline. Choose Solid, Dithered, Dashed, Dotted, Dash-dot or Corners.
@@ -718,8 +834,11 @@ text and video at their native scale.
 Direct mouse movement follows the pointer. Panels stay on their monitor.
 The host needs Wayland viewporter support to display the transitions.
 
-Side panels extend to the bottom of the screen. The dock centers in the
-remaining space. Select **Playtronics → Expanded dock** to fill that space.
+Side panels extend to the bottom of the screen. Each open panel has its
+own footer, with icons aligned to the outer edge of the display. The expanded
+dock and footers are 42 logical pixels tall. The floating dock is 34 pixels
+tall with a 4-pixel gap above and below. The dock centers between the panels.
+Select **Playtronics → Expanded dock** to fill that space.
 Use the arrows at the right end of either dock to switch modes on that
 workspace, or select **All workspaces** in the menu before toggling.
 The search icon opens RUN. Pinned apps appear as icons next to Search,
@@ -730,15 +849,19 @@ the app closes and across desktop restarts. Right-click its icon and
 choose **Unpin from dock** to remove the shortcut and leave the app running.
 If a running window has no matching launcher, pin the program from RUN.
 
-Glide marks the front window on each monitor with a sliding tab. The tab
-stays selected while you use a side panel or another monitor. Hovering
-over a pin or window lifts its icon. Windows from the same app show their individual
-titles, and minimized windows have dimmed labels. When space is tight,
-keyboard slot letters replace the labels.
+Glide’s sliding tab and dithered gradient follow keyboard focus. Focusing a side panel clears the middle selection.
+Moving focus to another monitor clears the selection on the previous one.
+Hovering over a tab reveals soft blue dots in random order, brightest
+behind the center of its label. Dock pins and controls
+show the same effect around their icons. Pins and side-panel icons grow in
+place, keeping equal padding above and below. On the side panels, neighboring
+icons grow a little as the pointer approaches. Windows from the same app show their
+individual titles, and minimized windows have dimmed labels.
+When space is tight, keyboard slot letters replace the labels.
 
 Maximized Playtronics windows stop above the bottom dock on each monitor.
 With the floating dock, both bottom corners of the window are rounded.
-When the front window is maximized and meets the expanded dock, its bottom
+When the focused window is maximized and meets the expanded dock, its bottom
 border follows the curve of the active tab.
 True fullscreen still covers the entire display.
 
@@ -896,9 +1019,11 @@ desktop has focus, these shortcuts control its panels.
 
 Drag the panel’s inner edge to resize it. Each side has one shared tab.
 Click it to hide the active panel, then click it at the screen edge to
-reopen the last app used on that side. Switch apps using the icons in the
-rail below the panel. The active app is highlighted. Clicking its icon
-hides the panel. The floating dock can overlap the rail when it grows wide enough.
+reopen the last app used on that side. The footer stays visible below the
+app in both dock modes. Click an icon to switch apps or click the highlighted
+icon to hide the panel. Hover over the corner strip to reveal a closed
+panel’s icons. Right-click the footer and enable **Show when closed** to
+keep them visible.
 
 Right-click a Playtronics window’s title bar and choose **Move to left panel**
 or **Move to right panel**. This moves the window you clicked, even when another
@@ -923,7 +1048,9 @@ window processes and Xwayland. Select the pin again to launch a fresh
 window if the pin has a launch command. The command-line form above acts
 immediately and accepts a panel label from `starwm msg dock list` too.
 
-STAR/CORD and STAR/MESSAGES use native viewers. STAR/MESSAGES
+Playtronics panel apps stack navigation and content vertically at every
+width. STAR/FLUX keeps its left project menu. STAR/CORD and STAR/MESSAGES
+use native viewers. STAR/MESSAGES
 receives `--dock` for its full-width thread, composer and conversation list
 stacked vertically. Standalone launches keep their own layout. Existing
 default Messages pins upgrade on load. Custom commands stay unchanged.

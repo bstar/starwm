@@ -54,13 +54,16 @@ pub fn class(app: &str) -> String {
     format!("starwm.dock.{app}")
 }
 
-/// Native viewers provide their own dock app ID.
+/// Graphical viewers and web panels start directly, without a terminal.
 pub fn command(app: &str) -> String {
     if app == "starcord" {
         return "starcord --dock".into();
     }
     if app == "starmessages" {
         return "starmessages --native --dock".into();
+    }
+    if matches!(app, "whatsapp" | "starmail") {
+        return app.into();
     }
     if app == "applemusic" {
         return app.into();
@@ -257,6 +260,7 @@ pub enum Ask {
     DockList { json: bool },
     Dock { output: Option<String>, app: String, edge: Option<Edge>, size: Option<i32>, span: Option<i32>, below: Option<String>, run: Option<String> },
     DockToggle(String),
+    DockClearAlerts(Option<String>),
     DockKill(String),
     DockPin(Edge, Pin),
     Undock(String),
@@ -293,6 +297,7 @@ pub enum Ask {
     WorkspaceOn(usize, String),
     Palette(String),
     Variant(String),
+    Cursor(Option<String>),
     Pattern(Option<String>),
     /// The clock's ways, or one of them set: the config's key and value.
     Clock(Option<(&'static str, String)>),
@@ -303,10 +308,11 @@ pub enum Ask {
 pub const HELP: &str = "\
 dock APP left|right [--output NAME] [--size N] [--span N] [--below APP] [--run COMMAND]
                              keep a program at an edge (staramp, starmessages,
-                             starcord, applemusic, or an open window by its letter)
+                             starcord, starmail, whatsapp, applemusic, or a window letter)
 dock pin left|right on|here|off   pin globally, here, or remember per workspace
 dock kill APP                force quit a panel app and retain its pin
 dock toggle APP              put it away, or back where it was
+dock clear-alerts [APP]      dismiss panel alerts for one app or all apps
 dock list [--json]           what is docked, where, how big
 undock APP                   back to a window among the others
 mode focus|monitor left|right|up|down
@@ -333,6 +339,7 @@ ws N [OUTPUT]                switch workspace 1–10 on the active or named moni
 pattern [NAME]               list patterns or set the active Playtronics workspace
 palette NAME                 Playtronics accent from the desktop menu, or auto
 variant NAME                 Playtronics surfaces: graphite or newsprint
+cursor [NAME]                show or set the cursor theme: system, stipple or chicago
 clock                        how the clock reads
 clock 12|24                  twelve hours with AM and PM, or twenty-four
 clock seconds on|off
@@ -433,6 +440,8 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         ["dock"] | ["dock", "list"] => Ok(Ask::DockList { json }),
         ["dock", "pin", side, mode @ ("on" | "here" | "off")] => Ok(Ask::DockPin(
             Edge::named(side).ok_or("expected left or right")?, match *mode { "on" => Pin::All, "here" => Pin::Here, _ => Pin::Local })),
+        ["dock", "clear-alerts"] => Ok(Ask::DockClearAlerts(None)),
+        ["dock", "clear-alerts", app] => Ok(Ask::DockClearAlerts(Some(app.to_string()))),
         ["dock", "kill", app] => Ok(Ask::DockKill(app.to_string())),
         ["dock", "toggle", app] => Ok(Ask::DockToggle(app.to_string())),
         ["dock", app] | ["dock", app, _] => {
@@ -485,6 +494,8 @@ pub fn parse(words: &[&str]) -> Result<Ask, String> {
         ["ws", n] => n.parse::<usize>().ok().filter(|n| *n > 0).map(|n| Ask::Workspace(n - 1)).ok_or(format!("no workspace `{n}`")),
         ["pattern"] => Ok(Ask::Pattern(None)),
         ["pattern", name] => Ok(Ask::Pattern(Some(name.to_string()))),
+        ["cursor"] => Ok(Ask::Cursor(None)),
+        ["cursor", name] => Ok(Ask::Cursor(Some(name.to_string()))),
         ["variant", name] => Ok(Ask::Variant(name.to_lowercase())),
         ["palette", name] => Ok(Ask::Palette(name.to_lowercase())),
         ["clock"] => Ok(Ask::Clock(None)),
@@ -569,6 +580,14 @@ mod tests {
     }
 
     #[test]
+    fn whatsapp_launches_as_a_graphical_panel() {
+        assert_eq!(command("whatsapp"), "whatsapp");
+        assert_eq!(command("starmail"), "starmail");
+        let entry = "whatsapp\tright\t587\t0\tshown\twhatsapp\n";
+        assert_eq!(write(&read(entry)), entry);
+    }
+
+    #[test]
     fn asked() {
         assert_eq!(parse(&["outputs", "--json"]), Ok(Ask::Outputs { json: true }));
         assert_eq!(parse(&["win", "output", "A", "DP-4"]), Ok(Ask::WinOutput { who: "A".into(), name: "DP-4".into() }));
@@ -583,6 +602,8 @@ mod tests {
         assert!(parse(&["dock", "staramp"]).is_err());
         assert!(parse(&["dock", "staramp", "top"]).is_err());
         assert_eq!(parse(&["dock", "list", "--json"]), Ok(Ask::DockList { json: true }));
+        assert_eq!(parse(&["dock", "clear-alerts"]), Ok(Ask::DockClearAlerts(None)));
+        assert_eq!(parse(&["dock", "clear-alerts", "R2"]), Ok(Ask::DockClearAlerts(Some("R2".into()))));
         assert_eq!(parse(&["dock", "kill", "R2"]), Ok(Ask::DockKill("R2".into())));
         assert_eq!(parse(&["dock", "toggle", "starcord"]), Ok(Ask::DockToggle("starcord".into())));
         assert_eq!(parse(&["win", "move", "A", "96,150", "--size", "820x500"]), Ok(Ask::WinMove { who: "A".into(), at: Some((96, 150)), size: Some((820, 500)) }));

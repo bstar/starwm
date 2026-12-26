@@ -12,6 +12,11 @@ pub(super) enum Symbol {
     Files,
     Music,
     Chat,
+    Cord,
+    Weather,
+    Twitter,
+    WhatsApp,
+    Mail,
     Display,
     Other,
 }
@@ -39,7 +44,11 @@ impl Symbol {
             "starfold" | "fold" => (Files, "STAR/Fold"),
             "files" | "org.gnome.nautilus" | "thunar" => (Files, "Files"),
             "staramp" | "staramp-native" | "amp" => (Music, "STAR/Amp"),
-            "starcord" | "cord" => (Chat, "STAR/Cord"),
+            "starcord" | "cord" => (Cord, "STAR/Cord"),
+            "starweather" | "weather" => (Weather, "Weather"),
+            "startwitter" | "twitter" => (Twitter, "X"),
+            "starmail" | "mail" | "org.playtronics.mail" => (Mail, "Mail"),
+            "whatsapp" | "chrome-web.whatsapp.com__-default" => (WhatsApp, "WhatsApp"),
             "legcord" => (Chat, "Legcord"),
             "starmessages" | "messages" | "msgs" => (Chat, "Messages"),
             "discord" => (Chat, "Discord"),
@@ -57,6 +66,11 @@ impl Symbol {
             Code => 0xb9a0ff,
             Note => 0xffc285,
             Photo | Chat => 0x76e3ca,
+            Cord => 0xa4adff,
+            Weather => 0xffce80,
+            Twitter => return p.fg,
+            WhatsApp => 0x70e29d,
+            Mail => 0x82d8fc,
             Terminal => 0xffbd87,
             Files => 0xa7e2ac,
             Music => 0xe8a4d5,
@@ -79,6 +93,53 @@ impl Symbol {
                 cv.ring(cx - 9. * k, cy - 9. * k, 14. * k, 14. * k, 7. * k, color);
                 &[(15., 15., 21., 21.)]
             }
+            Cord => &[
+                (9., 3., 5., 21.),
+                (19., 3., 15., 21.),
+                (3., 9., 22., 9.),
+                (2., 15., 21., 15.),
+            ],
+            Weather => {
+                cv.ring(cx - 5.5 * k, cy - 5.5 * k, 11. * k, 11. * k, 5.5 * k, color);
+                for i in 0..8 {
+                    let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                    let ray = |r: f32| at(12. + r * cos, 12. + r * sin);
+                    cv.stroke(&[(ray(8.5), ray(11.))], 1.75 * k, color);
+                }
+                return;
+            }
+            WhatsApp => {
+                // Break the circle at the tail, so it reads as a speech bubble
+                // at the same size and stroke weight as the other panel icons.
+                let arc = |i: usize| {
+                    let a = (150. + 330. * i as f32 / 28.).to_radians();
+                    at(12. + 9.3 * a.cos(), 12. + 9.3 * a.sin())
+                };
+                let mut outline = Vec::with_capacity(30);
+                for i in 0..28 {
+                    outline.push((arc(i), arc(i + 1)));
+                }
+                outline.extend([(arc(28), at(2.7, 21.3)), (at(2.7, 21.3), arc(0))]);
+                cv.stroke(&outline, 1.75 * k, color);
+                cv.stroke(&[
+                    (at(8.5, 8.), at(8.2, 9.7)),
+                    (at(8.2, 9.7), at(9.5, 12.2)),
+                    (at(9.5, 12.2), at(11.8, 14.5)),
+                    (at(11.8, 14.5), at(14.3, 15.8)),
+                    (at(14.3, 15.8), at(16., 15.5)),
+                    (at(9., 7.8), at(10., 9.7)),
+                    (at(14.3, 14.), at(16.2, 15.)),
+                ], 2.2 * k, color);
+                return;
+            }
+            Twitter => &[
+                (4., 3., 9., 3.),
+                (9., 3., 20., 21.),
+                (20., 21., 15., 21.),
+                (15., 21., 4., 3.),
+                (20., 3., 13., 11.),
+                (11., 13., 4., 21.),
+            ],
             Code => &[
                 (8., 6., 2., 12.),
                 (2., 12., 8., 18.),
@@ -107,7 +168,7 @@ impl Symbol {
                 (4., 10., 4., 17.),
                 (9., 5., 9., 19.),
                 (14., 9., 14., 16.),
-                (19., 3., 19., 20.),
+                (19., 3., 19., 21.),
             ],
             Note => &[
                 (5., 3., 16., 3.),
@@ -119,14 +180,18 @@ impl Symbol {
                 (9., 14., 16., 14.),
                 (9., 18., 13., 18.),
             ],
+            Mail => &[
+                (2., 5., 22., 5.), (22., 5., 22., 19.), (22., 19., 2., 19.),
+                (2., 19., 2., 5.), (2., 6., 12., 13.), (12., 13., 22., 6.),
+            ],
             Chat => &[
-                (3., 4., 21., 4.),
-                (21., 4., 21., 17.),
+                (3., 3., 21., 3.),
+                (21., 3., 21., 17.),
                 (21., 17., 10., 17.),
                 (10., 17., 5., 21.),
                 (5., 21., 5., 17.),
                 (5., 17., 3., 17.),
-                (3., 17., 3., 4.),
+                (3., 17., 3., 3.),
                 (7., 9., 17., 9.),
                 (7., 13., 13., 13.),
             ],
@@ -155,13 +220,13 @@ impl Symbol {
                     (16., 17., 12., 22.),
                 ]
             }
-            Display | Other => {
-                cv.ring(cx - 10. * k, cy - 8. * k, 20. * k, 15. * k, 2. * k, color);
-                if self == Display {
-                    &[(12., 19., 12., 22.), (7., 22., 17., 22.)]
-                } else {
-                    &[(2., 9., 22., 9.)]
-                }
+            Display => {
+                cv.ring(cx - 10. * k, cy - 9. * k, 20. * k, 15. * k, 2. * k, color);
+                &[(12., 18., 12., 20.), (7., 20., 17., 20.)]
+            }
+            Other => {
+                cv.ring(cx - 10. * k, cy - 8. * k, 20. * k, 16. * k, 2. * k, color);
+                &[(2., 9., 22., 9.)]
             }
         };
         let segments: Vec<_> = lines

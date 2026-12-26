@@ -270,7 +270,7 @@ pub(crate) fn change(state: &mut State, pin: bool) {
     d.dirty = true;
     match result {
         Ok(shortcuts) => {
-            d.pin_icons = expanded_dock::pin_icons(&shortcuts);
+            d.pin_icons = expanded_dock::pin_icons(&shortcuts, &d.docks);
             d.shortcuts = shortcuts;
             d.menu_open = false;
             d.panel_target = None;

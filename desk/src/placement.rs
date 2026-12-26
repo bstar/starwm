@@ -250,13 +250,14 @@ mod tests {
     fn nested_resize_user_size_and_minimum() {
         let mut fit = None;
         let small = client_room(area((0, 0, 600, 420)), true);
-        let target = Some((640, 281));
+        let available = 420 - 73 - expanded_dock::HEIGHT - FOOT;
+        let target = Some((640, available));
         assert_eq!(fit_viewer(&mut fit, small, (500, 500, 1104, 461), (640, 100), None), (1, 73, target));
         let saved = fit.as_mut().unwrap();
         assert!(saved.keep_after_commit(target, target));
         assert!(!saved.keep_after_commit(target, Some((645, 220))));
         let large = client_room(area((0, 0, 1202, 648)), true);
-        assert_eq!(fit_viewer(&mut fit, large, (1, 73, 640, 281), (640, 100), Some((700, 230))).2, None);
+        assert_eq!(fit_viewer(&mut fit, large, (1, 73, 640, available), (640, 100), Some((700, 230))).2, None);
         assert!(fit.is_none());
     }
 
@@ -287,7 +288,7 @@ mod tests {
         assert_eq!(center((2560, 0, 3840, 2160), (400, 370)), (4280, 895));
         assert_eq!(center((-1200, 100, 1200, 900), (400, 300)), (-800, 400));
         let room = client_room(area((0, 0, 2560, 1440)), true);
-        assert_eq!(room, (1, 73, 2558, 1301));
+        assert_eq!(room, (1, 73, 2558, 1440 - 73 - expanded_dock::HEIGHT - FOOT));
         assert_eq!(center(room, (1337, 2080)), (611, 73));
         assert_eq!(client_room((900, 36, 930, 1344), false), (901, 37, 928, 1342));
     }

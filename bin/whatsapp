@@ -1,0 +1,15 @@
+#!/bin/sh
+# The first app window joins STAR/WM's launch group. Keep device linking
+# and cookies inside this profile, separate from other Chromium sessions.
+set -eu
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+profile=${XDG_DATA_HOME:-"$HOME/.local/share"}/whatsapp/chromium
+umask 077
+mkdir -p "$profile"
+# Distro wrappers may inject other app extensions and session restore flags.
+browser=chromium
+if [ -x /usr/lib/chromium/chromium ]; then browser=/usr/lib/chromium/chromium; fi
+exec "$browser" --ozone-platform=wayland --user-data-dir="$profile" \
+    --no-first-run --no-default-browser-check --disable-background-mode --force-dark-mode \
+    --disable-extensions-except="$root/share/whatsapp" \
+    --load-extension="$root/share/whatsapp" --app=https://web.whatsapp.com/

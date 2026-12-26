@@ -33,7 +33,7 @@
       a,button {display:grid;place-items:center;color:#a0acb6;text-decoration:none;cursor:pointer;
         border:none;background:none;font:inherit;height:100%;padding:0 8px;white-space:nowrap}
       button {width:32px}
-      .rail-toggle[aria-expanded="true"] {color:#c8afff}
+      .row-toggle[aria-expanded="true"] {color:#c8afff}
       svg {display:block;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
       header>svg {margin-left:12px;stroke-width:1.4}
       header a {min-width:62px}
@@ -67,18 +67,18 @@
       title: handles.map(handle => "@" + handle).join(", "),
     });
   }
-  const toggle = add(header, "button", "", {class: "rail-toggle"});
-  icon(toggle, "M2 3H18V17H2ZM7 3V17");
-  function setRail(hidden) {
-    document.documentElement.dataset.starRail = hidden ? "hidden" : "compact";
-    toggle.title = hidden ? "Show X navigation" : "Hide X navigation";
+  const toggle = add(header, "button", "", {class: "row-toggle"});
+  icon(toggle, "M2 3H18V17H2ZM2 8H18");
+  function setRow(visible) {
+    document.documentElement.dataset.starNavigation = visible ? "open" : "closed";
+    toggle.title = visible ? "Hide X shortcuts" : "Show X shortcuts";
     toggle.setAttribute("aria-label", toggle.title);
-    toggle.setAttribute("aria-expanded", String(!hidden));
+    toggle.setAttribute("aria-expanded", String(visible));
   }
-  setRail(localStorage.getItem("star-twitter-rail") === "hidden");
+  setRow(localStorage.getItem("star-twitter-shortcuts") === "open");
   toggle.onclick = () => {
-    setRail(toggle.getAttribute("aria-expanded") === "true");
-    localStorage.setItem("star-twitter-rail", document.documentElement.dataset.starRail);
+    setRow(toggle.getAttribute("aria-expanded") !== "true");
+    localStorage.setItem("star-twitter-shortcuts", document.documentElement.dataset.starNavigation);
   };
   for (const [title, path] of [
     ["Back", "M16 10H4M9 5L4 10L9 15"],
@@ -96,7 +96,7 @@
   add(form, "input", "", {type: "search", name: "q", placeholder: "Search X",
     "aria-label": "Search X", required: ""});
   add(nav, "a", "+ Post", {href: "/compose/post"});
-  const [back, forward, refresh] = root.querySelectorAll("button:not(.rail-toggle)");
+  const [back, forward, refresh] = root.querySelectorAll("button:not(.row-toggle)");
   back.onclick = () => history.back();
   forward.onclick = () => history.forward();
   refresh.onclick = () => location.reload();
@@ -110,4 +110,29 @@
   };
   update();
   window.navigation?.addEventListener("currententrychange", update);
+})();
+
+// X may show a navigation badge without a numeric page title. Look only at
+// the inbox and notifications controls, even when the shortcuts are collapsed.
+(() => {
+  const navigation = 'a[data-testid="AppTabBar_DirectMessage_Link"], a[data-testid="AppTabBar_Notifications_Link"], header nav a:is([href="/messages"], [href="/i/chat"], [href="/notifications"])';
+  let pending = false;
+  function update() {
+    pending = false;
+    const title = document.title.replace(/^• /, "");
+    const dot = !/^\(\d+\+?\)/.test(title) && [...document.querySelectorAll(navigation)].some(link =>
+      /\b[1-9]\d*\+? (?:unread|new)\b/i.test(link.getAttribute("aria-label") || "") ||
+      [...link.querySelectorAll("span")].some(n => /^[1-9]\d*\+?$/.test(n.textContent.trim())));
+    const next = dot ? "• " + (title || "X") : title;
+    if (document.title !== next) document.title = next;
+  }
+  function schedule() {
+    if (pending) return;
+    pending = true;
+    setTimeout(update, 150);
+  }
+  new MutationObserver(schedule).observe(document.documentElement, {
+    childList: true, subtree: true, attributeFilter: ["aria-label"],
+  });
+  update();
 })();

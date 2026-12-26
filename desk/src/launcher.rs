@@ -32,6 +32,7 @@ pub enum Go {
     Workspace(usize),
     Palette(usize),
     Variant(crate::palette::Variant),
+    Cursor(crate::cursor_style::Style),
     Scheme(usize),
 }
 
@@ -370,6 +371,7 @@ impl Launcher {
             let does = (0..around.workspaces)
                 .map(|n| (format!("Workspace {}", n + 1), Go::Workspace(n)))
                 .chain(around.palettes.iter().enumerate().map(|(i, p)| (format!("Palette {p}"), Go::Palette(i))))
+                .chain(crate::cursor_style::Style::ALL.into_iter().map(|s| (format!("Cursor {}", s.name()), Go::Cursor(s))))
                 .chain(crate::palette::Variant::ALL.into_iter().filter(|_| !around.palettes.is_empty())
                     .map(|v| (format!("Variant {}", crate::capital(v.name())), Go::Variant(v))))
                 .chain(around.schemes.iter().enumerate().map(|(i, s)| (format!("Desktop {s}"), Go::Scheme(i))));

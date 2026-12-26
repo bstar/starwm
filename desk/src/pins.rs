@@ -136,6 +136,14 @@ pub(super) fn menu(d: &Desk, screens: &[Monitor], palette: &Palette, source: Sou
         Source::Rail(i) => d.docks.get(i),
         _ => None,
     };
+    if matches!(source, Source::Rail(_) | Source::Tray(_) | Source::Side(_)) && d.pilot.active_mask() != 0 {
+        let mut alerts = Vec::new();
+        if panel.is_some_and(|k| d.pilot.active(&k.app)) {
+            alerts.push(("Clear alert".into(), false, Act::ClearAlert));
+        }
+        alerts.push(("Clear all alerts".into(), false, Act::ClearAllAlerts));
+        sections.push(("PANEL ALERTS", alerts));
+    }
     if panel.is_some() {
         sections.push(("APPEARANCE", vec![("Change icon…".into(), false, Act::Badge(badges::Action::Open))]));
     }
@@ -173,8 +181,7 @@ pub(super) fn menu(d: &Desk, screens: &[Monitor], palette: &Palette, source: Sou
     };
     if let Some(edge) = tray {
         let pinned = d.profiles[d.menu_output].scope.tray_pinned(edge);
-        let label = if pinned { "Auto-hide icons" } else { "Pin icons to all desktops" };
-        sections.push(("ICON TRAY", vec![(label.into(), false, Act::PinTray(edge))]));
+        sections.push(("PANEL ICONS", vec![("Show when closed".into(), pinned, Act::PinTray(edge))]));
     }
     if !rows.is_empty() || sections.is_empty() {
         sections.push(("PANEL PLACEMENT", rows));

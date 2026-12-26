@@ -1,0 +1,326 @@
+#whatsapp-panel {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 2147483647;
+  height: 32px;
+}
+html:has(> #whatsapp-panel) {
+  color-scheme: dark;
+  background: #16181a;
+  --wa-ink: #e6e9ed;
+  --wa-muted: #a0acb6;
+  --wa-line: #373e44;
+  --wa-mint: #83e3ae;
+  --wa-face: #1e2124;
+  --wa-well: #16181a;
+}
+html:has(> #whatsapp-panel) #app {
+  top: 32px !important;
+  height: calc(100dvh - 32px) !important;
+  min-height: 0 !important;
+  min-width: 0 !important;
+  font-family: "IBM Plex Sans", sans-serif;
+  scrollbar-color: #485058 transparent;
+  scrollbar-width: thin;
+  --app-background: var(--wa-well);
+  --app-background-stripe: var(--wa-well);
+  --panel-background: var(--wa-face);
+  --panel-header-background: #25292d;
+  --panel-background-deep: var(--wa-well);
+  --compose-panel-background: var(--wa-face);
+  --background-default: var(--wa-well);
+  --background-default-hover: #25292d;
+  --background-default-active: #303d3d;
+  --background-default-rgb: 22,24,26;
+  --incoming-background: #292e32;
+  --outgoing-background: #214639;
+  --conversation-panel-background: var(--wa-well);
+  --primary: var(--wa-ink);
+  --primary-strong: var(--wa-ink);
+  --text-primary-strong: var(--wa-ink);
+  --message-primary: var(--wa-ink);
+  --secondary: var(--wa-muted);
+  --border-default: var(--wa-line);
+  --border-list: var(--wa-line);
+  --search-input-background: #25292d;
+  --intro-background: var(--wa-well);
+}
+#app :is(#side, #main) :is(header, footer) { background-color: #25292d !important; }
+#app :is(#side, #pane-side, #main) { min-width: 0 !important; }
+#app #side, #app #pane-side { background-color: var(--wa-well) !important; }
+#app :is(#side, #main) :is(input, [contenteditable="true"], [dir="auto"]) {
+  font-family: "IBM Plex Sans", sans-serif !important;
+}
+#app #pane-side [role="row"]:hover { background-color: #25292d !important; }
+#app #pane-side [aria-selected="true"] { box-shadow: inset 2px 0 var(--wa-mint); }
+
+/* Fit the original sign-in controls without scaling the QR code.
+   Restrict these rules to the landing screen, outside of chat and dialogs. */
+#app > div > div > div:has([data-testid^="link-device-"], [data-testid^="link_device_"]):not(:has(.two, #side, #main)) {
+  min-width: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 18px clamp(10px, 4vw, 28px) !important;
+  box-sizing: border-box;
+  overflow: auto !important;
+  scrollbar-width: thin;
+  background: radial-gradient(#292e30 .7px, transparent .9px) 0 0 / 6px 6px, var(--wa-well) !important;
+  color: var(--wa-ink) !important;
+  font-family: "IBM Plex Sans", sans-serif !important;
+
+  & > div:first-child:not(.two):has([data-testid="wa-wordmark"]) { display: none !important; }
+  & > div:nth-child(2) {
+    width: min(100%, 478px) !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    margin-inline: auto;
+    flex: 1 0 auto !important;
+    justify-content: center !important;
+    & > div, & > div > div {
+      min-width: 0 !important;
+      width: 100% !important;
+      box-sizing: border-box !important;
+    }
+    /* The separate account-creation promotion assumes a desktop-width form. */
+    & > div:has([data-testid="wa-web-landing-promo-get-started"]) { display:none !important; }
+    & > div:first-child > div {
+      background: var(--wa-face) !important;
+      border: 1px solid var(--wa-line) !important;
+      border-radius: 10px !important;
+      padding: clamp(14px, 4vw, 24px) !important;
+      & :is(div, li, strong) {color:var(--wa-ink) !important; font-family:inherit !important}
+      & li > div:first-child {
+        background: #293c35 !important;
+        border-color: #446457 !important;
+        & > div {color:var(--wa-mint) !important}
+      }
+      & li > div:last-child {font-size:15px !important; line-height:22px !important}
+      & div:has(> [data-testid="link_device_qr_phone_number_shortcut_link"]) > div:first-child,
+      & [data-testid="link-device-phone-number-entry-screen"] > div:first-child > div {
+        font-size: 23px !important;
+        font-weight: 500 !important;
+      }
+      & :is([data-testid$="_link"], [data-testid$="_link"] *) {color:var(--wa-mint) !important}
+    }
+  }
+  & > div:last-child, & > div:last-child * {color:var(--wa-muted) !important}
+  & [data-testid="link-device-qr-code"] {
+    background: white !important;
+    box-shadow: 0 0 0 9px white;
+    margin-block: 10px;
+  }
+  & :is([data-testid="link-device-phone-number-entry-screen"], [data-testid="link_device_phone_number_input_wrapper"]) {
+    max-width: 100% !important;
+  }
+  & [data-testid="phone-number-country-selector"],
+  & [data-testid="link_device_phone_number_input_wrapper"] > div {
+    background: var(--wa-well) !important;
+    border-color: #485058 !important;
+    border-radius: 6px !important;
+  }
+  & :is([data-testid="phone-number-country-selector"] span, input[type="tel"], [data-testid="phone-number-input"]) {
+    color: var(--wa-ink) !important;
+    caret-color: var(--wa-mint);
+  }
+}
+html:has(> #whatsapp-panel[data-pane]) #app .two {
+  width: 100% !important;
+  height: 100% !important;
+  top: 0 !important;
+  margin: 0 !important;
+}
+#app .two, #app :is(div:has(> #side), div:has(> #main), div:has(> [data-star-box])),
+#app > div, #app > div > div, #app > div > div > div {
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+#app [data-star-box] {
+  min-width: 0 !important;
+  max-width: none !important;
+  flex: 1 1 0 !important;
+}
+html:has(> #whatsapp-panel[data-pane="chats"]) #app [data-star-box="thread"] {
+  display: none !important;
+}
+/* Use the whole panel for the list and leave unrelated dialogs alone. */
+#app .two:not(:has(#main)) div:has(> #side) {
+  flex: 1 0 0 !important;
+  max-width: none !important;
+}
+#app .two:not(:has(#main)) > div:has(> #side) + div:not([data-testid]) {
+  display: none !important;
+}
+#app :is([data-testid="link_device_auto_logout_toggle"], [data-testid="phone-number-country-selector"]) svg {
+  color: var(--wa-muted) !important;
+}
+
+/* WhatsApp leaves these empty layers over the chat even while closed.
+   Their desktop column dividers otherwise cut through messages and input. */
+#app .two :is([data-testid="drawer-middle"], [data-testid="drawer-left"]) {
+  border-inline: 0 !important;
+}
+
+/* Preserve the virtual list's vertical scroll range and row offsets. Turn
+   the scroll container across the top and its contents back upright so
+   WhatsApp still handles selection, ordering, focus and loading more rows. */
+html:has(> #whatsapp-panel[data-pane="thread"]) #app .two {
+  --strip: 56px;
+  & > [data-testid="chatlist-header"] { display: none !important; }
+  & > [data-star-box="thread"] {
+    margin-top: var(--strip) !important;
+    height: calc(100% - var(--strip)) !important;
+    width: 100% !important;
+    border-inline: none !important;
+  }
+  & > [data-star-box="chats"] {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    transform: translateY(var(--strip)) rotate(-90deg);
+    transform-origin: top left;
+    width: var(--strip) !important;
+    height: 100vw !important;
+    overflow: hidden;
+    border: 0 !important;
+    background: var(--wa-face);
+  }
+  & [data-star-box="chats"] > header,
+  & #side > :not(#pane-side):not(:has(#pane-side)) { display: none !important; }
+  & #side, & #pane-side {
+    width: var(--strip) !important;
+    max-width: none !important;
+    height: 100% !important;
+    scrollbar-width: none;
+    background: var(--wa-face) !important;
+  }
+  & #pane-side:has([data-testid="chat-list"]) > :not([data-testid="chat-list"]):not(:has([data-testid="chat-list"])) {
+    display: none !important;
+  }
+  /* WhatsApp paints selection on several nested elements. Only the upright
+     cell draws a marker, so the hit area and the visual center agree. */
+  & #pane-side :is([role="row"], [role="row"] > *, [role="row"] > * > *,
+                   [aria-selected], [data-testid="cell-frame-container"]) {
+    background: transparent !important;
+    box-shadow: none !important;
+    border: 0 !important;
+  }
+  & #pane-side [data-testid="cell-frame-container"] {
+    transform: translateX(var(--strip)) rotate(90deg);
+    transform-origin: top left;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 2px !important;
+    width: 72px !important;
+    height: var(--strip) !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-sizing: border-box;
+    cursor: pointer;
+    overflow: hidden;
+    color: var(--wa-muted);
+    & * { pointer-events: none !important; }
+    & > div:first-child {
+      position: relative !important;
+      width: 28px !important;
+      height: 28px !important;
+      flex: none !important;
+      padding: 0 !important;
+      border-radius: 50%;
+      transition: transform .16s ease;
+      & > div {
+        position: absolute !important;
+        inset: 0 auto auto 0 !important;
+        transform: scale(calc(28 / 48));
+        transform-origin: top left;
+        align-items: center !important;
+        justify-content: center !important;
+        padding: 0 !important;
+        width: 48px !important;
+        min-width: 48px !important;
+        height: 48px !important;
+        & > div { height: 48px !important; }
+      }
+    }
+    & > div:nth-child(2) {
+      flex: none !important;
+      width: 68px !important;
+      &, & > div, & [data-testid="cell-frame-title"], & [data-testid="cell-frame-title"] > div {
+        display: block !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: 0 !important;
+        min-width: 0 !important;
+        height: 14px !important;
+        line-height: 14px !important;
+        text-align: center !important;
+      }
+      & :is([data-testid="cell-frame-primary-detail"],[data-testid="cell-frame-secondary"]) {
+        display: none !important;
+      }
+    }
+    & [data-testid="cell-frame-title"] [dir="auto"] {
+      display: block !important;
+      width: 100% !important;
+      font: 500 11px/14px "IBM Plex Sans", sans-serif !important;
+      color: inherit !important;
+      text-align: center !important;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    &:hover { color: var(--wa-ink); }
+    @media (prefers-reduced-motion: no-preference) {
+      &:hover > div:first-child { transform: translateY(-1px) scale(1.075); }
+    }
+  }
+  & #pane-side [role="row"]:is([aria-selected="true"], :has([aria-selected="true"])) [data-testid="cell-frame-container"] {
+    & [data-testid="cell-frame-title"] [dir="auto"] { color: var(--wa-mint) !important; }
+    &::after {
+      content: "";
+      display: block !important;
+      position: absolute !important;
+      inset: auto auto 0 50% !important;
+      transform: translateX(-50%);
+      width: 26px;
+      height: 2px;
+      border-radius: 2px;
+      background: var(--wa-mint) !important;
+    }
+  }
+}
+
+/* The list view keeps WhatsApp's navigation actions, in a single top row. */
+html:has(> #whatsapp-panel[data-pane="chats"]) #app .two:has(> [data-testid="chatlist-header"]) {
+  --nav-height: 44px;
+  & > [data-testid="chatlist-header"] {
+    position: absolute !important;
+    inset: 0 0 auto !important;
+    padding: 2px 8px !important;
+    height: var(--nav-height) !important;
+    width: 100% !important;
+    box-sizing: border-box;
+    overflow-x: auto;
+    scrollbar-width: none;
+    background: var(--wa-face) !important;
+    border-bottom: 1px solid var(--wa-line);
+  }
+  & > [data-testid="chatlist-header"] > div,
+  & :is([data-testid="navbar-primary-section"], [data-testid="navbar-footer-section"]),
+  & :is([data-testid="navbar-primary-section"], [data-testid="navbar-footer-section"]) > div {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center;
+    width: auto !important;
+    height: 40px !important;
+    min-width: max-content !important;
+  }
+  & > [data-testid="chatlist-header"] > div { flex: 1; justify-content: space-between; }
+  & > [data-testid="chatlist-header"] hr { display: none; }
+  & > div:has(> #side) {
+    margin-top: var(--nav-height) !important;
+    height: calc(100% - var(--nav-height)) !important;
+    border-inline: 0 !important;
+  }
+}

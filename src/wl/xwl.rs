@@ -86,6 +86,7 @@ pub fn start(state: &mut State, handle: &LoopHandle<'static, State>, wayland_dis
         .map_err(|e| e.to_string())?;
     let fd = theirs.as_raw_fd();
     let mut cmd = Command::new("Xwayland");
+    crate::cursor_style::Style::load().client(&mut cmd);
     cmd.arg(&display).args(["-rootless", "-noreset"]).env("WAYLAND_SOCKET", fd.to_string()).stdin(Stdio::null());
     unsafe {
         use std::os::unix::process::CommandExt;

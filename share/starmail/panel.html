@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: https:; frame-src 'self' about:; font-src data:; form-action 'none'; base-uri 'none'">
+<title>Mail</title>
+<style>/* panel.css */</style>
+</head>
+<body>
+<header class="top">
+  <button id="home" title="Inbox" data-icon="mail">Mail</button>
+  <form id="search"><span data-icon="search"></span><input type="search" id="query" placeholder="Search Gmail" aria-label="Search Gmail"><kbd>Ctrl K</kbd></form>
+  <button id="refresh" title="Refresh Gmail" data-icon="refresh"></button>
+  <button id="write" class="primary" data-icon="write">Write</button>
+</header>
+<main>
+  <section class="rail" id="mailboxes" aria-label="Mailboxes">
+    <nav id="boxes" aria-label="Mail folders"></nav>
+    <div id="extra" hidden></div>
+    <div id="summary"></div>
+    <div id="list" role="list" aria-label="Conversations"></div>
+  </section>
+  <section class="reader" id="reader" aria-label="Email" hidden>
+    <div id="tools"></div>
+    <div id="heading"></div>
+    <div id="paper"></div>
+    <div id="format"></div>
+  </section>
+</main>
+<div id="toast" role="status" hidden></div>
+<dialog id="senderPhoto" aria-labelledby="photoTitle">
+  <div class="actions"><h2 id="photoTitle">Sender photo</h2><button id="cancelPhoto" aria-label="Cancel" data-icon="close"></button></div>
+  <p id="photoAddress"></p>
+  <p>This photo appears only in Mail on this device.</p>
+  <div class="actions"><button id="resetPhoto">Use default</button><button id="choosePhoto" class="primary">Choose photo…</button></div>
+</dialog>
+<dialog id="login">
+  <form id="account">
+    <h2 data-icon="mail">Connect Gmail</h2>
+    <p id="loginHelp"></p>
+    <input type="email" id="address" placeholder="Gmail address" required autocomplete="off" aria-label="Gmail address">
+    <input type="password" id="password" placeholder="Google app password" required autocomplete="off" aria-label="Google app password">
+    <p>Use a <a href="https://myaccount.google.com/apppasswords">Google app password</a>. Mail saves it in your desktop keyring.</p>
+    <div class="actions"><button type="button" id="retry">Retry saved account</button><button class="primary">Connect</button></div>
+  </form>
+</dialog>
+<dialog id="compose">
+  <form id="draft">
+    <div class="actions"><h2 id="draftTitle">Write</h2><button type="button" id="cancel" title="Close draft" data-icon="close"></button></div>
+    <label>To<input id="to" required autocomplete="off" spellcheck="false"></label>
+    <label>Cc<input id="cc" autocomplete="off" spellcheck="false"></label>
+    <label>Subject<input id="subject" autocomplete="off"></label>
+    <textarea id="body" placeholder="Write a message…" required aria-label="Message"></textarea>
+    <div class="actions"><span id="from"></span><button id="send" class="primary" data-icon="send">Send</button></div>
+    <div id="sendError" role="alert"></div>
+  </form>
+</dialog>
+</body>
+</html>

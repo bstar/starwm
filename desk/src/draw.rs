@@ -255,7 +255,8 @@ impl Cv {
 
     /// A box with round corners: filled, or with `line` an outline one
     /// hairline wide, just inside it.
-    fn round(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, line: bool, c: u32) {
+    fn round(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, line: bool,
+             color: impl Fn(i32, i32, i32) -> u32) {
         let (x0, y0, x1, y1) = (self.dev(x), self.dev(y), self.dev(x + w), self.dev(y + h));
         let (cx, cy) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
         let (hx, hy) = ((x1 - x0) as f32 / 2.0, (y1 - y0) as f32 / 2.0);
@@ -271,6 +272,7 @@ impl Cv {
                     cover -= (0.5 - d - t).clamp(0.0, 1.0);
                 }
                 if cover > 0.0 {
+                    let c = color(px - x0, py - y0, y1 - y0);
                     self.blend((py * self.w + px) as usize, c, (cover * 255.0 + 0.5) as u32);
                 }
             }
@@ -303,11 +305,17 @@ impl Cv {
     }
 
     pub fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
-        self.round(x, y, w, h, r, false, c);
+        self.round(x, y, w, h, r, false, |_, _, _| c);
+    }
+
+    /// Shade a rounded fill by local device-pixel coordinates and box height.
+    pub(crate) fn rrect_with(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32,
+                             color: impl Fn(i32, i32, i32) -> u32) {
+        self.round(x, y, w, h, r, false, color);
     }
 
     pub fn ring(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
-        self.round(x, y, w, h, r, true, c);
+        self.round(x, y, w, h, r, true, |_, _, _| c);
     }
 
     /// Lines `width` wide with round ends, each a pair of points.
@@ -366,6 +374,12 @@ impl Cv {
 
     /// Text with its baseline at `base`: how far it ran.
     pub fn text(&mut self, f: Font, size: f32, x: f32, base: f32, s: &str, c: u32) -> f32 {
+        self.text_with(f, size, x, base, s, |_| c)
+    }
+
+    /// Choose ink by device column so a moving selection can cross a glyph.
+    pub(crate) fn text_with(&mut self, f: Font, size: f32, x: f32, base: f32, s: &str,
+                            ink: impl Fn(i32) -> u32) -> f32 {
         let px = size * self.s;
         let start = x * self.s;
         let phase = ((start - start.floor()) * 4.0).round() as i32;
@@ -381,7 +395,7 @@ impl Cv {
                 let tx = gx + x;
                 let cover = r.cover[(y * r.w + x) as usize];
                 if cover > 0 && tx >= 0 && tx < self.w {
-                    self.blend((ty * self.w + tx) as usize, c, cover as u32);
+                    self.blend((ty * self.w + tx) as usize, ink(tx), cover as u32);
                 }
             }
         }

@@ -281,6 +281,7 @@ pub fn announce(socket: &str, x: Option<&str>) {
 
 fn spawn(line: &str, socket: &str, x_display: Option<&str>) {
     let mut cmd = Command::new("/bin/sh");
+    crate::cursor_style::Style::load().client(&mut cmd);
     cmd.arg("-c").arg(line).env("WAYLAND_DISPLAY", socket).stdin(Stdio::null());
     match x_display {
         Some(d) => {

@@ -18,7 +18,9 @@ pub fn initial_child(command: &[String], display: &str) -> Res<Option<std::proce
         return Err("STARPORT_BIN must be absolute".into());
     }
     let program = pin.as_deref().unwrap_or(program);
-    client_command(program, display).args(args).spawn().map(Some).map_err(|e| format!("{program}: {e}"))
+    let mut cmd = client_command(program, display);
+    crate::cursor_style::Style::load().client(&mut cmd);
+    cmd.args(args).spawn().map(Some).map_err(|e| format!("{program}: {e}"))
 }
 
 // Leave the original path in the inherited environment, even with a custom port PATH.

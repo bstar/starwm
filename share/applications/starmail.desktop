@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mail
+Comment=Read Gmail in Playtronics
+Exec=starmail
+Icon=mail-client
+Terminal=false
+Categories=Network;Email;
+Keywords=Inbox;Gmail;Email;
+StartupWMClass=starwm.dock.starmail

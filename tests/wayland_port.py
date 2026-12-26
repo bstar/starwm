@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from wayland_outputs import BUILD, STAR, until
+from wayland_outputs import BUILD, DOCK_HEIGHT, STAR, until
 
 
 def run(root):
@@ -59,10 +59,17 @@ keys = ("XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "STARWM_SOCKET", "DISPLAY", "WAYLA
 record = [sys.argv[1:], {{k: os.environ[k] for k in keys if k in os.environ}}]
 (runtime / "argv.tmp").write_text(json.dumps(record))
 (runtime / "argv.tmp").rename(runtime / "argv.json")
-os.execlp("foot", "foot", "--app-id=probe-" + sys.argv[2], "sleep", "90")
+os.execlp("foot", "foot", "-o", "resize-by-cells=no", "--app-id=probe-" + sys.argv[2], "sleep", "90")
 """)
             broker.chmod(0o700)
             env["STARPORT_BIN"] = str(broker)
+
+            def has_viewer(node, title):
+                # Sway may escape the slash in STAR/PORT when serializing JSON.
+                return ((node.get("app_id") == "starport.desktop" and node.get("name") == title)
+                        or any(has_viewer(child, title) for key in ("nodes", "floating_nodes")
+                               for child in node.get(key, [])))
+
             viewers = []
             for name in ("alpha", "beta"):
                 args = ["--start-starflux-session", name]
@@ -77,7 +84,7 @@ os.execlp("foot", "foot", "--app-id=probe-" + sys.argv[2], "sleep", "90")
                     "XDG_RUNTIME_DIR": str(folder), "WAYLAND_DISPLAY": display, "STARWM_SOCKET": str(sock),
                 }]
                 assert (folder / display).is_socket()
-                until(lambda: f"STAR/PORT · {name}" in call("swaymsg", "-t", "get_tree").decode())
+                until(lambda: has_viewer(json.loads(call("swaymsg", "-rt", "get_tree")), f"STAR/PORT · {name}"))
             del env["STARPORT_BIN"]
 
             def named(name):
@@ -98,9 +105,9 @@ os.execlp("foot", "foot", "--app-id=probe-" + sys.argv[2], "sleep", "90")
                 client, = state["windows"]
                 # Maximized windows stop at the bottom of the work area.
                 title = 36 if client["header"] else 0
-                expected = (0, 36 + title, width, height - 96 - title)
+                expected = (0, 36 + title, width, height - 36 - DOCK_HEIGHT - title)
                 return (output["rect"] == [0, 0, width, height]
-                        and output["work"] == [0, 36, width, height - 96]
+                        and output["work"] == [0, 36, width, height - 36 - DOCK_HEIGHT]
                         and client["visible"]
                         and tuple(client[k] for k in ("x", "y", "w", "h")) == expected)
 
@@ -115,8 +122,10 @@ os.execlp("foot", "foot", "--app-id=probe-" + sys.argv[2], "sleep", "90")
                 return (state["outputs"][0]["rect"] == [0, 0, width, height]
                         and (client["w"], client["h"]) == (w, h)
                         and 1 <= x <= width - w - 1
-                        and 36 + top <= y <= height - 60 - bottom - h)
+                        and 36 + top <= y <= height - DOCK_HEIGHT - bottom - h)
 
+            # Keep the viewer under test visible so its client receives frame callbacks.
+            call("swaymsg", f"{target} focus")
             beta = named("beta")["windows"]
             control("win", "move", slot, "700,450", "--size", "1104x461")
             until(lambda: floating(1920, 1080, 1104, 461))
@@ -264,8 +273,8 @@ os.execlp("foot", "foot", "--app-id=probe-" + sys.argv[2], "sleep", "90")
         call(STAR, "win", "maximize", slot, "on")
         until(lambda: window().get("w") == 3200)
         maximized = window()
-        # Reserve 36 each for panel and caption, plus 60 for the dock.
-        assert (maximized["y"], maximized["h"]) == (72, 1900 - 72 - 60), maximized
+        # Reserve 36 each for panel and caption, plus the dock.
+        assert (maximized["y"], maximized["h"]) == (72, 1900 - 72 - DOCK_HEIGHT), maximized
         call(STAR, "win", "maximize", slot, "off")
         until(lambda: window().get("w") == 1920)
         assert window()["h"] == 1080
@@ -319,9 +328,9 @@ os.execlp("foot", "foot", "--app-id=probe-" + sys.argv[2], "sleep", "90")
             assert (terminal()["w"], terminal()["h"]) == (initial["w"], initial["h"])
         call(STAR, "win", "move", slot, "500,400", "--size", "600x420")
         until(lambda: json.loads(inside("status", "--json"))["outputs"][0]["rect"] == [0, 0, 600, 420])
-        fitted = (min(initial["w"], 598), min(initial["h"], 420 - 73 - 60 - 6))
+        fitted = (min(initial["w"], 598), min(initial["h"], 420 - 73 - DOCK_HEIGHT - 6))
         until(lambda: (w := terminal()) and (w["w"], w["h"]) == fitted
-              and 1 <= w["x"] <= 599 - w["w"] and 73 <= w["y"] <= 354 - w["h"])
+              and 1 <= w["x"] <= 599 - w["w"] and 73 <= w["y"] <= 420 - DOCK_HEIGHT - 6 - w["h"])
         inside("win", "move", child, "100,800")
         until(lambda: terminal().get("y") == 420)
         w = terminal()
@@ -330,7 +339,7 @@ os.execlp("foot", "foot", "--app-id=probe-" + sys.argv[2], "sleep", "90")
         # geometry is larger. The existing, manually moved window stays put.
         inside("run", "foot", "--app-id=oversize", "--window-size-pixels=1337x2080", "sleep", "60")
         until(lambda: (w := terminal("oversize")) and w["x"] >= 1 and w["x"] + w["w"] <= 599
-              and w["y"] >= 73 and w["y"] + w["h"] <= 420 - 60 - 6)
+              and w["y"] >= 73 and w["y"] + w["h"] <= 420 - DOCK_HEIGHT - 6)
         assert terminal()["y"] == 420
         assert len(status()["windows"]) == 1
         call(STAR, "win", "close", slot)

@@ -977,6 +977,16 @@ impl State {
         self.start.elapsed().as_millis() as u32
     }
 
+    /// Let the desktop resolve named and recognized stock cursors before
+    /// forwarding any client artwork. This avoids flashing both pictures.
+    fn refresh_cursor(&mut self) {
+        self.host.shape = None;
+        self.desk_pointer();
+        if self.host.shape.is_none() {
+            self.set_cursor();
+        }
+    }
+
     pub fn set_cursor(&self) {
         let (Some(p), Some((_, serial))) = (&self.host.pointer, &self.host.pointer_over) else { return };
         match &self.cursor {
@@ -1436,9 +1446,7 @@ impl SeatHandler for State {
 
     fn cursor_image(&mut self, _: &Seat<State>, image: CursorImageStatus) {
         self.cursor = image;
-        self.host.shape = None;
-        self.set_cursor();
-        self.desk_pointer();
+        self.refresh_cursor();
     }
 }
 
@@ -1925,9 +1933,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     d.press = (surface_x - d.dx, surface_y - d.dy);
                 }
                 state.host.pointer_at = (surface_x, surface_y);
-                state.host.shape = None;
-                state.set_cursor();
-                state.desk_pointer();
+                state.refresh_cursor();
                 state.pointer_motion(state.time());
             }
             wl_pointer::Event::Leave { .. } => {

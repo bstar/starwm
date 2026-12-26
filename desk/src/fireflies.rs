@@ -138,7 +138,7 @@ pub(super) fn draw_row(
     50. + 27. * (labels.len().div_ceil(columns) - 1) as f32
 }
 
-fn hash(mut x: u64) -> u64 {
+pub(super) fn hash(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
     x ^ (x >> 31)

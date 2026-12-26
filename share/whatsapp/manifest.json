@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "WhatsApp panel",
+  "version": "1.0",
+  "description": "Playtronics panel layout for WhatsApp Web.",
+  "content_scripts": [{
+    "matches": ["https://web.whatsapp.com/*"],
+    "css": ["panel.css"],
+    "js": ["panel.js"],
+    "run_at": "document_idle"
+  }]
+}

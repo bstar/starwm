@@ -15,6 +15,7 @@ pub mod hostenv;
 pub mod refresh;
 pub mod scheme;
 mod cursors;
+mod cursor_style;
 pub mod session;
 pub mod settings;
 pub mod wl;
@@ -50,6 +51,7 @@ usage:
                               Wayland session, on one monitor by default
                               or across all of them with --all-outputs
                               --port opens a 1920x1080 Playtronics window
+  starwm cursor [NAME]        show or select system, stipple or chicago
   starwm outputs [--json]     list monitors and work areas
   starwm win output WHO NAME  move a window to a monitor
   starwm scheme [ID]          switch the running desktop to another scheme
@@ -331,7 +333,7 @@ shell parsing. Spaces, empty arguments, flags and subsequent -- are preserved.")
             Err(e) => fail(e),
         },
         Some(
-            word @ ("msg" | "outputs" | "dock" | "undock" | "win" | "ws" | "palette" | "status" | "events" | "quiet" | "mode" | "clock"
+            word @ ("msg" | "outputs" | "dock" | "undock" | "win" | "ws" | "palette" | "cursor" | "status" | "events" | "quiet" | "mode" | "clock"
             | "run" | "launcher"),
         ) => {
             let words = if word == "msg" { &args[1..] } else { &args[..] };

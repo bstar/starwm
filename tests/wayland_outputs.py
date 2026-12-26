@@ -16,6 +16,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / os.environ.get("STARWM_TEST_PROFILE", "debug")
 STAR = BUILD / "starwm"
+DOCK_HEIGHT = 42  # Floating dock plus its two 4px gaps, or the full footer.
 
 
 def until(check, timeout=10):
@@ -204,6 +205,23 @@ def run(directory):
         call(STAR, "ws", "1", "HEADLESS-1")
         until(lambda: first()["visible"])
         reopen_windows()
+        # Selectors persist across both workspace changes and desktop reloads.
+        assert call(STAR, "cursor").strip() == "system"
+        for style in ("chicago", "stipple"):
+            assert call(STAR, "cursor", style).strip() == style
+            assert status()["cursor"] == style
+            icons = directory / "data/starwm/playtronics/cursors/v2" / ("StarWM-" + style.title()) / "cursors"
+            assert len([icon for icon in icons.iterdir() if not icon.is_symlink()]) == 36
+            assert all(icon.is_file() for icon in icons.iterdir())
+            for legacy, role in [("hand2", "pointer"), ("xterm", "text"), ("left_ptr", "default"), ("dnd-copy", "copy")]:
+                assert (icons / legacy).samefile(icons / role)
+        assert subprocess.run([STAR, "cursor", "unknown"], env=env, capture_output=True, timeout=4).returncode != 0
+        assert status()["cursor"] == "stipple"
+        # A compact selection saved by the previous release follows the rename.
+        (directory / "state/starwm/playtronics/cursor-theme").write_text("stipple-mini\n")
+        call(STAR, "restart", "--config")
+        assert call(STAR, "cursor").strip() == "stipple"
+
         # Keep the same clients alive across theme, workspace and library changes.
         inner = Path(env["STARWM_SOCKET"]).name.removeprefix("starwm-").removesuffix(".sock")
         original = first()
@@ -228,13 +246,27 @@ def run(directory):
         until(lambda: {w["slot"] for w in status()["windows"] if w["visible"]} == {"A", "C"})
         assert [o["workspace"] for o in status()["outputs"]] == [1, 3]
         call(STAR, "restart")
+        assert call(STAR, "cursor").strip() == "stipple"
+        assert call(STAR, "cursor", "system").strip() == "system"
         assert [o["workspace"] for o in status()["outputs"]] == [1, 3]
         call(STAR, "ws", "2", "HEADLESS-2")
         call(STAR, "ws", "1", "HEADLESS-1")
         call(STAR, "mode", "monitor", "right")
         assert status()["focus"] == "B" and status()["workspace"] == 2
+        # B stays visible and topmost. Only its keyboard focus changes.
+        # Sample the center of its tab below the text, away from the window.
+        def right_tab():
+            x, y, w, h = outputs[1]["rect"]
+            strip = f"{x + w // 2 - 16},{y + h - 10} 32x1"
+            return subprocess.check_output(["grim", "-g", strip, "-t", "ppm", "-"], env=env, timeout=4)
+
+        if shutil.which("grim"):
+            time.sleep(0.35)
+            selected = right_tab()
         call(STAR, "mode", "monitor", "left")
         assert status()["workspace"] == 1 and status()["focus"] in ("A", "C")
+        if shutil.which("grim"):
+            until(lambda: right_tab() != selected)
         call(STAR, "win", "output", "B", "HEADLESS-1")
         until(lambda: all(w["x"] < 1024 for w in status()["windows"]))
         call(STAR, "ws", "2", "HEADLESS-2")
@@ -303,7 +335,7 @@ def run(directory):
         call("swaymsg", "output", "HEADLESS-2", "enable")
         until(lambda: len(status()["outputs"]) == 2)
         until(lambda: host_windows(json.loads(call("swaymsg", "-rt", "get_tree"))) == 2)
-        # Panels reserve only their own display.
+        # The app ends above its panel's footer on the configured connector.
         call(STAR, "win", "maximize", "A", "off")
         call(STAR, "ws", "1", "HEADLESS-1")
         call(STAR, "scheme", "playtronics")
@@ -311,6 +343,7 @@ def run(directory):
         call(STAR, "dock", "A", "right", "--size", "240", "--output", "HEADLESS-1")
         until(lambda: first()["output"] == "HEADLESS-1")
         until(lambda: first()["visible"])
+        until(lambda: (w := first())["y"] == 36 and w["y"] + w["h"] == 768 - DOCK_HEIGHT)
         # The panel follows its configured output, even when the other
         # workspace is active. Hide the live client without losing its slot.
         call(STAR, "scheme", "winxp")
@@ -329,6 +362,7 @@ def run(directory):
         call(STAR, "clock", "24")
         call(STAR, "dock", first()["docked"], "right", "--output", "HEADLESS-2", "--run", "foot")
         until(lambda: first()["output"] == "HEADLESS-2")
+        until(lambda: (w := first())["y"] == 36 and w["y"] + w["h"] == 576 - DOCK_HEIGHT)
         until(lambda: [o["work"][2] for o in status()["outputs"]] == [1024, 784])
         call(STAR, "reload")
         until(lambda: first()["output"] == "HEADLESS-2")
