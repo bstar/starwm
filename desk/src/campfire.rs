@@ -674,7 +674,7 @@ pub(super) fn key(state: &mut State, sym: u32) {
 pub(super) fn tick(d: &mut Desk) {
     sharing::tick(d);
     if let Some(r) = &mut d.reader {
-        if r.fold.closing {
+        if d.scrim_start.is_some() || r.fold.closing {
             return;
         }
         d.dirty |= r.tick_fire(d.motion.enabled);
@@ -688,6 +688,27 @@ pub(super) fn tick(d: &mut Desk) {
     }
 }
 
+// While moving, stretch a single black pixel instead of uploading the
+// entire output on every frame. Match the mean alpha of the 3x3 pattern.
+fn backdrop(dots: bool, moving: bool, visible: f64) -> (bool, u8) {
+    let alpha = if dots { (8 * 0x74 + 0xbc) / 9 } else { 0x89 };
+    (dots && !moving, (visible * alpha as f64).round() as u8)
+}
+
+fn stipple(out: &mut [u32], width: usize) {
+    // Draw three rows once, then copy whole runs of complete patterns.
+    let mut filled = (3 * width).min(out.len());
+    out[..filled].fill(0x74000000);
+    for px in out[..width].iter_mut().step_by(3) {
+        *px = 0xbc000000;
+    }
+    while filled < out.len() {
+        let n = filled.min(out.len() - filled);
+        out.copy_within(..n, filled);
+        filled += n;
+    }
+}
+
 pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
     let folding = d.scrim_start.is_some();
     let Some(visible) = fold::progress(d) else {
@@ -698,7 +719,7 @@ pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
     let (x, y, sw, sh) = m.rect;
     let (w, h) = dimensions(m);
     let s = m.scale as f32;
-    if !r.fold.closing {
+    if !folding {
         r.hover = match &d.hover {
             Some((layer, Act::Campfire(a))) if *layer == d.launch.id() => Some(*a),
             _ => None,
@@ -711,23 +732,25 @@ pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
         d.launch_zones = zones;
         d.launch_key = key;
     }
-    let opacity = (visible * 255.).round() as u8;
-    let shade = (sw, sh - BAR, r.dots, opacity);
-    let black = |a: u32| ((a * u32::from(opacity) + 127) / 255) << 24;
+    if folding && r.shade.is_none() && d.scrim_start.is_some() {
+        d.scrim_start = Some(Instant::now());
+    }
+    let (dots, alpha) = backdrop(r.dots, d.scrim_start.is_some(), visible);
+    let shade = (sw, sh - BAR, dots, alpha);
     if r.shade != Some(shade) {
-        if r.dots {
-            let mut cv = Cv::new(sw, sh - BAR, 1.);
-            cv.px.fill(black(0x74));
-            for row in cv.px.chunks_mut(sw as usize).step_by(3) {
-                for pixel in row.iter_mut().step_by(3) {
-                    *pixel = black(0xbc)
-                }
+        if dots {
+            if let Some(i) = d.scrim.buffer(host, sw, sh - BAR) {
+                let buf = &d.scrim.bufs[i];
+                // buffer() selected a released, tightly packed ARGB mapping.
+                let out = unsafe { std::slice::from_raw_parts_mut(buf.ptr.cast::<u32>(), buf.len / 4) };
+                stipple(out, sw as usize);
+                d.scrim.present(i, sw, sh - BAR);
+                r.shade = Some(shade);
             }
-            d.scrim.show(host, &cv, sw, sh - BAR);
         } else {
-            d.scrim.solid(host, black(0x89), sw, sh - BAR)
+            d.scrim.solid(host, u32::from(alpha) << 24, sw, sh - BAR);
+            r.shade = Some(shade);
         }
-        r.shade = Some(shade)
     }
     d.scrim.put(x, y + BAR);
     d.launch.put(x + (sw - w) / 2, y + BAR);
@@ -752,6 +775,31 @@ pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backdrop_fades_without_repainting_dots_in_motion() {
+        for dots in [true, false] {
+            let frames: Vec<_> = (0..=100).map(|i| backdrop(dots, true, i as f64 / 100.)).collect();
+            assert_eq!(frames[0], (false, 0));
+            assert!(frames.iter().all(|frame| !frame.0));
+            assert!(frames.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+            assert_eq!(backdrop(dots, false, 1.), (dots, frames[100].1));
+        }
+        assert_eq!(backdrop(true, true, 1.), (false, 124));
+        assert_eq!(backdrop(false, true, 1.), (false, 137));
+    }
+
+    #[test]
+    fn stipple_preserves_partial_rows_and_columns() {
+        for (w, h) in [(1, 1), (4, 2), (12, 6), (17, 23)] {
+            let mut pixels = vec![0; w * h];
+            stipple(&mut pixels, w);
+            for (i, pixel) in pixels.into_iter().enumerate() {
+                let dot = (i % w) % 3 == 0 && (i / w) % 3 == 0;
+                assert_eq!(pixel, if dot { 0xbc000000 } else { 0x74000000 });
+            }
+        }
+    }
+
     fn fixture() -> Reader {
         Reader::from_prefs("test".into(), serde_json::json!({}), clock::At::now())
     }

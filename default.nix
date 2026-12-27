@@ -32,6 +32,11 @@ in pkgs.rustPlatform.buildRustPackage {
     cd target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release
     mkdir -p "$out/bin"
     cp starwm libstarwm.so libstarwm_desk.so libstd-*.so "$out/bin/"
+
+    cp starwm-settings "$out/bin/"
+    cp -r ${./desk/src/bin/starwm-settings/art} "$out/bin/settings-art"
+    ln -s starwm-settings "$out/bin/playtronics-settings"
+    patchelf --force-rpath --set-rpath "$out/bin:$(patchelf --print-rpath "$out/bin/starwm-settings"):${lib.makeLibraryPath libs}" --add-needed "${pkgs.wayland}/lib/libwayland-client.so.0" "$out/bin/starwm-settings"
     for file in "$out/bin"/{starwm,libstarwm*.so}; do
       # Resolve the bundled libstd before rustc's own runtime directory.
       patchelf --set-rpath "$out/bin:$(patchelf --print-rpath "$file"):${lib.makeLibraryPath libs}" "$file"

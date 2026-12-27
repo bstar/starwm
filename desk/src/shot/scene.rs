@@ -412,7 +412,7 @@ pub(crate) fn render_premultiplied(state: &State, d: &Desk, area: Rect, only: Op
                 }
             }
         } else if let Some(s) = state.reverse.get(id) {
-            if only.is_some_and(|o| *o != s.id()) {
+            if only.is_some_and(|o| *o != s.id()) || (only.is_none() && d.motion.offscreen(&s.id())) {
                 continue;
             }
             if let Some(at) = state.mirrors.get(&s.id()).and_then(|m| m.at) {

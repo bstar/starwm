@@ -140,13 +140,19 @@ pub struct State {
 
 #[derive(Default)]
 pub struct ClientState {
+    desktop: bool,
     locker: bool,
     pub compositor: CompositorClientState,
 }
 
 impl ClientData for ClientState {
     fn initialized(&self, _: ClientId) {}
-    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+    fn disconnected(&self, _: ClientId, reason: DisconnectReason) {
+        if self.desktop {
+            let count = std::fs::read_dir("/proc/self/fd").map(|fds| fds.count());
+            eprintln!("starwm-session: desktop disconnected: {reason:?}, open descriptors: {count:?}");
+        }
+    }
 }
 
 impl State {
@@ -367,7 +373,11 @@ pub fn run(args: &[String]) -> Res<()> {
         .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
             // Safety: the display is not dropped while the loop runs.
             unsafe {
-                display.get_mut().dispatch_clients(state).ok();
+                if let Err(e) = display.get_mut().dispatch_clients(state) {
+                    if e.kind() != std::io::ErrorKind::WouldBlock {
+                        eprintln!("starwm-session: Wayland dispatch: {e}");
+                    }
+                }
             }
             Ok(PostAction::Continue)
         })
@@ -488,7 +498,11 @@ pub fn run(args: &[String]) -> Res<()> {
             state.lock_focus();
             state.space.refresh();
             state.popups.cleanup();
-            let _ = state.dh.flush_clients();
+            if let Err(e) = state.dh.flush_clients() {
+                if e.kind() != std::io::ErrorKind::WouldBlock {
+                    eprintln!("starwm-session: Wayland flush: {e}");
+                }
+            }
         })
         .map_err(|e| e.to_string())?;
     drop(event_loop);

@@ -365,6 +365,18 @@ one, the second display starts at (2560,0). The area below the shorter
 display is outside both monitors. X11 applications are not started by the
 Wayland theme engine.
 
+#### Terminal shortcuts
+
+With a regular STAR/PORT terminal focused, Super+Enter opens a shell to
+the right and Super+Shift+Enter opens one below. Super+H/J/K/L focuses
+a tile or continues to a neighboring application at the edge. Add Shift
+to move the tile. Super+F toggles tile zoom and Super+W ends that shell,
+including any running command. Both programs need the updated build.
+
+Outside the terminal, Super+Shift+Enter launches the configured terminal,
+Super+Shift+H/J/K/L moves a floating window by 48 logical pixels, and
+Super+F toggles fullscreen. Super+Ctrl+H/J/K/L still switches monitors.
+
 #### Playtronics in a STAR/PORT window
 
 Run `starwm wayland --port` for a separate desktop or
@@ -725,7 +737,13 @@ wide display. The bundled extension only runs on
 
 ### Wayland windows
 
-Click the Ribbon icon at the far left of the top panel to open system settings.
+Click the Ribbon icon at the far left of the top panel to open System Settings.
+The Rust Wayland client `starwm-settings` also runs independently. Use
+`--displays`, `--extensions`, or `--page "Sound"` for a specific page.
+The left panel yields its place while the menu is open. Its footer and the
+workspace layout stay put. Run `starwm msg settings frames` to inspect the
+last animation timings per display. These count compositor updates and
+do not measure physical presentation.
 The Playtronics menu lists Playtronics first, followed by **Retro themes**
 grouped by platform. Select a theme to apply it to the chosen workspace scope.
 
@@ -1112,7 +1130,7 @@ permit particular applications to reopen.
 
 Entries map Wayland app IDs to installed desktop entry IDs, without the
 `.desktop` suffix. Matching IDs may be written once. Only listed apps present
-in the checkpoint are launched via `gtk-launch`, once per app ID. Apps with
+in the checkpoint are launched through the STAR/WM app catalog, once per app ID. Apps with
 multiple windows must recreate those windows themselves. STAR/WM matches
 returning windows by app ID for 30 seconds. Docks use their own startup rules.
 
@@ -1122,7 +1140,7 @@ are `session-last` for login recovery and `session-saved` for an explicit save.
 Manual restore prefers the explicit save. Empty desktops preserve the previous
 checkpoint. No command lines, titles, document names or credentials are stored.
 Run `python tests/wayland_session.py` after a release workspace build to test
-on a private Sway display with foot and gtk-launch.
+on a private Sway display with foot.
 
 ### As an X11 session
 
@@ -1220,6 +1238,12 @@ login screens run first.
 how a tile recognises its application's windows (`xprop WM_CLASS`). An
 application with no mapping shows the icon it supplies itself
 (`_NET_WM_ICON`), or the original default application icon.
+
+## STAR/Kit
+
+System Settings uses [STAR/Kit](desk/src/starkit/README.md) for shared Rust
+controls, layout, keyboard navigation and hit testing. The crate has no external
+dependencies. Run `cargo test --locked -p starkit` to test it independently.
 
 ## Layout
 

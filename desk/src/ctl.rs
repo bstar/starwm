@@ -299,6 +299,7 @@ pub enum Ask {
     Variant(String),
     Cursor(Option<String>),
     Pattern(Option<String>),
+    Settings(Vec<String>),
     /// The clock's ways, or one of them set: the config's key and value.
     Clock(Option<(&'static str, String)>),
     Status { json: bool },
@@ -389,6 +390,9 @@ fn pair(word: &str, by: char) -> Option<(i32, i32)> {
 
 /// What a line of words asks for.
 pub fn parse(words: &[&str]) -> Result<Ask, String> {
+    if let ["settings", args @ ..] = words {
+        return Ok(Ask::Settings(args.iter().map(|s| s.to_string()).collect()));
+    }
     // A command to run is all its own, options and all.
     if let ["run", command @ ..] = words {
         return if command.is_empty() { Err("run: what?".into()) } else { Ok(Ask::Run(command.join(" "))) };

@@ -1,0 +1,6 @@
+[package]
+name = "starkit"
+version = "0.1.0"
+edition = "2021"
+description = "STAR/Kit — native Playtronics controls, layout and interaction"
+license = "MIT"

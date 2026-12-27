@@ -11,6 +11,7 @@ crate-type = ["dylib"]
 
 # Each of these is the library's own copy: nothing here is linked twice.
 [dependencies]
+starkit = { path = "src/starkit" }
 xcursor = "0.3"
 starwm = { path = ".." }
 smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"] }

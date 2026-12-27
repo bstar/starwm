@@ -489,3 +489,39 @@ mod tests {
         assert_eq!(ring.px[(10 * ring.w + 1) as usize], 0);
     }
 }
+
+/// STAR/Kit's logical coordinates are converted to device pixels here.
+impl starkit::Canvas for Cv {
+    fn width(&self, text: &str, size: f32) -> i32 {
+        measure(Font::SansMedium, size, self.s, text).ceil() as i32
+    }
+
+    fn text(&mut self, [x, y, w, h]: starkit::Rect, text: &str, size: f32, color: u32, center: bool) {
+        if w < 1 { return; }
+        let font = Font::SansMedium;
+        let label = fit(font, size, self.s, text, w as f32);
+        let base = (y + h / 2) as f32 + (size * 0.36).round();
+        if center {
+            self.text_mid(font, size, (x + w / 2) as f32, base, &label, color);
+        } else {
+            self.text(font, size, x as f32, base, &label, color);
+        }
+    }
+
+    fn shape(&mut self, rect: starkit::Rect, radius: f32, fill: u32, stroke: Option<u32>) {
+        let [x, y, w, h] = rect.map(|v| v as f32);
+        if w <= 0. || h <= 0. { return; }
+        if fill != 0 {
+            if radius == 0. { self.fill(x, y, w, h, fill); }
+            else { self.rrect(x, y, w, h, radius, fill); }
+        }
+        if let Some(color) = stroke {
+            self.ring(x + 0.5, y + 0.5, w - 1., h - 1., (radius - 0.5).max(0.), color);
+        }
+    }
+
+    fn chevron(&mut self, x: i32, y: i32, color: u32) {
+        let (x, y) = (x as f32, y as f32);
+        self.stroke(&[((x - 5., y - 2.), (x, y + 2.)), ((x, y + 2.), (x + 5., y - 2.))], 1.5, color);
+    }
+}

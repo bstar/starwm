@@ -1,4 +1,4 @@
-"""Exercise recovery on a private Sway host. Requires sway, foot and gtk-launch."""
+"""Exercise recovery on a private Sway host. Requires sway and foot."""
 import json
 import os
 from pathlib import Path

@@ -518,6 +518,39 @@ impl CompositorHandler for State {
     }
 }
 
+type PopupRect = smithay::utils::Rectangle<i32, smithay::utils::Logical>;
+
+fn fit_popup(mut g: PopupRect, room: PopupRect) -> PopupRect {
+    g.size.w = g.size.w.min(room.size.w);
+    g.size.h = g.size.h.min(room.size.h);
+    g.loc.x = g.loc.x.clamp(room.loc.x, room.loc.x + room.size.w - g.size.w);
+    g.loc.y = g.loc.y.clamp(room.loc.y, room.loc.y + room.size.h - g.size.h);
+    g
+}
+
+// XDG positions window geometry. Host subsurfaces position buffer origins.
+// Chromium supplies the shadow insets with its first mapped commit.
+fn popup_origin(surface: &WlSurface) -> Option<(i32, i32)> {
+    use smithay::wayland::shell::xdg::XdgPopupSurfaceData;
+    let (parent, loc) = compositor::with_states(surface, |s| {
+        let role = s.data_map.get::<XdgPopupSurfaceData>()?.lock().ok()?;
+        Some((role.parent.clone()?, role.current.geometry.loc))
+    })?;
+    let origin = loc + geometry(&parent).unwrap_or_default().loc - geometry(surface).unwrap_or_default().loc;
+    Some((origin.x, origin.y))
+}
+
+#[test]
+fn menus_fit_parent_relative_output() {
+    let rect = |x, y, w, h| PopupRect::new((x, y).into(), (w, h).into());
+    let room = rect(-1194, -72, 3840, 2160);
+    assert_eq!(fit_popup(rect(2226, 90, 464, 860), room), rect(2182, 90, 464, 860));
+    assert_eq!(fit_popup(rect(10, 90, 464, 860), room), rect(10, 90, 464, 860));
+    let nested = rect(-3376, -162, 3840, 2160);
+    assert_eq!(fit_popup(rect(450, 1800, 240, 300), nested), rect(224, 1698, 240, 300));
+    assert_eq!(fit_popup(rect(-50, -100, 900, 700), rect(0, 0, 800, 600)), rect(0, 0, 800, 600));
+}
+
 impl State {
     /// Stacking is parent state. A nested desktop can raise a whole window
     /// without attaching new buffers or committing any of its children.
@@ -568,6 +601,16 @@ impl State {
     /// Hand one committed client surface state to its host surface.
     pub fn forward(&mut self, surface: &WlSurface) {
         self.forward_stack(surface);
+        if let Some(at) = popup_origin(surface) {
+            if let Some(m) = self.mirrors.get_mut(&surface.id()) {
+                if m.at != Some(at) {
+                    if let Some(sub) = &m.sub {
+                        sub.set_position(at.0, at.1);
+                        m.at = Some(at);
+                    }
+                }
+            }
+        }
         let (buffer, damage, scale, transform, callbacks, delta, location, viewport) =
             compositor::with_states(surface, |states| {
                 let mut attrs = states.cached_state.get::<SurfaceAttributes>();
@@ -962,15 +1005,8 @@ impl State {
         let (x, y, w, h) = self.screens[self.monitor_for(&parent)].rect;
         let offset = smithay::desktop::get_popup_toplevel_coords(&smithay::desktop::PopupKind::Xdg(popup.clone()));
         let room = smithay::utils::Rectangle::new((x - r.0 - offset.x, y - r.1 - offset.y).into(), (w, h).into());
-        let mut g = pos.get_unconstrained_geometry(room);
-        if crate::config::port() {
-            // A menu may omit xdg-positioner slide and flip hints.
-            g.size.w = g.size.w.min(w);
-            g.size.h = g.size.h.min(h);
-            g.loc.x = g.loc.x.clamp(room.loc.x, room.loc.x + w - g.size.w);
-            g.loc.y = g.loc.y.clamp(room.loc.y, room.loc.y + h - g.size.h);
-        }
-        g
+        // A client may omit slide/flip hints even on the native desktop.
+        fit_popup(pos.get_unconstrained_geometry(room), room)
     }
 
     pub fn time(&self) -> u32 {
@@ -1149,11 +1185,7 @@ impl XdgShellHandler for State {
 
     fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
         let geometry = self.popup_geometry(&popup, positioner);
-        if let Some(m) = self.mirrors.get_mut(&popup.wl_surface().id()) {
-            if m.put(geometry.loc.x, geometry.loc.y) {
-                self.host.root.commit();
-            }
-        }
+        // Apply the new origin on the commit acknowledging this configure.
         popup.with_pending_state(|s| s.geometry = geometry);
         popup.send_repositioned(token);
     }

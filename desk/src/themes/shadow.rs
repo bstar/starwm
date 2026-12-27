@@ -12,7 +12,8 @@ pub(crate) fn update(slot: &mut Option<Shadow>, host: &Host, id: Option<&str>, (
         Some("win7") => (14, 2, 0x70),
         Some("leopard") if focused => (46, 16, 0xc0),
         Some("leopard") => (22, 6, 0x90),
-        _ => {
+        Some(_) => (16, 3, if focused { 0x70 } else { 0x48 }),
+        None => {
             *slot = None;
             return;
         }

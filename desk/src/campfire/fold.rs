@@ -9,12 +9,13 @@ pub(super) struct Fold {
 
 impl Fold {
     fn visible(&self, elapsed: f64) -> f64 {
+        let duration = if self.closing { 0.20 } else { 0.21 };
+        let t = (elapsed / duration).clamp(0., 1.);
+        let eased = t * t * (3. - 2. * t);
         if self.closing {
-            let t = (elapsed / 0.20).clamp(0., 1.);
-            self.from * (1. - t * t * (3. - 2. * t))
+            self.from * (1. - eased)
         } else {
-            let t = (elapsed / 0.21).clamp(0., 1.);
-            1. - (1. - self.from) * (1. - t).powi(3)
+            self.from + (1. - self.from) * eased
         }
     }
 }
@@ -46,7 +47,11 @@ pub(super) fn progress(d: &mut Desk) -> Option<f64> {
     let Some(start) = d.scrim_start else {
         return Some(1.);
     };
-    let visible = if d.motion.enabled {
+    let visible = if r.shade.is_none() && d.motion.enabled && !r.fold.closing {
+        // The first page can take longer to typeset than a refresh interval.
+        // paint() starts the clock once that frame is ready.
+        0.
+    } else if d.motion.enabled {
         r.fold.visible(start.elapsed().as_secs_f64())
     } else if r.fold.closing {
         0.

@@ -182,17 +182,19 @@ fn direction((x, y, w, h): Rect, (a, b, c, d): Rect, dir: &str) -> Option<(i32, 
     (along > 0).then_some((gap.max(0), along, across))
 }
 
-fn focus_neighbor(state: &mut State, dir: &str) -> Result<String, String> {
+fn focus_neighbor(state: &mut State, dir: &str, spatial_first: bool) -> Result<String, String> {
     let from = state.keyboard.current_focus().and_then(|s| state.toplevel_of(&s));
-    if let Some(result) = panel_focus(state, from.as_ref(), dir) {
-        return result;
+    if !spatial_first {
+        if let Some(result) = panel_focus(state, from.as_ref(), dir) {
+            return result;
+        }
     }
     let visible = || {
         state
             .windows
             .iter()
             .rev()
-            .filter(|w| !w.shell.hidden && docked(&w.shell).is_none())
+            .filter(|w| !w.shell.hidden && !w.shell.minimized && docked(&w.shell).is_none())
             .map(|w| w.toplevel.wl_surface())
     };
     let target = if let Some(s) = from.as_ref() {
@@ -220,8 +222,15 @@ fn focus_neighbor(state: &mut State, dir: &str) -> Result<String, String> {
     } else {
         visible().next()
     }
-    .cloned()
-    .ok_or("no window in that direction")?;
+    .cloned();
+    let Some(target) = target else {
+        if spatial_first {
+            if let Some(result) = panel_focus(state, from.as_ref(), dir) {
+                return result;
+            }
+        }
+        return Err("no window in that direction".into());
+    };
     state.active = state.monitor_for(&target);
     state.desk_show(&target);
     state.desk_sync();
@@ -231,7 +240,16 @@ fn focus_neighbor(state: &mut State, dir: &str) -> Result<String, String> {
 pub(super) fn command(state: &mut State, words: &[&str]) -> Result<String, String> {
     match words {
         [] | ["floating"] => Ok("floating".into()),
-        ["focus", dir @ ("left" | "right" | "up" | "down")] => focus_neighbor(state, dir),
+        ["port-focus", pid, dir @ ("left" | "right" | "up" | "down")] => {
+            let current = state.keyboard.current_focus().and_then(|s| state.toplevel_of(&s))
+                .and_then(|s| port_pid(state, &s));
+            if port_keys::still_focused(current, pid) {
+                focus_neighbor(state, dir, true)
+            } else {
+                Ok(String::new())
+            }
+        }
+        ["focus", dir @ ("left" | "right" | "up" | "down")] => focus_neighbor(state, dir, false),
         ["monitor", dir @ ("left" | "right" | "up" | "down")] => monitor(state, dir),
         _ => Err("Windows are floating. Use mode focus|monitor left|right|up|down.".into()),
     }
@@ -250,4 +268,45 @@ pub(super) fn shortcut(state: &State, d: &Desk, sym: u32) -> Option<&'static str
         _ => return None,
     };
     Some(if mods.ctrl { monitor } else { focus })
+}
+
+pub(super) fn port_pid(state: &State, top: &WlSurface) -> Option<i32> {
+    if app_of(top) != "starport" {
+        return None;
+    }
+    Some(top.client()?.get_credentials(&state.dh).ok()?.pid)
+}
+
+fn floating(state: &State) -> Option<&Window> {
+    let top = state.toplevel_of(&state.keyboard.current_focus()?)?;
+    state.windows.iter().find(|w| w.toplevel.wl_surface() == &top && docked(&w.shell).is_none())
+}
+
+pub(super) fn fullscreen(state: &mut State) {
+    let Some(win) = floating(state) else { return };
+    let top = win.toplevel.clone();
+    if top.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Fullscreen)) {
+        state.unfullscreen_request(top);
+    } else {
+        state.fullscreen_request(top, None);
+    }
+}
+
+pub(super) fn move_window(state: &mut State, dir: &str) {
+    let Some(win) = floating(state) else { return };
+    if win.toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel_state::Fullscreen)
+        || s.states.contains(xdg_toplevel_state::Maximized)) {
+        return;
+    }
+    let surface = win.toplevel.wl_surface().clone();
+    let (x, y, width, height) = state.window_rect(&surface);
+    let (a, b, w, h) = state.dock_cells(state.monitor_for(&surface)).0;
+    let title = if win.shell.framed { TITLE } else { 0 };
+    let (dx, dy) = match dir {
+        "left" => (-48, 0), "right" => (48, 0), "up" => (0, -48), _ => (0, 48),
+    };
+    let nx = (x + dx).clamp(a, a + (w - width).max(0));
+    let ny = (y + dy).clamp(b + title, b + (h - height).max(title));
+    state.place(&surface, win.x + nx - x, win.y + ny - y);
+    state.desk_mark();
 }

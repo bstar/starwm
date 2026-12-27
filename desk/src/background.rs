@@ -35,9 +35,9 @@ impl Pictures {
         if self.picker.is_some() {
             return;
         }
-        match starwm::wl::deskhost::client_command("zenity", display)
-            .env("GDK_BACKEND", "wayland").env("GTK_USE_PORTAL","0")
-            .args(["--file-selection", "--title=Choose desktop image", "--file-filter=Images | *.[pP][nN][gG] *.[jJ][pP][gG] *.[jJ][pP][eE][gG] *.[wW][eE][bB][pP]"])
+        let chooser = super::settings_menu::binary();
+        match starwm::wl::deskhost::client_command(&chooser.to_string_lossy(), display)
+            .arg("--pick-image")
             .stdout(Stdio::piped()).spawn() {
             Ok(child) => self.picker=Some((child,ws,scope,fit)),
             Err(e)=>eprintln!("Playtronics image picker: {e}"),

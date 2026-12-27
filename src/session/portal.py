@@ -10,9 +10,11 @@ import time
 from pathlib import Path
 
 import gi
-gi.require_version("Gtk", "3.0")
 gi.require_version("Gst", "1.0")
-from gi.repository import Gio, GLib, Gst, Gtk
+from gi.repository import Gio, GLib, Gst
+
+LOOP = GLib.MainLoop()
+SETTINGS = os.environ.get("STARWM_SETTINGS_CLIENT", "starwm-settings")
 
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 Gst.init(None)
@@ -82,7 +84,8 @@ class Session:
         if self.timer:
             GLib.source_remove(self.timer)
         if self.dialog:
-            self.dialog.destroy()
+            self.dialog.force_exit()
+            self.dialog = None
         if self.pipeline:
             self.pipeline.set_state(Gst.State.NULL)
         self.finish(1)
@@ -102,36 +105,38 @@ class Session:
         if not names:
             self.stop()
             return
-        dialog = self.dialog = Gtk.Dialog(title="STAR/WM • Share a display")
-        dialog.set_border_width(18)
-        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        dialog.add_button("Share", Gtk.ResponseType.OK)
-        dialog.set_default_response(Gtk.ResponseType.CANCEL)
-        box = dialog.get_content_area()
-        box.set_spacing(14)
-        box.add(Gtk.Label(label=(self.app or "An application") + " wants to see everything on this display."))
-        picker = Gtk.ComboBoxText()
-        for name in names:
-            picker.append_text(name)
-        picker.set_active(0)
-        box.add(picker)
-        dialog.connect("response", lambda _, response: self.choose(response, picker))
-        dialog.show_all()
+        # Only the Rust chooser writes a display index. Cancellation, a
+        # malformed reply or a missing client always ends the request.
+        self.dialog = Gio.Subprocess.new(
+            [SETTINGS, "--share", self.app or "An application", *names],
+            Gio.SubprocessFlags.STDOUT_PIPE)
+        self.dialog.communicate_utf8_async(None, None, self.choose, names)
 
-    def choose(self, response, picker):
-        if response != Gtk.ResponseType.OK:
+    def choose(self, process, result, names):
+        if self.dialog != process:
+            return
+        self.dialog = None
+        try:
+            ok, output, _ = process.communicate_utf8_finish(result)
+            if not ok or not process.get_successful() or not output.strip().isdecimal():
+                self.stop()
+                return
+            self.index = int(output)
+            name = names[self.index]
+            self.dialog = Gio.Subprocess.new(
+                [SETTINGS, "--sharing", name], Gio.SubprocessFlags.STDOUT_SILENCE)
+            self.dialog.wait_async(None, self.closed)
+        except (GLib.Error, ValueError, IndexError, OverflowError):
             self.stop()
             return
-        self.index = picker.get_active()
-        name = picker.get_active_text()
-        self.dialog.destroy()
-        self.dialog = Gtk.Dialog(title="STAR/WM • Screen sharing")
-        self.dialog.add_button("Stop sharing " + name, Gtk.ResponseType.CLOSE)
-        self.dialog.connect("response", lambda *_: self.stop())
-        self.dialog.show_all()
         self.node = "starwm-" + secrets.token_hex(12)
         self.deadline = time.monotonic() + 5
         self.timer = GLib.timeout_add(50, self.tick)
+
+    def closed(self, process, result):
+        if process == self.dialog:
+            self.dialog = None
+            self.stop()
 
     def start(self, width, height):
         self.size = (width, height)
@@ -224,6 +229,7 @@ def prop(conn, sender, path, iface, name):
 
 BUS.register_object(ROOT, interface("ScreenCast"), method, prop, None)
 Gio.bus_watch_name_on_connection(BUS, FRONT, Gio.BusNameWatcherFlags.NONE, None, lost)
-Gio.bus_own_name_on_connection(BUS, NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE, None, lambda *_: Gtk.main_quit())
-GLib.io_add_watch(0, GLib.IOCondition.HUP | GLib.IOCondition.ERR, lambda *_: Gtk.main_quit())
-Gtk.main()
+Gio.bus_own_name_on_connection(BUS, NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE, None, lambda *_: LOOP.quit())
+GLib.io_add_watch(0, GLib.IOCondition.HUP | GLib.IOCondition.ERR, lambda *_: LOOP.quit())
+LOOP.run()
+lost()

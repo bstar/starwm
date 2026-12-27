@@ -17,8 +17,12 @@ impl Variant {
         match self { Self::Graphite => "graphite", Self::Newsprint => "newsprint" }
     }
 
+    pub fn label(self) -> &'static str {
+        match self { Self::Graphite => "Astronomy", Self::Newsprint => "Tahiti" }
+    }
+
     pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(name))
+        Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(name) || v.label().eq_ignore_ascii_case(name))
     }
 }
 

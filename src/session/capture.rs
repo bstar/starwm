@@ -141,9 +141,12 @@ fn read(
 pub(crate) fn start_portal(tx: Sender<Request>, display: &str) {
     let display = display.to_owned();
     std::thread::spawn(move || {
+        let settings = std::env::current_exe().ok()
+            .and_then(|p| p.parent().map(|dir| dir.join("starwm-settings")))
+            .filter(|path| path.is_file()).unwrap_or_else(|| "starwm-settings".into());
         let child = Command::new("/usr/bin/python")
             .args(["-I", "-u", "-c", include_str!("portal.py")])
-            .env("GTK_USE_PORTAL", "0")
+            .env("STARWM_SETTINGS_CLIENT", settings)
             .env("WAYLAND_DISPLAY", display)
             .env_remove("DISPLAY")
             .env_remove("LD_LIBRARY_PATH")

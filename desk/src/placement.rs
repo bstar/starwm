@@ -6,6 +6,7 @@ use starwm::monitors::{Monitor, Rect};
 pub(super) struct Placement {
     primary: String,
     pub next_launch: Option<String>,
+    pub settings_output: Option<String>,
     pub launcher: Option<String>,
     launches: Vec<(i32, Instant, String, Option<String>)>,
 }
@@ -23,6 +24,7 @@ impl Default for Placement {
         Self {
             primary: get("primary_output").or_else(|| get("dock_output")).unwrap_or_default(),
             next_launch: None,
+            settings_output: None,
             launcher: None,
             launches: Vec::new(),
         }
@@ -86,7 +88,13 @@ pub(super) fn process_group(state: &State, surface: &WlSurface) -> Option<i32> {
 pub(super) fn prepare(state: &mut State, i: usize) -> Option<String> {
     let surface = state.windows[i].toplevel.wl_surface().clone();
     let group = process_group(state, &surface);
-    let launch = group.and_then(|g| desk!(state).as_mut()?.placement.take(g));
+    let placement = &mut desk!(state).as_mut()?.placement;
+    let launch = group.and_then(|g| placement.take(g));
+    let launch = if state.windows[i].shell.kept.contains_key("settings-popup") {
+        placement.settings_output.take().map(|name| (name, None)).or(launch)
+    } else {
+        launch
+    };
     let (name, panel) = launch?;
     let d = desk_ref!(state).as_ref()?;
     // A launcher without a special dock app ID can still start a panel.
@@ -185,6 +193,23 @@ fn center((x, y, w, h): Rect, (width, height): (i32, i32)) -> (i32, i32) {
     (x + ((w - width) / 2).max(0), y + ((h - height) / 2).max(0))
 }
 
+/// Overlap the footer rule only when the rail or expanded dock spans the menu.
+pub(super) fn settings_join(state: &State, output: usize) -> bool {
+    let room = state.room_for(output);
+    let work = state.dock_cells(output).0;
+    let expanded = desk_ref!(state).as_ref().is_some_and(|d| d.themes.rows[d.views.on(output)].expanded_dock);
+    let end = if expanded { work.0 + work.2 } else { work.0 };
+    end - room.0 >= settings_rect(room, false).2
+}
+
+pub(super) fn settings_bounds(state: &State, output: usize) -> Rect {
+    settings_rect(state.room_for(output), settings_join(state, output))
+}
+
+pub(super) fn settings_rect((x, y, width, height): Rect, joined: bool) -> Rect {
+    (x, y - 1, (width - 16).clamp(1, 980), height + 1 + i32::from(joined))
+}
+
 pub(super) fn mapped(state: &mut State, i: usize) {
     let name = state.windows[i].shell.kept.remove("opening-output");
     let surface = state.windows[i].toplevel.wl_surface().clone();
@@ -196,7 +221,33 @@ pub(super) fn mapped(state: &mut State, i: usize) {
     });
     let ws = d.views.on(output);
     state.windows[i].shell.workspace = ws;
-    place(state, &surface, output);
+    // The launch record can arrive after an initial maximize request.
+    // Resolve the final connector and client insets with the first buffer.
+    let win = &state.windows[i];
+    let maximized = win.toplevel.with_pending_state(|s| {
+        s.states.contains(xdg_toplevel_state::Maximized)
+            && !s.states.contains(xdg_toplevel_state::Fullscreen)
+    });
+    if win.shell.kept.contains_key("settings-popup") {
+        let (x, y, width, height) = settings_bounds(state, output);
+        let g = state.bounds(&surface).unwrap_or_default();
+        let size = (width, height);
+        if size != (g.size.w,g.size.h) {
+            win.toplevel.with_pending_state(|s| s.size = Some(size.into()));
+            win.toplevel.send_pending_configure();
+        }
+        // Cover the panel rule with the menu header and continue it around the outer edge.
+        state.place(&surface, x - g.loc.x, y - g.loc.y);
+    } else if maximized && docked(&win.shell).is_none() {
+        let (x, y, width, height) = state.dock_cells(output).0;
+        let title = if win.shell.framed { TITLE } else { 0 };
+        let g = state.bounds(&surface).unwrap_or_default();
+        win.toplevel.with_pending_state(|s| s.size = Some((width, (height - title).max(1)).into()));
+        win.toplevel.send_pending_configure();
+        state.place(&surface, x - g.loc.x, y + title - g.loc.y);
+    } else {
+        place(state, &surface, output);
+    }
     if state.keyboard.current_focus().as_ref() == Some(&surface) {views::activate(state,ws);}
 }
 
@@ -262,6 +313,17 @@ mod tests {
     }
 
     #[test]
+    fn settings_meets_the_footer_on_each_output() {
+        for screen in [(2560, 360, 3840, 2160), (0, 0, 2560, 2880), (-800, -300, 800, 600)] {
+            let (x, y, w, h) = settings_rect(area(screen), false);
+            assert_eq!(settings_rect(area(screen), true), (x, y, w, h + 1));
+            assert_eq!((x, y), (screen.0, screen.1 + BAR - 1));
+            assert_eq!(y + h, screen.1 + screen.3 - RAIL);
+            assert_eq!(w, 980.min(screen.2 - 16));
+        }
+    }
+
+    #[test]
     fn panel_limits_include_frame_and_output_origin() {
         assert_eq!(below_panel(0, BAR, -200, TITLE + 1), BAR + TITLE + 1);
         assert_eq!(below_panel(0, BAR, 0, 1), BAR + 1);
@@ -297,6 +359,7 @@ mod tests {
         let mut p = Placement {
             primary: "DP-4".into(),
             next_launch: None,
+            settings_output: None,
             launcher: None,
             launches: vec![],
         };

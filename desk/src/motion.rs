@@ -154,6 +154,7 @@ struct Pose {
     hidden: bool,
     viewer_clip: bool,
     sliding: bool,
+    offscreen: bool,
 }
 impl Pose {
     fn floating_resize(&self, bounds: Rect, hidden: bool) -> bool {
@@ -206,6 +207,9 @@ impl Motion {
     }
     pub fn viewer_clipped(&self, id: &ObjectId) -> bool {
         self.last.get(id).is_some_and(|p| p.viewer_clip)
+    }
+    pub fn offscreen(&self, id: &ObjectId) -> bool {
+        self.last.get(id).is_some_and(|p| p.offscreen)
     }
     pub fn sliding(&self, id: &ObjectId) -> bool {
         self.last.get(id).is_some_and(|p| p.sliding)
@@ -357,7 +361,7 @@ impl Transform {
                 }
                 dst = Some((part.2, part.3));
                 at = (part.0, part.1);
-                if starwm::config::port() && base == to {
+                if base.2 == to.2 && base.3 == to.3 {
                     m.crop_offset = (part.0 - r.0, part.1 - r.1);
                 }
             } else {
@@ -455,6 +459,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
         let floating_resize = old.is_some_and(|p| p.floating_resize(bounds, hidden))
             && d.themes.rows[d.views.on(output)].scheme == settings::ID;
         let eligible = enabled && !floating_resize
+            && !w.shell.kept.contains_key("settings-popup")
             && docked(&w.shell).is_none()
             && !w.shell.pinned
             && !state.drag.as_ref().is_some_and(|g| g.surface == *s)
@@ -501,6 +506,12 @@ pub(super) fn sync(state: &mut State, stop: bool) {
         }
         let slide = docked(&w.shell).and_then(|app| d.slide_offsets.get(app)).copied()
             .filter(|_| !stop && !hidden && state.host.viewporter.is_some());
+        let popup = w.shell.kept.contains_key("settings-popup");
+        let lift = if popup && enabled && !hidden {
+            d.views.output(w.shell.workspace).and_then(|i| d.panels.get(i))
+                .map_or(0, |p| ((1. - p.settings_progress) * bounds.3 as f32).round() as i32)
+        } else { 0 };
+        let sliding = slide.is_some() || lift > 0;
         last.insert(
             id.clone(),
             Pose {
@@ -508,17 +519,24 @@ pub(super) fn sync(state: &mut State, stop: bool) {
                 screen,
                 hidden,
                 viewer_clip,
-                sliding: slide.is_some(),
+                sliding,
+                offscreen: false,
             },
         );
-        if slide.is_some() || old.is_some_and(|p| p.sliding) {
+        if sliding || old.is_some_and(|p| p.sliding) {
             // Clip against the configured connector, even when most of the
             // translated surface would lie on the neighboring monitor.
             a.flights.remove(&id);
             let screen = docked(&w.shell).and_then(|app| d.docks.iter().find(|k| k.app == app))
                 .and_then(|k| state.screens.iter().find(|s| s.name == k.output)).map_or(screen, |s| s.rect);
-            let to = (bounds.0 + slide.unwrap_or(0), bounds.1, bounds.2, bounds.3);
-            let reset = slide.is_none();
+            // Reuse the client buffer, revealing only the portion below the bar.
+            let screen = if popup { intersect(screen, bounds) } else { screen };
+            let to = (bounds.0 + slide.unwrap_or(0), bounds.1 - lift, bounds.2, bounds.3);
+            let reset = !sliding;
+            let visible = intersect(to, screen);
+            if visible.2 == 0 || visible.3 == 0 {
+                last.get_mut(&id).unwrap().offscreen = true;
+            }
             if let Some(sub) = &m.sub {
                 if d.latched.insert(id.clone()) { sub.set_sync(); }
             }
@@ -571,7 +589,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
         }
     }
     // A drag changes the visible input region even with no client commits.
-    if starwm::config::port() {
+    {
         for (id, region) in &mut d.input_regions {
             if let Some(m) = state.mirrors.get(id).filter(|m| m.crop_offset != region.offset) {
                 region.apply(&state.host, m);
@@ -583,7 +601,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
     a.last = last;
     let fading = !stop && (d.buttons_moving || d.scrim_start.is_some()
         || d.handles.iter().flatten().any(|(_, _, fade)| fade.last.is_some())
-        || d.panels.iter().any(|panel| panel.badge_slide.moving()
+        || d.panels.iter().any(|panel| panel.settings_slide.moving() || panel.badge_slide.moving()
             || panel.dock_motion.last.is_some() || panel.dock_highlights.moving())
         || d.rail_motion.iter().any(rail_order::Strip::moving)
         || d.rail_fades.iter().any(|fade| fade.last.is_some())
@@ -602,7 +620,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
     let refresh = state.screens.iter().map(|s| s.refresh).max().unwrap_or(60000).clamp(60000, 240000);
     let delay = Duration::from_micros(1_000_000_000 / refresh as u64);
     if handle
-        .insert_source(Timer::from_duration(delay), move |_, _, state: &mut State| {
+        .insert_source(Timer::from_duration(delay), move |deadline, _, state: &mut State| {
             if token.upgrade().is_none() {
                 return TimeoutAction::Drop;
             }
@@ -610,7 +628,10 @@ pub(super) fn sync(state: &mut State, stop: bool) {
                 return TimeoutAction::Drop;
             };
             d.dirty = true;
-            TimeoutAction::ToDuration(delay)
+            // Keep the refresh phase across late wakes, skipping missed frames.
+            let now = Instant::now();
+            let next = deadline + delay;
+            TimeoutAction::ToInstant(if next > now { next } else { now + delay })
         })
         .is_ok()
     {
@@ -866,7 +887,7 @@ mod tests {
         for (bounds, next) in [(small, big), (big, small)] {
             let pose = Pose {
                 bounds, screen: (0, 0, 3200, 1900), hidden: false,
-                viewer_clip: false, sliding: false,
+                viewer_clip: false, sliding: false, offscreen: false,
             };
             assert!(pose.floating_resize(next, false));
             assert!(!pose.floating_resize(next, true));

@@ -1,0 +1,121 @@
+#!/run/current-system/sw/bin/bash
+# Per-user Playtronics compositor override. Only the login script starts a WM.
+set -euo pipefail
+die() { echo "$*" >&2; exit 1; }
+(( EUID != 0 )) || die "Run as your desktop user."
+root="$HOME/.local/share/playtronics/starwm-dev"
+mkdir -p -m 700 "$root/builds"
+active() {
+    local proc exe
+    for proc in /proc/[0-9]*; do
+        [[ -O $proc && -r $proc/comm ]] || continue
+        [[ $(<"$proc/comm") == starwm ]] || continue
+        exe=$(readlink "$proc/exe") || continue
+        if grep -zqx -- --screen "$proc/cmdline"; then
+            printf '%s\n' "$exe"
+        fi
+    done
+}
+ready() {
+    [[ -n $1 && -x $1/starwm && -r $1/libstarwm_desk.so && -r $1/libstarwm.so ]] &&
+        LD_LIBRARY_PATH="$1${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$1/starwm" --help >/dev/null 2>&1
+}
+# Keep the Rust runtime local to the compositor. Exporting its directory
+# through LD_LIBRARY_PATH breaks the packaged CLI in desktop children.
+link_session() {
+    local dir=$1 tool
+    tool=$(nix-build --no-out-link -E '(import (import ./nixpkgs.nix) {}).patchelf')
+    mkdir -p "$dir/session"
+    cp "$dir/starwm" "$dir/session/starwm.new"
+    "$tool/bin/patchelf" --force-rpath --add-rpath '$ORIGIN/..' "$dir/session/starwm.new"
+    env -u LD_LIBRARY_PATH "$dir/session/starwm.new" --help >/dev/null
+    mv -f "$dir/session/starwm.new" "$dir/session/starwm"
+}
+# Stage the Rust settings client beside the matching desktop ABI.
+install_settings() {
+    local dir=$1 tool wayland
+    [[ -x $src/starwm-settings ]] || die "Build the full workspace before refreshing."
+    tool=$(nix-build --no-out-link -E '(import (import ./nixpkgs.nix) {}).patchelf')
+    wayland=$(nix-build --no-out-link -E '(import (import ./nixpkgs.nix) {}).wayland')
+    mkdir -p "$dir/session/settings-art"
+    install -m644 "$repo"/desk/src/bin/starwm-settings/art/*.png "$dir/session/settings-art/"
+    cp "$src/starwm-settings" "$dir/session/starwm-settings.new"
+    "$tool/bin/patchelf" --force-rpath --add-rpath '$ORIGIN/..' --add-needed "$wayland/lib/libwayland-client.so.0" "$dir/session/starwm-settings.new"
+    env -u LD_LIBRARY_PATH "$dir/session/starwm-settings.new" --version >/dev/null
+    mv -f "$dir/session/starwm-settings.new" "$dir/session/starwm-settings"
+}
+case ${1:-status} in
+    session)
+        [[ $* == 'session --screen' && -z ${WAYLAND_DISPLAY:-} && -z $(active) ]] ||
+            die "Only start the development compositor at login."
+        build=$(readlink -e "$root/current")
+        [[ -f $root/enabled ]] && ready "$build" || die "Development build unavailable."
+        export STARWM_DESK="$build/libstarwm_desk.so"
+        exec "$build/session/starwm" session --screen ;;
+    --help) echo 'starwm-dev status | enable [checkout] | update | refresh | disable'; exit ;;
+esac
+exec 9>"$root/lock"
+flock -n 9 || die "Another update is in progress."
+running=$(active)
+current=$(readlink -e "$root/current" || true)
+case ${1:-status} in
+    status)
+        echo "Running: ${running:-none}"
+        if [[ -f $root/enabled ]] && ready "$current"; then
+            echo "Next login: $current/session/starwm"
+            [[ $running == "$current/session/starwm" ]] || echo "Switch pending until next login."
+        else
+            echo "Next login: packaged STAR/WM"
+        fi
+        exit ;;
+    disable) rm -f "$root/enabled"; echo "Packaged STAR/WM selected for next login."; exit ;;
+    enable|update|refresh) ;;
+    *) die "See starwm-dev --help" ;;
+esac
+repo=$(cat "$root/checkout" 2>/dev/null || pwd)
+if [[ $1 == enable ]]; then
+    repo=$(realpath "${2:-$repo}")
+else
+    [[ -f $root/enabled ]] || die "Run starwm-dev enable CHECKOUT first."
+fi
+cd "$repo"
+[[ -f desk/src/lib.rs && -f shell.nix ]] || die "Choose the STAR/WM checkout."
+if [[ $1 != refresh ]]; then
+    nix-shell --run 'cargo build --locked --workspace && cargo rustc -p starwm-desk --locked --bin starwm-settings -- -C opt-level=3'
+fi
+src="$repo/target/nix/debug"
+ready "$src" || die "Incomplete build in $src"
+if [[ -n $current && ( $running == "$current/starwm" || $running == "$current/session/starwm" ) ]] &&
+    cmp -s "$src/libstarwm.so" "$current/libstarwm.so" &&
+    cmp -s "$src/starwm" "$current/starwm"; then
+    [[ -x $current/session/starwm ]] || link_session "$current"
+    tmp=$(mktemp "$current/.desk.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    cp "$src/libstarwm_desk.so" "$tmp"
+    desk="$current/libstarwm_desk.so"
+    ln -f "$desk" "$desk.previous"
+    mv -f "$tmp" "$desk"
+    if ! LD_LIBRARY_PATH="$current${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$running" reload; then
+        mv -f "$desk.previous" "$desk"
+        die "Reload failed. Restored the previous library."
+    fi
+    install_settings "$current"
+    echo "Development desktop refreshed."
+else
+    [[ $1 != refresh ]] || die "A login switch or core update is required. Run starwm-dev update."
+    if [[ -z $current ]] || ! cmp -s "$src/libstarwm.so" "$current/libstarwm.so" ||
+        ! cmp -s "$src/starwm" "$current/starwm" ||
+        ! cmp -s "$src/libstarwm_desk.so" "$current/libstarwm_desk.so"; then
+        build=$(mktemp -d "$root/builds/build.XXXXXX")
+        cp --reflink=auto "$src"/{starwm,libstarwm.so,libstarwm_desk.so,libstd-*.so} "$build/"
+        ready "$build" || die "Staged build failed validation."
+        link_session "$build"
+        ln -sfnT "$build" "$root/current.new"
+        mv -Tf "$root/current.new" "$root/current"
+    fi
+    [[ -x $root/current/session/starwm ]] || link_session "$root/current"
+    install_settings "$root/current"
+    echo "Development build staged for next login. Current session unchanged."
+fi
+printf '%s\n' "$repo" > "$root/checkout"
+touch "$root/enabled"

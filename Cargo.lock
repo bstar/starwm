@@ -1912,6 +1912,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "starkit"
+version = "0.1.0"
+
+[[package]]
 name = "starwm"
 version = "0.1.0"
 dependencies = [
@@ -1928,6 +1932,7 @@ dependencies = [
  "wayland-client",
  "wayland-egl",
  "wayland-protocols",
+ "wayland-server",
  "weezl",
  "x11rb",
  "xcursor",
@@ -1942,6 +1947,7 @@ dependencies = [
  "libc",
  "serde_json",
  "smithay",
+ "starkit",
  "starwm",
  "ttf-parser",
  "wayland-client",

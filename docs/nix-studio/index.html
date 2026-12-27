@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+<title>Nix Studio · Playtronics</title>
+<style>
+@font-face{font-family:P;src:url(@SANS@)}@font-face{font-family:M;src:url(@MONO@)}
+:root{color-scheme:dark;--paper:#191d24;--ink:#f1f3f6;--muted:#acb8c7;--card:#222831;--edge:#343d48;--accent:#ff92d6;--wash:#402c40;--green:#72e4be;--blue:#84d6ff;--gold:#ffc37e}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--paper:#e6e3db;--ink:#292b31;--muted:#595e64;--card:#efede7;--edge:#c9c6be;--accent:#962665;--wash:#ead0df;--green:#146955;--blue:#17628a;--gold:#96511b}}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--edge) transparent}body{margin:0;background:var(--paper);color:var(--ink);font:15px P,sans-serif}button,input{color:inherit;font:inherit;border:1px solid var(--edge);background:var(--card);padding:7px 12px;border-radius:7px}button{cursor:pointer;transition:background .17s}button:hover{background:var(--wash);border-color:var(--accent)}button:disabled{opacity:.46;cursor:default}button:focus-visible,input:focus-visible{outline:2px solid var(--accent)}.primary{background:var(--accent);color:var(--paper);border-color:transparent}.primary:hover{color:var(--accent)}.flex,header,footer,.row{display:flex;gap:12px;align-items:center}.space{justify-content:space-between}.grow{flex:1;min-width:0}
+main{height:100dvh;display:grid;grid-template-columns:221px minmax(0,1fr);grid-template-rows:54px 1fr 38px}
+header,footer{grid-column:1/-1;padding:0 20px;background:var(--card)}header{border-bottom:1px solid var(--edge)}header img{width:37px;margin-left:-8px}header b{font-size:17px}header input{width:min(30vw,410px);background:var(--paper)}footer{border-top:1px solid var(--edge);font-size:13px;color:var(--muted)}
+aside{background:linear-gradient(#12151a40,#12151a40),url(@ARCADE@);background-size:auto,335px auto;color:#e4eaf0;overflow:auto;padding:24px 12px 12px}
+aside img{width:163px;display:block;margin:2px auto 32px}aside button{display:flex;align-items:center;width:100%;padding:9px 11px;text-align:left;border-color:transparent;background:none;gap:12px;margin-bottom:3px}aside button:hover{background:#282e38;border-color:transparent}aside button.active{color:#ffacd9;background:#422b40;border-color:#67435f}aside small{color:#b0bbcc}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.cap,code,pre,.tag,em{font:12px M,monospace;font-style:normal}.cap{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1.4px;margin:25px 0 10px}aside .cap{margin:24px 12px 9px;color:#9caaba}
+section{overflow:auto;padding:28px clamp(20px,4vw,68px) 36px;min-width:0}article{max-width:1050px;margin:0 auto;animation:fade .2s ease-out}@keyframes fade{from{opacity:.25}to{opacity:1}}@media(prefers-reduced-motion:reduce){article{animation:none}}
+h1,h2,h3,p{margin:0}h1{font-size:28px;letter-spacing:-.6px}h2{font-size:20px}h3{font-size:16px}p,small{color:var(--muted);line-height:1.5}p{margin-top:5px;font-size:14px}small{display:block;font-size:13px}.tag{color:var(--green)}.blue,code{color:var(--blue)}.gold{color:var(--gold)}.pink{color:var(--accent)}.row{padding:13px 14px;border-radius:0;border:0;border-bottom:1px solid var(--edge);text-align:left;background:none;width:100%;overflow-wrap:anywhere}.row:last-child{border-bottom:0}.sheet{background:var(--card);border-radius:9px;overflow:hidden}.hero{margin-top:22px;padding:22px 24px;border:1px solid #414958;border-radius:10px;background:linear-gradient(95deg,#1b212b 20%,transparent),url(@ARCADE@);color:#fff}.hero code{color:#94ddff}.hero small{color:#bcc6d4}.hero h2{font-size:25px;margin:9px 0}.hero .tag{color:#74f1b9}.hero button{color:#eee;background:#2b3340;border-color:#4c5665}.cols{display:grid;grid-template-columns:1.2fr 1fr;gap:22px}.cols>*{min-width:0}.switch{width:38px;height:21px;padding:3px;border:0;border-radius:20px;background:#616a76;flex:none}.switch:before{content:"";display:block;background:white;width:15px;height:15px;border-radius:50%}.switch.on{background:var(--accent)}.switch.on:before{background:var(--paper);transform:translateX(17px)}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;padding:16px;background:var(--card);border-radius:7px}details{margin:10px 0}summary{cursor:pointer;padding:13px 15px;background:var(--card);border-radius:7px}.empty{padding:30px 15px}dialog{max-width:410px;border:1px solid var(--edge);border-radius:10px;background:var(--paper);color:var(--ink);padding:22px}dialog::backdrop{background:#07090db5}dialog form{display:flex;justify-content:end;gap:12px;margin-top:22px}
+@media(max-width:900px){main{grid-template-columns:178px minmax(0,1fr)}aside img{width:136px}.cols{grid-template-columns:1fr;gap:0}.row{flex-wrap:wrap}header .tag,footer code{display:none}.row code{overflow-wrap:anywhere}section{padding:20px 14px}aside button{font-size:14px;padding:9px 5px}}
+@media(max-width:620px){main{display:flex;flex-direction:column}header,footer{padding:9px;flex-wrap:wrap}aside{display:flex;padding:5px;flex:none}aside img,aside .cap,header b{display:none}aside button{white-space:nowrap;width:auto}section{flex:1}header input{flex:1;min-width:90px}.flex{flex-wrap:wrap}}
+</style>
+<main><header><img src="@RIBBON@" alt=""><b>Nix Studio</b><span class="grow"></span><input id="find" type="search" aria-label="Filter current view" placeholder="Filter this view"><button id="review" class="primary"></button></header><aside id="nav"></aside><section id="view"></section><footer><span class="tag">Read-only snapshot</span><span id="time"></span><span class="grow"></span><code>/etc/nixos</code></footer></main>
+<dialog id="confirm"><h2>Discard this draft?</h2><p>Only the edits in Nix Studio will be cleared. Your system configuration is untouched.</p><form method="dialog"><button value="cancel" autofocus>Cancel</button><button value="yes">Discard edits</button></form></dialog>
+<script>
+const s=/*SNAPSHOT*/null
+const $=id=>document.getElementById(id),esc=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const pages=['Overview','Modules','Options','Packages','Flake inputs','Generations','Review draft']
+const paths=['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z','M3 3h7l3 4h8v13H3z','M3 7h6m5 0h7M3 17h11m5 0h2M9 5h5v4H9zM14 15h5v4h-5z','M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10','M12 2v20M3 7l18 10M3 17L21 7M7 4l5 4 5-4M7 20l5-4 5 4','M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l4 2','M5 3h14v18H5zM8 8h8M8 12h4M9 16l2 2 4-4']
+const icon=i=>`<svg viewBox="0 0 24 24" style="color:${['#ff92d6','#84d6ff','#40eee0','#ffc37e','#b6a0ff','#74f1b9','#ff9c94'][i]}"><path d="${paths[i]}"/></svg>`
+if(!s){$('view').textContent='Launch Nix Studio from the app launcher, or run python3 docs/nix-studio/studio.py to generate your private configuration snapshot.';throw Error('Snapshot required')}
+const active=s.gens.find(g=>g.running),opts=s.modules.flatMap(m=>m.opts),draft=new Set()
+let page=0,base=s.gens.find(g=>!g.running),query='',selected=''
+const match=(...words)=>words.join(' ').toLowerCase().includes(query.toLowerCase())
+const head=(title,sub)=>`<h1>${title}</h1><p>${sub}</p>`
+const cap=t=>`<div class="cap">${t}</div>`
+const card=t=>`<div class="sheet">${t||'<p class="empty">No matching entries.</p>'}</div>`
+const row=(title,desc='',right='',action='')=>`<${action?'button onclick="'+action+'"':'div'} class="row"><div class="grow">${title}<small>${desc}</small></div>${right}${action?'&nbsp; ›':''}</${action?'button':'div'}>`
+const jump=(i,sub)=>row(pages[i],sub,'','go('+i+')')
+const count=g=>Object.keys(g?.packages||{}).length
+const difference=(a,b)=>Object.keys(a?.packages||{}).filter(k=>!b?.packages[k])
+function go(i,f=''){selected=f;page=i;query='';$('find').value='';$('view').scrollTop=0;paint()}
+function option(o){
+ const i=opts.indexOf(o),changed=draft.has(i),on=changed?!o.value:o.value
+ return row(esc(o.key),esc(o.file)+':'+o.line+(changed?' · Draft':''),`<code>${on}</code><button role="switch" aria-label="${esc(o.key)}" aria-checked="${on}" class="switch ${on?'on':''}" onclick="toggle(${i})"></button>`)
+}
+function toggle(i){if(draft.has(i))draft.delete(i);else draft.add(i);paint(true)}
+function patch(){
+ let text=''
+ for(const m of s.modules){
+  const edits=m.opts.filter(o=>draft.has(opts.indexOf(o)))
+  if(!edits.length)continue
+  text+=`--- a/${m.file}\n+++ b/${m.file}\n`
+  for(const o of edits)text+=`@@ -${o.line},1 +${o.line},1 @@\n-  ${o.key} = ${o.value};\n+  ${o.key} = ${!o.value};\n`
+ }
+ return text
+}
+function download(){
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([patch()],{type:'text/plain'}))
+ a.download='playtronics-draft.patch';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500)
+}
+function overview(){
+ const a=active
+ return head('Configuration','Playtronics  /  Installed system')+
+ (a?`<div class="hero"><div class="flex space"><span class="tag">●　RUNNING</span><code>${esc(a.kernel)}</code></div><h2>Generation ${a.number}</h2><small>${esc(a.version)}　 ·　 ${esc(a.date)}</small><br><button onclick="go(5)">Compare generations　→</button></div>`:'<p>Running system does not match a saved profile.</p>')+
+ `<div class="cols"><div>${cap('Configuration files')}${card(jump(1,s.modules.length+' source files')+jump(2,opts.length+' editable boolean declarations')+jump(4,s.inputs.length+' locked inputs'))}</div><div>${cap('System state')}${card(jump(3,count(a)+' executable providers')+jump(5,s.gens.length+' saved generations')+jump(6,draft.size+' proposed changes'))}</div></div>`+cap('Working copy')+`<p>Edits stay in this window. Review a patch before exporting it. Source files may differ from the running generation.</p>`
+}
+function modules(){return head('Modules','Selected files in /etc/nixos. Open a module to inspect its editable declarations.')+cap('Source index')+card(s.modules.filter(m=>match(m.file)).map(m=>row('<code>'+esc(m.file)+'</code>',m.lines+' lines',m.opts.length?m.opts.length+' options':'Reference',m.opts.length?'go(2,\''+m.file+'\')':'')).join(''))}
+function options(){return head('Options','Literal boolean assignments only. Values come from source files, before Nix evaluates imports and overrides.')+cap(selected||'All supported declarations')+(selected?'<button onclick="go(2)">Show all files</button>':'')+card(opts.filter(o=>(!selected||o.file===selected)&&match(o.key,o.file)).map(option).join(''))}
+function pkg(k,g){let names=g.packages[k];return `<details><summary>${esc(k.slice(33))}　<small style="display:inline">${names.length} commands</small></summary><pre>${esc('/nix/store/'+k+'\n\n'+names.join('  '))}</pre></details>`}
+function packages(){return head('Packages','Store paths providing commands in the running system’s sw/bin. Expand a package to see its commands.')+Object.keys(active?.packages||{}).filter(k=>match(k,...active.packages[k])).sort((a,b)=>a.slice(33).localeCompare(b.slice(33))).map(k=>pkg(k,active)).join('')}
+function inputs(){return head('Flake inputs','Pinned dependencies and local sources from flake.lock.')+cap('Lock file')+card(s.inputs.filter(x=>match(x.name,x.kind,x.source,x.rev)).map(x=>row(esc(x.name),esc(x.source)+' · '+esc(x.kind),'<code>'+esc(x.rev.slice(0,12)||'local')+'</code>')).join(''))}
+function gens(){
+ const plus=difference(active,base),minus=difference(base,active)
+ return head('Generations','Choose an earlier system to compare its command providers with the running system.')+cap('System profiles')+card(s.gens.map((g,i)=>row('Generation '+g.number,esc(g.date)+' · '+esc(g.kernel),g.running?'<span class="tag">Running'+(g.booted?' · Booted':'')+'</span>':`<button onclick="base=s.gens[${i}];paint(true)" ${g===base?'disabled':''}>${g===base?'Baseline':'Compare'}</button>`)).join(''))+
+ (!active||!base?'':cap('Generation '+base.number+' → '+active.number)+`<p>Store paths with new builds appear on both sides. This comparison excludes services and packages without commands.</p><div class="cols"><div>${cap('Added · '+plus.length)}${plus.filter(k=>match(k)).map(k=>pkg(k,active)).join('')}</div><div>${cap('Removed · '+minus.length)}${minus.filter(k=>match(k)).map(k=>pkg(k,base)).join('')}</div></div>`)
+}
+function review(){
+ return head('Review draft','Nothing is written to /etc/nixos. Export creates a zero-context patch for review against the original files.')+(draft.size?cap('Source changes · '+draft.size)+`<pre>${esc(patch()).split('\n').map(l=>`<span class="${l.startsWith('+')?'tag':l.startsWith('-')?'gold':'blue'}">${l}</span>`).join('\n')}</pre><div class="flex"><button class="primary" onclick="download()">Export patch</button><button onclick="go(2)">Edit options</button><button onclick="$('confirm').showModal()">Discard…</button></div>`:card(jump(2,'Start a draft by changing an option.')))+cap('Before activation')+card(row('Check source and evaluate','Confirm the patch still matches and evaluate the installed target.','<em class="gold">Not run</em>')+row('Build and test','Inspect service changes and verify the desktop still starts.','<em>Pending</em>')+row('Activate or roll back','Keep the last working generation available.','<em>Preview only</em>'))
+}
+function paint(keep=false){
+ const y=$('view').scrollTop,focus=document.activeElement?.getAttribute('aria-label')
+ $('nav').innerHTML='<img src="@WORDMARK@" alt="Playtronics">'+pages.map((name,i)=>(i===0?cap('System'):i===3?cap('Inventory'):i===5?cap('Changes'):'')+`<button class="${page===i?'active':''}" onclick="go(${i})">${icon(i)}${name}</button>`).join('')
+ $('time').textContent=s.time;$('review').textContent='Review · '+draft.size
+ $('find').hidden=[0,6].includes(page)
+ $('view').innerHTML='<article>'+[overview,modules,options,packages,inputs,gens,review][page]()+'</article>'
+ if(keep){$('view').firstElementChild.style.animation='none';$('view').scrollTop=y;[...document.querySelectorAll('button[role=switch]')].find(b=>b.getAttribute('aria-label')===focus)?.focus({preventScroll:true})}
+}
+$('confirm').onclose=()=>{if($('confirm').returnValue==='yes'){draft.clear();paint()}}
+$('find').oninput=e=>{query=e.target.value;paint()}
+$('review').onclick=()=>go(6)
+window.onbeforeunload=e=>{if(draft.size){e.preventDefault();e.returnValue=true}}
+paint()
+</script></html>

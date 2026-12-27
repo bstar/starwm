@@ -92,3 +92,27 @@ This is a local viewer. Closing it ends the desktop. The [STAR/PORT and
 STAR/SCREEN workflow](starport.md) separately supplies retained sessions,
 reattachment, recording and SSH transport. Neither external application nor
 its session broker is built or exercised here.
+
+## Playtronics Creator development mode
+
+On Creator systems with the development hook, run these commands from
+the checkout as the desktop user.
+
+    install -Dm755 bin/starwm-dev "$HOME/.local/bin/starwm-dev"
+    starwm-dev enable "$PWD"
+    starwm-dev status
+
+Save your work and sign out and back in once to switch compositors.
+Use `starwm-dev status` to compare the running executable with the next
+login selection. Older images with a fixed session command need the updated
+Playtronics login script or a local login hook.
+
+Use `starwm-dev update` from any directory to build the selected checkout.
+With an unchanged development core it replaces the desktop library and
+requests a live reload. Use `starwm-dev refresh` for a prebuilt debug
+library. Core changes require a new login. Staged builds remain under
+~/.local/share/playtronics/starwm-dev/builds to protect the running core.
+
+Use `starwm-dev disable` to restore the packaged version at next login,
+including from a text console if necessary. A failed development session
+also clears the override and falls back to the packaged compositor.

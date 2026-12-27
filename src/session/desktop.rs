@@ -7,6 +7,8 @@ use smithay::reexports::calloop::channel::{channel, Channel, Sender};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use std::os::unix::net::UnixStream;
 
+const DESKTOP_QUEUE_BYTES: usize = 1024 * 1024;
+
 pub struct SessionRequest {
     pub action: String,
     pub reply: UnixStream,
@@ -86,7 +88,13 @@ impl State {
 
     pub fn start_desktop(&mut self, command: Vec<String>, native: bool) -> Res<std::thread::JoinHandle<Res<()>>> {
         let (server, stream) = UnixStream::pair().map_err(|e| e.to_string())?;
-        self.dh.insert_client(server, Arc::new(ClientState::default())).map_err(|e| e.to_string())?;
+        let desktop = self.dh.insert_client(server, Arc::new(ClientState {
+            desktop: true, ..Default::default()
+        })).map_err(|e| e.to_string())?;
+        // Buffer release and delete_id events while the desktop paints a frame.
+        // The backend drops a blocked client if its 4 KiB event queue fills.
+        // Only the internal socket gets the larger bounded queue.
+        desktop.set_max_buffer_size(&self.dh, DESKTOP_QUEUE_BYTES);
         let portal = if native || (matches!(self.backend, Some(Backend::Winit(_))) && std::env::var_os("STARWM_TEST_PORTAL").is_some()) {
             Some(capture::channel(self)?)
         } else { None };
@@ -127,3 +135,47 @@ impl State {
     }
 }
 pub(crate) use super::capture::start_portal;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn desktop_survives_a_blocked_event_reader() {
+        let mut display = Display::<()>::new().unwrap();
+        let (server, mut reader) = UnixStream::pair().unwrap();
+        // Force backpressure without a running compositor or graphics device.
+        let bytes: libc::c_int = 4096;
+        // SAFETY: setsockopt reads the supplied integer during this call.
+        let ret = unsafe {
+            libc::setsockopt(server.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF,
+                (&bytes as *const libc::c_int).cast(), std::mem::size_of_val(&bytes) as _)
+        };
+        assert_eq!(ret, 0);
+        let mut handle = display.handle();
+        let client = handle.insert_client(server, Arc::new(ClientState::default())).unwrap();
+        client.set_max_buffer_size(&handle, DESKTOP_QUEUE_BYTES);
+        // Each wl_display.sync generates a callback and a delete_id event.
+        let mut requests = Vec::new();
+        for id in 2..1026u32 {
+            for word in [1, 12 << 16, id] {
+                requests.extend_from_slice(&word.to_ne_bytes());
+            }
+        }
+        reader.write_all(&requests).unwrap();
+        display.dispatch_clients(&mut ()).unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..32 {
+            display.flush_clients().ok();
+            match reader.read_to_end(&mut events) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                other => panic!("internal link closed: {other:?}"),
+            }
+            if events.len() == 1024 * 24 { break; }
+        }
+        assert_eq!(events.len(), 1024 * 24);
+    }
+}

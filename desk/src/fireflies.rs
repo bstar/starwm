@@ -18,7 +18,7 @@ impl Default for Settings {
     }
 }
 
-const OPTIONS: [(&str, &[&str]); 5] = [
+pub(super) const OPTIONS: [(&str, &[&str]); 5] = [
     ("COLOR", &["Accent", "Aurora", "Ember", "Full chart"]),
     ("PEAK TINT", &["10%", "20%", "35%"]),
     ("DENSITY", &["Low", "Mid", "High"]),

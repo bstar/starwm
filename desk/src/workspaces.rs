@@ -23,6 +23,7 @@ pub(super) struct Theme {
     pub border: border::Border,
     pub cycle: border::Cycle,
     pub expanded_dock: bool,
+    pub drop_shadows: bool,
     pub fireflies: fireflies::Settings,
     pub pattern: usize,
     pub color_pattern: bool,
@@ -54,6 +55,7 @@ impl Themes {
             border: border::Border::default(),
             cycle: border::Cycle::default(),
             expanded_dock: false,
+            drop_shadows: false,
             fireflies: Default::default(),
             color_pattern: false,
             picture: None,
@@ -69,6 +71,7 @@ impl Themes {
             let (line, image) = line.split_once('\t').unwrap_or((line, ""));
             entry.picture = serde_json::from_str::<(String,String)>(image).ok()
                 .and_then(|(path,mode)| Some((path.into(), starwm::wallpaper::Fit::parse(&mode)?)));
+            entry.drop_shadows = line.split_whitespace().any(|w| w == "drop-shadows");
             entry.expanded_dock = line.split_whitespace().any(|w| w == "wide-dock");
             let mut words = line.split_whitespace().filter(|w| *w != "wide-dock" && !w.starts_with("glow"));
             entry.fireflies = line.split_whitespace().find_map(fireflies::Settings::parse).unwrap_or_default();
@@ -134,6 +137,7 @@ impl Themes {
                 text.push(' ');
                 text.push_str(&t.fireflies.encode());
             }
+            if t.drop_shadows { text.push_str(" drop-shadows"); }
             if t.expanded_dock { text.push_str(" wide-dock"); }
             if let Some((path,fit)) = &t.picture {
                 text.push('\t');
@@ -292,6 +296,9 @@ mod tests {
         assert!(themes.rows.iter().all(|r| r.pattern == 0));
         assert!(themes.rows.iter().all(|r| !r.color_pattern));
         themes.update(0, Scope::All, |t| t.color_pattern = true);
+        assert!(themes.rows.iter().all(|t| !t.drop_shadows));
+        themes.update(1, Scope::Current, |t| t.drop_shadows = true);
+        assert!(!themes.rows[0].drop_shadows && themes.rows[1].drop_shadows);
         themes.update(1, Scope::Current, |t| t.expanded_dock = true);
         themes.update(1, Scope::Current, |t| t.color_pattern = false);
         assert!(themes.rows[0].color_pattern && !themes.rows[1].color_pattern);

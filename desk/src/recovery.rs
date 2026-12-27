@@ -134,7 +134,7 @@ fn save(state: &mut State, name: &str) -> Result<usize, String> {
     let mut count = 0;
     for w in &state.windows {
         let s = w.toplevel.wl_surface();
-        if docked(&w.shell).is_some() || w.toplevel.parent().is_some() || w.shell.seen.is_none() {
+        if w.shell.kept.contains_key("settings-popup") || docked(&w.shell).is_some() || w.toplevel.parent().is_some() || w.shell.seen.is_none() {
             continue;
         }
         let app = app_of(s);
@@ -225,8 +225,17 @@ fn restore(state: &mut State, file: PathBuf, cfg: &str) -> Result<String, String
     });
     state.desk_slot(ws);
     apply(state);
-    for desktop in &launch {
-        state.desk_run(&format!("gtk-launch -- {desktop}"));
+    if !launch.is_empty() {
+        let programs = launcher::programs();
+        for desktop in &launch {
+            let id = desktop.strip_suffix(".desktop").unwrap_or(desktop);
+            if let Some(app) = programs.iter().find(|app| app.id == id) {
+                let line = if app.terminal {
+                    viewer_terminal(desk_ref!(state).as_ref().and_then(|d| d.cfg.terminal.as_deref()), Some(&app.exec))
+                } else { app.exec.clone() };
+                state.desk_run(&line);
+            }
+        }
     }
     Ok(format!(
         "{count} saved windows, {} launch requests",
