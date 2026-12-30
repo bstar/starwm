@@ -136,6 +136,16 @@ impl Lights {
         }
     }
 
+    pub fn counts(&self) -> [u32; APPS] {
+        self.lights.each_ref().map(|l| l.count)
+    }
+
+    pub fn arrival(&self, app: &str, before: &[u32; APPS]) -> Option<(usize, bool)> {
+        let i = index(app)?;
+        let count = self.lights[i].count;
+        (count != before[i]).then_some((i, count > before[i]))
+    }
+
     pub fn size(&self, app: &str) -> u8 {
         index(app).map_or(0, |i| self.lights[i].size)
     }
@@ -263,4 +273,18 @@ mod tests {
         assert_eq!(light.size, 100);
         assert!(light.start.is_none());
     }
+}
+
+#[test]
+fn panel_activity_follows_count_changes_only() {
+    let mut lights = Lights::new();
+    let before = lights.counts();
+    lights.lights[3].count = 2;
+    assert_eq!(lights.arrival("whatsapp", &before), Some((3, true)));
+    assert_eq!(lights.arrival("starmail", &before), None);
+    let after = lights.counts();
+    lights.clear(Some("whatsapp"));
+    assert_eq!(lights.arrival("whatsapp", &after), None);
+    lights.lights[3].count = 0;
+    assert_eq!(lights.arrival("whatsapp", &after), Some((3, false)));
 }

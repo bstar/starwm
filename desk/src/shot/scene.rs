@@ -256,6 +256,29 @@ impl Image {
             if n > 512 * 1024 * 1024 {
                 return Err("client buffer too large".into());
             }
+            // Only copy the intersecting rows of an unscaled shared buffer.
+            // A sidebar can cover a small fraction of a large terminal.
+            if src.is_none() && m.transform == STransform::Normal && (width, height) == (d.width, d.height)
+                && d.stride as usize >= width as usize * 4 && n >= d.stride as usize * height as usize
+            {
+                let (ax, ay, aw, ah) = self.area;
+                let (left, top) = (x.max(ax), y.max(ay));
+                let w = x.saturating_add(width).min(ax + aw) - left;
+                let h = y.saturating_add(height).min(ay + ah) - top;
+                if w <= 0 || h <= 0 { return Ok(()) }
+                let stride = w as usize * 4;
+                let mut copy = vec![0; stride * h as usize];
+                let start = offset + (top - y) as usize * d.stride as usize + (left - x) as usize * 4;
+                for (i, row) in copy.chunks_exact_mut(stride).enumerate() {
+                    // The complete source bounds and minimum stride were verified above.
+                    unsafe { std::ptr::copy_nonoverlapping(ptr.add(start + i * d.stride as usize), row.as_mut_ptr(), stride) };
+                }
+                return self.paint((left, top, w, h), Pixels {
+                    bytes: &copy, width: w as usize, height: h as usize, stride,
+                    rgba: matches!(d.format, F::Abgr8888 | F::Xbgr8888),
+                    opaque: matches!(d.format, F::Xrgb8888 | F::Xbgr8888),
+                }, None, STransform::Normal, false);
+            }
             let mut copy = vec![0u8; n];
             unsafe { std::ptr::copy_nonoverlapping(ptr.add(offset), copy.as_mut_ptr(), n) };
             self.paint(
@@ -367,6 +390,11 @@ pub(crate) fn render(state: &State, d: &Desk, area: Rect, only: Option<&ObjectId
 // Animation buffers already use premultiplied alpha. Only PNG export
 // needs to convert back to straight alpha and mask display gaps.
 pub(crate) fn render_premultiplied(state: &State, d: &Desk, area: Rect, only: Option<&ObjectId>) -> Result<Rgba, String> {
+    render_until(state,d,area,only,&d.stack)
+}
+
+// A glass layer can sample only what precedes it in compositor paint order.
+pub(crate) fn render_until(state: &State, d: &Desk, area: Rect, only: Option<&ObjectId>, stack: &[HostId]) -> Result<Rgba, String> {
     let (_, _, w, h) = area;
     if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 100_000_000 {
         return Err("invalid screenshot dimensions".into());
@@ -390,9 +418,12 @@ pub(crate) fn render_premultiplied(state: &State, d: &Desk, area: Rect, only: Op
             .flat_map(|p| [&p.bar, &p.dock, &p.launch_note.layer])
             .chain(d.panels.iter().filter_map(|p| p.shell.as_ref()).flat_map(|shell| shell.objects.iter().map(|(layer, _)| layer)))
             .chain(d.fireflies.layers())
+            .chain(d.saver.covers.iter())
+            .chain(d.frost.layers())
             .chain(d.rails.iter().map(|r| &r.0))
             .chain(d.handles.iter().flatten().map(|v| &v.0))
-            .chain([&d.notifications.layer, &d.menu, &d.scrim, &d.launch])
+            .chain(d.notifications.exit_layers.iter())
+            .chain([&d.notifications.sample, &d.notifications.layer, &d.menu, &d.scrim, &d.launch])
         {
             layers.insert(l.id(), l);
         }
@@ -404,7 +435,7 @@ pub(crate) fn render_premultiplied(state: &State, d: &Desk, area: Rect, only: Op
             }
         }
     }
-    for id in &d.stack {
+    for id in stack {
         if let Some(l) = layers.get(id) {
             if let (true, Some((x, y)), Some((i, w, h))) = (l.mapped, l.at, l.picture) {
                 if l.plain.is_none_or(|(c, _, _)| c != 0) {

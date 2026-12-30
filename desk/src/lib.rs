@@ -3,9 +3,8 @@
 //! The bars, docks and window frames are subsurfaces alongside client
 //! content. They are drawn into shared memory at each monitor's scale.
 //!
-//! Everything shown is worked out again by [`State::desk_sync`] whenever
-//! something it shows has changed, and only what differs from what is up is
-//! redrawn: nothing else here draws.
+//! Single-window drags can reuse the current scene. Other changes go through
+//! the full layout in [`State::desk_sync`], redrawing only what differs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
@@ -26,6 +25,7 @@ pub mod launcher;
 mod rail_order;
 mod reveal;
 mod pilot;
+mod app_menu;
 mod port_keys;
 pub mod palette;
 mod themes;
@@ -41,6 +41,8 @@ use palette::Palette;
 /// Heights and widths, in logical units.
 const BAR: i32 = 36;
 const TITLE: i32 = 36;
+const TITLE_FONT: Font = Font::SansMedium;
+const TITLE_SIZE: f32 = 13.0;
 /// The strip under a framed window, as deep as its corners are round.
 const FOOT: i32 = 6;
 const BUTTON: i32 = 34;
@@ -84,6 +86,7 @@ type Zone = ((f32, f32, f32, f32), Act);
 /// What a press on something of ours does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
+    Saver(saver::Setting),
     ExpandedDock(bool),
     DropShadows(bool),
     Library(panel_library::Action),
@@ -92,6 +95,8 @@ enum Act {
     Ghost(ghost::Action),
     Badge(badges::Action),
     PanelMenu(pins::Source),
+    AppMenu,
+    AppCommand(app_menu::Command),
     PinDock(bool),
     ForcePanel(bool),
     DismissPanel,
@@ -129,6 +134,9 @@ enum Act {
     Monitor,
     Torrents,
     Transfer(torrents::Control),
+    Reel,
+    ReelStart,
+    ReelControl(reel::Control),
     Vpn,
     VpnCommand(&'static str),
     Network,
@@ -152,6 +160,7 @@ enum Act {
     BorderOpacity(u8),
     BorderColor(border::Color),
     BorderCycle(border::Cycle),
+    Background(workspaces::Background),
     Pattern(usize),
     Glow(fireflies::Control),
     PatternColor(Option<bool>),
@@ -338,6 +347,9 @@ struct Frame {
     fit: Option<placement::ViewerFit>,
     marks: Option<([Layer; 4], (u32, border::Border, u16, border::Corners), i32, i32, f32)>,
     bottom_corners: Option<border::BottomCorners>,
+    // Chromium draws a translucent shadow beyond its geometry. Keep the
+    // one-pixel rails above it, immediately below the matching corner arcs.
+    overlay_edges: bool,
     shadow: Option<themes::Shadow>,
     surface: WlSurface,
     title: Layer,
@@ -361,7 +373,7 @@ impl Frame {
     fn new(host: &Host, surface: WlSurface) -> Frame {
         // Made bottom to top.
         let grip = Layer::new(host);
-        let frame = Frame { button_fades: Default::default(), fit: None, marks: None, bottom_corners: None, shadow: None, surface, grip, grip_input: None, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false };
+        let frame = Frame { button_fades: Default::default(), fit: None, marks: None, bottom_corners: None, overlay_edges: false, shadow: None, surface, grip, grip_input: None, left: Layer::new(host), right: Layer::new(host), bottom: Layer::new(host), title: Layer::new(host), key: String::new(), zones: Vec::new(), outer: (0, 0, 0, 0), foot_key: String::new(), fixed: false };
         // Keep all decoration commits latched until the parent publishes
         // the matching client position, including on desync-capable hosts.
         for layer in frame.layers() {
@@ -371,17 +383,13 @@ impl Frame {
     }
 
     fn marks(&self) -> impl Iterator<Item = &Layer> {
-        self.bottom_corners.iter().flat_map(|c| c.layers.iter())
+        self.edge_layers().into_iter().filter(|_| self.overlay_edges)
+            .chain(self.bottom_corners.iter().flat_map(|c| c.layers.iter()))
             .chain(self.marks.iter().flat_map(|m| m.0.iter()))
     }
 
     fn focus_marks(&mut self, host: &Host, rect: ctl::Rect, scale: f32, accent: Option<u32>, border: border::Border, phase: u16, corners: border::Corners) {
         let (x, y, w, h) = rect;
-        if corners == border::Corners::Bottom && w >= 2 * FOOT && h > 2 * FOOT {
-            border::BottomCorners::update(&mut self.bottom_corners, host, rect, scale);
-        } else {
-            self.bottom_corners = None;
-        }
         let Some(color) = accent.filter(|_| w >= 12 && h >= 4) else {
             self.marks = None;
             return;
@@ -408,7 +416,14 @@ impl Frame {
     }
 
     fn underlay(&self) -> impl Iterator<Item = &Layer> {
-        self.shadow.iter().flat_map(|sh| sh.layers.iter()).chain(self.layers())
+        self.shadow.iter().flat_map(|sh| sh.layers.iter())
+            .chain([&self.grip])
+            .chain(self.edge_layers().into_iter().filter(|_| !self.overlay_edges))
+            .chain([&self.title])
+    }
+
+    fn edge_layers(&self) -> [&Layer; 3] {
+        [&self.left, &self.right, &self.bottom]
     }
 
     fn layers(&self) -> [&Layer; 5] {
@@ -689,6 +704,7 @@ pub struct Desk {
     panel_key: Option<ctl::Panels>,
     navigation_key: Option<&'static str>,
     shots: shot::Shots,
+    frost: frost::Frost,
     pointer_style: PointerStyle,
     cursor_theme: cursors::Theme,
     client_cursors: pointer::Clients,
@@ -701,6 +717,7 @@ pub struct Desk {
     workspace: usize,
     /// Something shown may have changed.
     pub dirty: bool,
+    drag_pending: bool,
     panels: Vec<Panel>,
     dock_output: String,
     menu_output: usize,
@@ -737,11 +754,13 @@ pub struct Desk {
     menu_scope: workspaces::Scope,
     stats: monitor::Stats,
     transfers: torrents::View,
+    reel: reel::Monitor,
     vpn: vpn::Vpn,
     network: network::Network,
     audio: audio::Audio,
     cfg: Config,
     shortcuts: Vec<pins::Shortcut>,
+    title_icons: expanded_dock::TitleIcons,
     pin_icons: expanded_dock::PinIcons,
     cfg_stamp: Option<SystemTime>,
     viewer_size: Option<(i32, i32)>,
@@ -765,6 +784,7 @@ pub struct Desk {
     pictures: background::Pictures,
     ground: Option<(i32, i32, u32, u32, u32)>,
     ticked: Instant,
+    saver: saver::Saver,
     fireflies: fireflies::Scene,
     glow_menu: bool,
     rainbow_epoch: Instant,
@@ -793,6 +813,7 @@ pub struct Desk {
     /// one build of it takes over from another.
     dock_start: bool,
     /// Who is told of each change, and what was last told.
+    agent: agent::Feed,
     subs: Vec<UnixStream>,
     /// Who waits for a window, for which one, and until when.
     waits: Vec<(UnixStream, String, Instant)>,
@@ -828,6 +849,7 @@ impl Desk {
             workspace: themes.active,
             themes,
             dirty: true,
+            drag_pending: false,
             panels: vec![Panel::new(host)],
             dock_output: dock_setting(),
             menu_output: 0,
@@ -840,6 +862,7 @@ impl Desk {
             client_cursors,
             cursors: HashMap::new(),
             shots: shot::Shots::default(),
+            frost: Default::default(),
             rail_motion: Default::default(),
             rail_dragged: false,
             rail_over: None,
@@ -861,9 +884,11 @@ impl Desk {
             menu_scope: workspaces::Scope::Current,
             stats: monitor::Stats::start(),
             transfers: Default::default(),
+            reel: Default::default(),
             vpn: Default::default(),
             network: Default::default(),
             audio: audio::Audio::default(),
+            title_icons: Default::default(),
             pin_icons: expanded_dock::pin_icons(&shortcuts, &docks),
             shortcuts,
             cfg,
@@ -882,6 +907,7 @@ impl Desk {
             pictures: Default::default(),
             ground: None,
             ticked: Instant::now(),
+            saver: Default::default(),
             fireflies: Default::default(),
             glow_menu: false,
             rainbow_epoch: Instant::now(),
@@ -903,6 +929,7 @@ impl Desk {
             profiles: Vec::new(),
             docks,
             dock_start: false,
+            agent: Default::default(),
             subs: Vec::new(),
             waits: Vec::new(),
             said: BTreeMap::new(),
@@ -915,7 +942,11 @@ impl Desk {
 fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
     let at = |x: f32, y: f32| (cx + x, cy + y);
     let line = |a: (f32, f32), b: (f32, f32)| (at(a.0, a.1), at(b.0, b.1));
-    match dock_label(app).to_lowercase().as_str() {
+    let label = dock_label(app).to_lowercase();
+    if expanded_dock::branded_icon(cv, app, cx, cy) || expanded_dock::branded_icon(cv, &label, cx, cy) {
+        return;
+    }
+    match label.as_str() {
         "mail" => expanded_dock::mail_icon(cv, cx, cy, c),
         "whatsapp" => expanded_dock::whatsapp_icon(cv, cx, cy, c),
         "twitter" => cv.stroke(&[
@@ -931,7 +962,7 @@ fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
             }
         }
         // Levels.
-        "amp" | "tunes" => cv.stroke(&[line((-6.0, 2.0), (-6.0, 6.0)), line((-2.0, -6.0), (-2.0, 6.0)), line((2.0, -2.0), (2.0, 6.0)), line((6.0, -4.0), (6.0, 6.0))], 2.0, c),
+        "tunes" => cv.stroke(&[line((-6.0, 2.0), (-6.0, 6.0)), line((-2.0, -6.0), (-2.0, 6.0)), line((2.0, -2.0), (2.0, 6.0)), line((6.0, -4.0), (6.0, 6.0))], 2.0, c),
         // A note with a tail.
         "messages" | "msgs" => {
             cv.ring(cx - 8.0, cy - 7.0, 16.0, 11.5, 3.0, c);
@@ -939,16 +970,7 @@ fn draw_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32, c: u32) {
         }
         // A channel.
         "cord" => cv.stroke(&[line((-2.0, -7.0), (-4.0, 7.0)), line((4.0, -7.0), (2.0, 7.0)), line((-7.5, -2.5), (7.5, -2.5)), line((-7.5, 2.5), (7.5, 2.5))], 1.5, c),
-        // FOLD: a split folder, on the same two-pixel grid as AMP's levels.
-        "fold" => {
-            cv.fill(cx - 8., cy - 7., 6., 2., c);
-            cv.fill(cx - 8., cy - 5., 16., 2., c);
-            cv.fill(cx - 8., cy - 1., 2., 6., c);
-            cv.fill(cx + 6., cy - 1., 2., 6., c);
-            cv.fill(cx - 8., cy + 5., 16., 2., c);
-        }
-        // A prompt.
-        "flux" | "mux" => cv.stroke(&[line((-7.0, -5.0), (-1.0, 0.0)), line((-1.0, 0.0), (-7.0, 5.0)), line((1.0, 6.0), (7.5, 6.0))], 1.75, c),
+        "mux" => cv.stroke(&[line((-7.0, -5.0), (-1.0, 0.0)), line((-1.0, 0.0), (-7.0, 5.0)), line((1.0, 6.0), (7.5, 6.0))], 1.75, c),
         // Its initials, framed.
         label => {
             cv.ring(cx - 9.0, cy - 9.0, 18.0, 18.0, 4.0, c);
@@ -990,6 +1012,10 @@ struct TabFade {
 impl TabFade {
     fn sample(&mut self, now: Instant, hover: bool, animate: bool) -> u32 {
         self.timed(now, hover, animate, 0.120, 0.180)
+    }
+
+    fn viewfinder(&mut self, now: Instant, active: bool, animate: bool) -> u32 {
+        self.timed(now, active, animate, 0.245, 0.205)
     }
 
     fn timed(&mut self, now: Instant, hover: bool, animate: bool, enter: f32, exit: f32) -> u32 {
@@ -1108,6 +1134,45 @@ fn save_docks(docks: &[ctl::Dock]) {
     if let Err(e) = done {
         eprintln!("starwm: cannot write {}: {e}", at.display());
     }
+}
+
+/// Apply branding only to display labels. Keep client titles and IDs intact.
+fn fleet_label(mut text: String) -> String {
+    if !text.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("star/")) {
+        return text;
+    }
+    let end = 5 + text[5..].bytes().take_while(u8::is_ascii_alphanumeric).count();
+    if end > 5 && !text[end..].starts_with(['/', '.', '_']) {
+        text[..5].make_ascii_lowercase();
+        text[5..end].make_ascii_uppercase();
+    }
+    text
+}
+
+#[test]
+fn fleet_display_names() {
+    for (raw, expected) in [
+        ("STAR/Flux", "star/FLUX"),
+        ("STAR/WM Settings", "star/WM Settings"),
+        ("star/FOLD — Downloads", "star/FOLD — Downloads"),
+        ("STAR/PORT — café", "star/PORT — café"),
+        ("star/flux/src", "star/flux/src"),
+        ("starflux-native", "starflux-native"),
+        ("Chromium", "Chromium"),
+    ] {
+        assert_eq!(fleet_label(raw.into()), expected);
+    }
+}
+
+fn display_title(surface: &WlSurface) -> String {
+    let title = title_of(surface);
+    if title.ends_with("Mail") && matches!(app_of(surface).as_str(), "starmail" | "starwm.dock.starmail" | "org.playtronics.Mail") {
+        if title == "Mail" { return "star/MAIL".into(); }
+        if let Some(count) = title.strip_suffix(") Mail").and_then(|t| t.strip_prefix('(')) {
+            if count.parse::<u64>().is_ok() { return format!("({count}) star/MAIL"); }
+        }
+    }
+    fleet_label(title)
 }
 
 fn title_of(surface: &WlSurface) -> String {
@@ -1229,10 +1294,29 @@ struct Title<'a> {
     edge: i32,
 }
 
+// GTK excludes both rounded ends from its single opaque rectangle.
+// Require shadow margins and symmetric insets. Other opaque regions
+// can describe arbitrary content and are not reliable frame shapes.
+fn client_radius((x, y, w, h): ctl::Rect, (ox, oy, ow, oh): ctl::Rect) -> Option<i32> {
+    let r = ox.checked_sub(x)?;
+    (x > 0 && y > 0 && oy == y && oh == h && (2..=40).contains(&r)
+        && ow == w - 2 * r && w > 2 * r && h > 2 * r).then_some(r + 1)
+}
+
+#[test]
+fn gtk_shadow_and_opaque_insets() {
+    let g = (25, 25, 940, 734);
+    assert_eq!(client_radius(g, (39, 25, 912, 734)), Some(15));
+    assert_eq!(client_radius(g, g), None);
+    assert_eq!(client_radius(g, (39, 25, 914, 734)), None);
+    assert_eq!(client_radius(g, (39, 26, 912, 732)), None);
+}
+
 // Horizontal strips own the corners.
 fn focus_edges(w: i32, h: i32, corners: border::Corners) -> [ctl::Rect; 4] {
-    let cap = if h > 2 * FOOT && w >= 2 * FOOT { FOOT } else { 1 };
-    let top = if corners == border::Corners::All { cap } else { 1 };
+    let radius = match corners { border::Corners::Client(r) => r, _ => FOOT };
+    let cap = if h > 2 * radius && w >= 2 * radius { radius } else { 1 };
+    let top = if matches!(corners, border::Corners::All | border::Corners::Client(_)) { cap } else { 1 };
     let bottom = if corners == border::Corners::Square { 1 } else { cap };
     let side = h - top - bottom;
     [(0, 0, w, top), (0, h - bottom, w, bottom), (0, top, 1, side), (w - 1, top, 1, side)]
@@ -1330,7 +1414,7 @@ fn title_gradient(cv: &mut Cv, panel: u32) {
 const TITLE_ACTIONS: [Act; 4] = [Act::Close, Act::Maximize, Act::Minimize, Act::Pin];
 
 /// A title strip `w` wide, and where its buttons are.
-fn draw_title(p: &Palette, s: f32, w: i32, t: &Title, levels: [u32; 4]) -> (Cv, Vec<Zone>) {
+fn draw_title(p: &Palette, s: f32, w: i32, t: &Title, levels: [u32; 4], app: &str, image: Option<&starwm::canvas::Image>) -> (Cv, Vec<Zone>) {
     let b = t.edge as f32;
     let (wf, h) = (w as f32, (TITLE + t.edge) as f32);
     let mut cv = Cv::themed(w, TITLE + t.edge, s, p);
@@ -1343,13 +1427,8 @@ fn draw_title(p: &Palette, s: f32, w: i32, t: &Title, levels: [u32; 4]) -> (Cv, 
     let mut right = wf - b;
     let mut from = b + 12.0;
     for (act, level) in TITLE_ACTIONS.into_iter().zip(levels).take(fits) {
-        let x = if act == Act::Pin {
-            from = b + BUTTON as f32 + 4.0;
-            b
-        } else {
-            right -= BUTTON as f32;
-            right
-        };
+        right -= BUTTON as f32;
+        let x = right;
         let tint = match act {
             Act::Pin => p.lilac(),
             Act::Minimize => p.peach(),
@@ -1364,6 +1443,15 @@ fn draw_title(p: &Palette, s: f32, w: i32, t: &Title, levels: [u32; 4]) -> (Cv, 
         playtronics_glyph(&mut cv, act, cx - 8., cy - 8., ink, engaged, level, down);
         zones.push(((x, 0.0, BUTTON as f32, h), act));
     }
+    // Reserve one icon target even when there is no room for the label.
+    let width = BUTTON as f32;
+    if right - b >= width {
+        let hovered = t.hover == Some(Act::AppMenu);
+        let pressed = t.pressed == Some(Act::AppMenu);
+        expanded_dock::draw_pin(&mut cv, p, (b, b + 18., width), app, image, 1., pressed, hovered);
+        zones.push(((b, 0., width, h), Act::AppMenu));
+        from = b + width + 1.;
+    }
     // What a lit button drew past the round corners goes again.
     if radius > 0.0 {
         cv.keep_round(wf, h + 12.0, radius);
@@ -1372,8 +1460,8 @@ fn draw_title(p: &Palette, s: f32, w: i32, t: &Title, levels: [u32; 4]) -> (Cv, 
     cv.hline(b, h - 1.0, wf - 2.0 * b, p.line);
     let room = right - 12.0 - from;
     if room > 12.0 {
-        let text = fit(Font::SansMedium, 13.0, s, t.text, room);
-        cv.text(Font::SansMedium, 13.0, from, b + 23.0, &text, if t.focused { p.fg } else { p.dim });
+        let text = fit(TITLE_FONT, TITLE_SIZE, s, t.text, room);
+        cv.text(TITLE_FONT, TITLE_SIZE, from, b + 23.0, &text, if t.focused { p.fg } else { p.dim });
     }
     (cv, zones)
 }
@@ -1384,6 +1472,7 @@ struct Bar<'a> {
     /// Title of the focused window.
     focus: Option<&'a str>,
     transfers: &'a [serde_json::Value],
+    reel: reel::Status,
     vpn: &'a str,
     stats: &'a monitor::Stats,
     monitor_open: bool,
@@ -1403,6 +1492,27 @@ fn dock_label(app: &str) -> String {
 
 /// The foot of a frame: the strip under a window that carries the round
 /// lower corners, which a program's own picture cannot have.
+// Chromium already insets the page on three sides. Leave only the same
+// one-pixel frame below it as on the sides, keeping the full resize grip.
+fn floating_foot(app: &str) -> i32 {
+    if ["chromium", "chromium-browser", "org.chromium.Chromium", "google-chrome",
+        "google-chrome-stable", "com.google.Chrome"].iter().any(|id| app.eq_ignore_ascii_case(id)) {
+        1
+    } else {
+        FOOT
+    }
+}
+
+#[test]
+fn chromium_footer_matches_the_side_border() {
+    for id in ["chromium-browser", "Chromium", "org.chromium.Chromium", "google-chrome-stable"] {
+        assert_eq!(floating_foot(id), 1);
+    }
+    for id in ["starport", "firefox", "chrome-music.apple.com__-Default", ""] {
+        assert_eq!(floating_foot(id), FOOT);
+    }
+}
+
 fn draw_foot(p: &Palette, s: f32, w: i32, _focused: bool) -> Cv {
     let (wf, h) = (w as f32, FOOT as f32);
     let mut cv = Cv::new(w, FOOT, s);
@@ -1411,9 +1521,9 @@ fn draw_foot(p: &Palette, s: f32, w: i32, _focused: bool) -> Cv {
     cv
 }
 
-fn ribbon_colors(p: &Palette) -> (u32, u32, u32) {
+fn ribbon_colors(newsprint: bool) -> (u32, u32, u32) {
     // Graphite orange, violet and Lagoon. Deepen the inks on light panels.
-    if p.is_newsprint() {
+    if newsprint {
         (0xffc74a08, 0xff602f91, 0xff00796f)
     } else {
         (0xffff7a1a, 0xff9152dc, 0xff40eee0)
@@ -1422,7 +1532,7 @@ fn ribbon_colors(p: &Palette) -> (u32, u32, u32) {
 
 fn bar_cursor(action: Option<Act>) -> Shape {
     match action {
-        Some(Act::Menu | Act::Monitor | Act::Torrents | Act::Vpn | Act::Network | Act::Audio(_)
+        Some(Act::Menu | Act::Monitor | Act::Torrents | Act::Vpn | Act::Reel | Act::Network | Act::Audio(_)
             | Act::Campfire(campfire::Action::Open)) => Shape::Pointer,
         _ => Shape::Default,
     }
@@ -1485,7 +1595,7 @@ fn draw_top(p: &Palette, s: f32, w: i32, b: &Bar, badge_x: f32, hidden: u8, menu
     } else if b.hover == Some(Act::Menu) {
         cv.rrect(16., 31., 8., 2., 1., p.dim);
     }
-    let (top, fold, tail) = ribbon_colors(p);
+    let (top, fold, tail) = ribbon_colors(p.is_newsprint());
     cv.outline(9., 8., 22., &[&[(0., 0.), (14., 0.), (21., 7.), (7., 7.)]], top);
     cv.outline(9., 8., 22., &[&[(7., 7.), (21., 7.), (14., 14.), (0., 14.)]], fold);
     cv.outline(9., 8., 22., &[&[(0., 14.), (7., 7.), (7., 19.)]], tail);
@@ -1551,8 +1661,11 @@ fn draw_top(p: &Palette, s: f32, w: i32, b: &Bar, badge_x: f32, hidden: u8, menu
     if show(2) && right - x >= 48. {
         right = network::bar(&mut cv, p, right, b.hover == Some(Act::Network), &mut zones);
     }
-    if show(3) && right - x >= 62. {
+    if show(3) && right - x >= 48. {
         right = vpn::bar(&mut cv, p, right, b.vpn, b.hover == Some(Act::Vpn), &mut zones);
+    }
+    if show(7) && right - x >= 48. {
+        right = reel::bar(&mut cv, p, right, b.reel, b.hover == Some(Act::Reel), &mut zones);
     }
     if show(4) && !b.transfers.is_empty() && right - x >= 42. {
         right = torrents::bar(&mut cv, p, right, b.transfers, b.hover == Some(Act::Torrents), &mut zones);
@@ -1835,16 +1948,21 @@ macro_rules! desk_ref {
     };
 }
 
+mod agent;
 mod shot;
+mod frost;
 mod pointer;
 mod badges;
 mod pins;
 mod panel_scope;
 mod panel_library;
+mod panel_header;
 mod settings_menu;
 mod border;
 mod expanded_dock;
 mod fireflies;
+mod anagrams;
+mod saver;
 mod campfire;
 mod ghost;
 mod navigation;
@@ -1852,6 +1970,7 @@ mod notifications;
 mod monitor;
 mod audio;
 mod network;
+mod reel;
 mod vpn;
 mod torrents;
 mod motion;
@@ -1920,9 +2039,68 @@ trait Ext {
     fn events_say(&mut self);
 }
 
+/// A drag within one screen normally changes only subsurface positions.
+/// Keep using the regular layout pass for transitions, new decorations,
+/// edge constraints, monitor changes and any concurrent scene edits.
+fn translate_drag(state: &mut State) -> Option<()> {
+    let drag = state.drag.as_ref().filter(|g| g.edges.is_none())?;
+    if config::port() { return None; }
+    let id = drag.surface.id();
+    let output = state.monitor_for(&drag.surface);
+    let screen = state.screens.get(output)?.rect;
+    let d = desk!(state).as_mut()?;
+    let w = state.windows.iter_mut().find(|w| w.toplevel.wl_surface() == &drag.surface)?;
+    if !w.shell.move_pending || w.shell.hidden || w.shell.minimized || w.shell.pinned
+        || d.views.output(w.shell.workspace) != Some(output) || d.look(w.shell.workspace).0.is_some()
+        || d.motion.active() || d.motion.offscreen(&id) || !d.slides.is_empty()
+        || d.latched.contains(&id) || d.pending_resize.contains_key(&id) || d.saver.active {
+        return None;
+    }
+    let frame = d.frames.get_mut(&id)?;
+    let client = state.mirrors.get_mut(&id)?;
+    let sub = client.sub.clone()?;
+    let (old_x, old_y) = client.at?;
+    let (dx, dy) = (w.x - old_x, w.y - old_y);
+    let (x, y, width, height) = frame.outer;
+    let next = (x + dx, y + dy, width, height);
+    if frame.fixed || !frame.title.mapped || client.crop_offset != (0, 0)
+        || width <= 0 || height <= 0 || next.1 < themes::room(settings::ID, screen).1
+        || motion::intersect(next, screen) != next {
+        return None;
+    }
+    // All layer input regions are local. Move them with their existing
+    // buffers and latch client and decorations on one parent commit.
+    sub.set_sync();
+    client.put(w.x, w.y);
+    frame.outer = next;
+    for layer in frame.shadow.iter_mut().flat_map(|s| s.layers.iter_mut())
+        .chain([&mut frame.grip, &mut frame.left, &mut frame.right, &mut frame.bottom, &mut frame.title])
+        .chain(frame.bottom_corners.iter_mut().flat_map(|c| c.layers.iter_mut()))
+        .chain(frame.marks.iter_mut().flat_map(|m| m.0.iter_mut()))
+    {
+        if let (true, Some((x, y))) = (layer.mapped, layer.at) {
+            layer.put(x + dx, y + dy);
+        }
+    }
+    w.shell.move_pending = false;
+    state.host.root.commit();
+    sub.set_desync();
+    agent::tick(state, true);
+    state.events_say();
+    Some(())
+}
+
 impl Ext for State {
     fn desk_mark(&mut self) {
         if let Some(d) = &mut desk!(self) {
+            // State::place sets move_pending immediately before marking.
+            // A second reason to sync always requests the full scene.
+            if !d.dirty && !d.drag_pending && self.drag.as_ref().is_some_and(|g|
+                g.edges.is_none() && self.windows.iter().any(|w|
+                    w.shell.move_pending && w.toplevel.wl_surface() == &g.surface)) {
+                d.drag_pending = true;
+                return;
+            }
             d.dirty = true;
         }
     }
@@ -2056,7 +2234,8 @@ impl Ext for State {
             // It has a line only where it meets the desktop, on its inner
             // side, and one above it where another is docked over it.
             let (left, top) = (i32::from(k.edge != ctl::Edge::Left), i32::from(*y > self.screens[output.unwrap()].rect.1 + BAR));
-            let want = (cw - 1, ch - top);
+            let (cx, cy, width, height) = panel_header::content((*x, *y, *cw, *ch), left, top);
+            let want = (width, height);
             let asked = format!("{}x{}", want.0, want.1);
             if w.shell.kept.get("dock.asked") != Some(&asked) {
                 w.toplevel.with_pending_state(|s| {
@@ -2071,7 +2250,7 @@ impl Ext for State {
                 }
                 w.shell.kept.insert("dock.asked".into(), asked);
             }
-            places.push((surface, x + left, y + top));
+            places.push((surface, cx, cy));
         }
         for (surface, x, y) in places {
             let g = self.bounds(&surface).map_or((0, 0), |g| (g.loc.x, g.loc.y));
@@ -2102,6 +2281,7 @@ impl Ext for State {
         let text = String::from_utf8_lossy(&line);
         let words: Vec<&str> = text.lines().next().unwrap_or("").split('\x1f').filter(|w| !w.is_empty()).collect();
         match words.as_slice() {
+            ["agent", args @ ..] => return agent::request(self, stream, args),
             ["session-end", "--confirm"] => return recovery::request(self, "end", stream),
             [word] if word.starts_with("session-") && *word != "session-end" => {
                 return recovery::request(self, &word[8..], stream);
@@ -2629,7 +2809,7 @@ impl Ext for State {
                 let (x, y, w, h) = ctl::snap(&part, self.dock_cells(self.monitor_for(&s)).0);
                 let framed = self.windows.iter().find(|w| w.toplevel.wl_surface() == &s).is_some_and(|w| w.shell.framed);
                 // The part is the frame's: the window is what is inside it.
-                let (t, foot) = if framed { (TITLE, FOOT) } else { (0, 0) };
+                let (t, foot) = if framed { (TITLE, placement::frame_foot(self, self.monitor_for(&s), &s)) } else { (0, 0) };
                 self.desk_answer(Ask::WinMove { who, at: Some((x, y)), size: Some(((w - 2).max(64), (h - t - foot).max(64))) })
             }
             Ask::Run(command) => {
@@ -2944,10 +3124,13 @@ impl Ext for State {
 
     /// The clock, and a theme being followed: looked at twice a second.
     fn desk_tick(&mut self) {
+        saver::tick(self);
         shot::tick(self);
         notifications::tick(self);
+        agent::tick(self, false);
         let Some(d) = &mut desk!(self) else { return };
         campfire::tick(d);
+        d.dirty |= d.frost.tick();
         ghost::tick(d);
         if d.pictures.poll(&mut d.themes) {
             d.views.ground.clear();
@@ -2955,6 +3138,7 @@ impl Ext for State {
             d.menu_key.clear();
             d.dirty = true;
         }
+        if d.reel.poll(d.menu_open && d.menu_kind == Act::Reel) { d.dirty = true; }
         if d.vpn.poll() {
             if d.vpn.items().is_empty() && d.menu_kind == Act::Torrents { d.menu_open = false; }
             d.dirty = true;
@@ -2963,12 +3147,15 @@ impl Ext for State {
         if d.audio.poll(d.menu_open && matches!(d.menu_kind, Act::Audio(_))) {d.dirty=true;}
         // Most ticks need only a few small surface commits. Rebuild stacking
         // only when another visible pulse needs a new subsurface.
-        if !d.dirty && self.host.configured {
+        // During a move the existing pulse and focus buffers stay visible.
+        // end_drag marks the scene dirty even when the final delta is zero.
+        let moving = self.drag.as_ref().is_some_and(|g| g.edges.is_none());
+        if !moving && !d.dirty && self.host.configured {
             let (changed, grew) = d.fireflies.paint(&self.host, d.rainbow_epoch.elapsed().as_secs_f64());
             if grew { d.dirty = true; }
             else if changed { self.host.root.commit(); }
         }
-        if d.rainbow_phase.is_some_and(|(cycle, old)| old != cycle.phase(d.rainbow_epoch.elapsed())) {
+        if !moving && d.rainbow_phase.is_some_and(|(cycle, old)| old != cycle.phase(d.rainbow_epoch.elapsed())) {
             d.dirty = true;
         }
         if d.ticked.elapsed() < Duration::from_millis(500) {
@@ -3017,6 +3204,9 @@ impl Ext for State {
             if matches!(d.menu_kind, Act::PanelMenu(_)) { d.menu_open = false; }
             for p in &mut d.profiles { p.refresh(&d.cfg); }
             d.motion.reload();
+            for words in &mut d.fireflies.words {
+                words.restart();
+            }
             let name = d.workspace_accent().to_owned();
             if name != d.pal_name {
                 self.desk_palette(&name);
@@ -3097,8 +3287,10 @@ impl Ext for State {
     /// Bring what is shown up to date with what is so.
     fn desk_sync(&mut self) {
         let Some(d) = desk!(self).as_mut() else { return };
-        if !d.dirty || !self.host.configured {
-            return;
+        if !self.host.configured { return; }
+        let pending = std::mem::take(&mut d.drag_pending);
+        if !d.dirty {
+            if !pending || translate_drag(self).is_some() { return; }
         }
         if let Some(surface) = self.windows.iter().find(|w| w.shell.move_pending && !w.shell.hidden)
             .map(|w| w.toplevel.wl_surface().clone()) {
@@ -3127,6 +3319,8 @@ impl Ext for State {
             d.menu_key.clear();
         }
         if d.views.ground != d.background_colors(&self.screens) {
+            d.frost = Default::default();
+            d.frost.tick();
             self.paint_background();
         }
         let Some(d) = desk!(self).as_mut() else { return };
@@ -3136,6 +3330,7 @@ impl Ext for State {
             && desk_ref!(self).as_ref().is_some_and(|d| !d.panel_apps(&self.screens)) {
             self.desk_focus_top();
         }
+        agent::tick(self, true);
         self.events_say();
         let Some(d) = desk!(self).as_mut() else { return };
         let host = &self.host;
@@ -3227,7 +3422,8 @@ impl Ext for State {
             let surface = w.toplevel.wl_surface();
             let id = surface.id();
             live.insert(id.clone());
-            let title = title_of(surface);
+            let title = display_title(surface);
+            let app = app_of(surface);
             let active = focus.as_ref() == Some(surface);
             let fixed = docked(&w.shell).is_some();
             if w.shell.kept.contains_key("settings-popup") { continue; }
@@ -3235,15 +3431,14 @@ impl Ext for State {
             let output = if fixed {docked(&w.shell).and_then(|app| d.docks.iter().find(|k| k.app == app)).and_then(|k| self.screens.iter().position(|s| s.name == k.output)).unwrap_or(dock)} else if w.shell.pinned {self.monitor_for(surface)}
                 else {d.views.output(w.shell.workspace).unwrap_or(dock)};
             let (period,pal) = looks[output];
-            let (sx, sy, sw, _) = self.screens[output].rect;
+            let (sx, _, sw, _) = self.screens[output].rect;
             let drawn = self.mirrors.get(&id).is_some_and(|m| m.size.0 > 0 && m.size.1 > 0);
             if !fixed && (w.shell.pinned || d.views.visible(w.shell.workspace))
                 && (drawn || w.shell.seen.is_some() || !d.ghost.pending(self, surface)) {
-                let app = app_of(surface);
                 if let Some(shell)=d.panels[output].shell.as_mut().filter(|_|period.is_some()){shell.cache_icon(&app);}
                 entries[output].push(Entry {
                     launch: None,
-                    app, slot: w.shell.slot, title: if title.is_empty() { "Untitled".into() } else { title.clone() },
+                    app: app.clone(), slot: w.shell.slot, title: if title.is_empty() { "Untitled".into() } else { title.clone() },
                     focused: active, minimized: w.shell.minimized,
                 });
             }
@@ -3275,7 +3470,7 @@ impl Ext for State {
             let retro_frame = decorated && period.is_some();
             let (b,right,foot) = if maximized { (0,0,0) } else if retro_frame {
                 d.panels[output].shell.as_ref().unwrap().margins(active)
-            } else { (1,1,if decorated {FOOT}else{1}) };
+            } else { (1,1,if decorated { floating_foot(&app) } else { 1 }) };
             let t = if !decorated { 0 } else {
                 match theme_id {
                     "win311"|"win98"|"winnt4" => 23-b,
@@ -3337,7 +3532,11 @@ impl Ext for State {
                 f.hide();
                 continue;
             }
-            let mark_rect = if fixed { (x, y, ww, wh) } else { f.outer };
+            if fixed {
+                f.outer.1 -= panel_header::HEIGHT;
+                f.outer.3 += panel_header::HEIGHT;
+            }
+            let mark_rect = if fixed { (x, y - panel_header::HEIGHT, ww, wh + panel_header::HEIGHT) } else { f.outer };
             let theme = &d.themes.rows[d.views.on(output)];
             let border = theme.border;
             let accent = (active && period.is_none()).then_some(pal.acc);
@@ -3347,21 +3546,63 @@ impl Ext for State {
                 d.rainbow_phase = Some((cycle, phase));
                 phase
             } else { 0 };
+            let client = if !decorated && !fixed && !maximized && period.is_none() {
+                compositor::with_states(surface, |st| {
+                    let mut attrs = st.cached_state.get::<SurfaceAttributes>();
+                    let region = attrs.current().opaque_region.as_ref()?;
+                    let [(compositor::RectangleKind::Add, r)] = region.rects.as_slice() else { return None };
+                    client_radius((g.loc.x, g.loc.y, ww, wh), (r.loc.x, r.loc.y, r.size.w, r.size.h))
+                        .map(border::Corners::Client)
+                })
+            } else { None };
+            let thin_foot = decorated && period.is_none() && !maximized && foot == 1;
+            f.overlay_edges = thin_foot;
+            let round_bottom = maximized && !fixed && period.is_none() && !theme.expanded_dock;
+            if (round_bottom || thin_foot) && mark_rect.2 >= 2 * FOOT && mark_rect.3 > 2 * FOOT {
+                border::BottomCorners::update(&mut f.bottom_corners, host, mark_rect, s, thin_foot.then_some(edge));
+            } else {
+                f.bottom_corners = None;
+            }
             if active && !fixed && period.is_none() && maximized && theme.expanded_dock {
                 // Only the window with keyboard focus can join its tab. The
                 // dock's visible span is known after laying out the side panels.
                 dock_join = Some((output, id.clone(), border, phase));
             } else {
-                let corners = if maximized && !fixed && period.is_none() && !theme.expanded_dock {
+                let corners = if let Some(shape) = client { shape } else if round_bottom {
                     border::Corners::Bottom
-                } else if decorated && !maximized && b > 0 && foot == FOOT {
+                } else if decorated && !maximized && b > 0 && (foot == FOOT || thin_foot) {
                     border::Corners::All
                 } else {
                     border::Corners::Square
                 };
                 f.focus_marks(host, mark_rect, s, accent, border, phase, corners);
             }
-            if t > 0 {
+            if let Some(shape) = client {
+                f.zones.clear();
+                let key = format!("client|{shape:?}|{ww}|{wh}|{s}|{edge}");
+                let base = border::Border { opacity: 100, ..Default::default() };
+                let layers = [&mut f.title, &mut f.bottom, &mut f.left, &mut f.right];
+                for (layer, (dx, dy, width, height)) in layers.into_iter().zip(focus_edges(ww + 2, wh + 2, shape)) {
+                    if key != f.key {
+                        let cv = base.strip(dx, dy, width, height, s, edge, 0);
+                        layer.show(host, &cv, width, height);
+                    }
+                    layer.put(x - 1 + dx, y - 1 + dy);
+                }
+                f.key = key;
+                f.foot_key.clear();
+            } else if let Some(id) = docked(&w.shell) {
+                f.zones.clear();
+                let badge = d.badges.get(id);
+                let icon = d.pin_icons.get(&id.to_uppercase());
+                let key = format!("panel|{id}|{ww}|{s}|{pal:?}|{badge:?}|{:?}", icon.map(|i| i.px.as_ptr()));
+                if key != f.key {
+                    let cv = panel_header::draw(id, ww, s, &pal, badge, icon);
+                    f.title.show(host, &cv, ww, panel_header::HEIGHT);
+                    f.key = key;
+                }
+                f.title.put(x, y - panel_header::HEIGHT);
+            } else if t > 0 {
                 // Pure translation can reuse the entire title buffer.
                 let on = |from: &Option<(HostId, Act)>| from.as_ref().filter(|(h, _)| *h == f.title.id()).map(|(_, a)| *a);
                 let (hover, pressed) = (on(&d.hover), on(&d.press));
@@ -3369,23 +3610,23 @@ impl Ext for State {
                 if period.is_none() {
                     let now = Instant::now();
                     for (i, fade) in f.button_fades.iter_mut().enumerate() {
-                        levels[i] = fade.timed(now, hover == Some(TITLE_ACTIONS[i]) || pressed == Some(TITLE_ACTIONS[i]),
-                            d.motion.enabled && self.loop_handle.is_some(), 0.245, 0.205);
+                        levels[i] = fade.viewfinder(now, hover == Some(TITLE_ACTIONS[i]) || pressed == Some(TITLE_ACTIONS[i]),
+                            d.motion.enabled && self.loop_handle.is_some());
                         d.buttons_moving |= fade.last.is_some();
                     }
                 } else {
                     f.button_fades = Default::default();
                 }
-                let key = format!("{theme_id}|{levels:?}|{ww}|{b}|{active}|{}|{}|{maximized}|{title}|{hover:?}|{pressed:?}|{}|{s}", w.shell.slot, w.shell.pinned, pal.name.len() as u32 ^ pal.acc ^ pal.panel);
+                let key = format!("{theme_id}|{levels:?}|{ww}|{b}|{active}|{}|{}|{maximized}|{app:?}|{title}|{hover:?}|{pressed:?}|{}|{s}", w.shell.slot, w.shell.pinned, pal.name.len() as u32 ^ pal.acc ^ pal.panel);
                 if key != f.key {
                     let info = Title { text: &title, focused: active, pinned: w.shell.pinned, maximized, hover, pressed, edge: b };
                     let (cv, zones) = match period {
                         Some(sc) => d.panels[output].shell.as_ref()
-                            .and_then(|shell| shell.windows_title(s, ww + b + right, t + b, &info, &app_of(surface))
-                                .or_else(||shell.period_title(s,ww+b+right,t+b,&info,&app_of(surface)))
+                            .and_then(|shell| shell.windows_title(s, ww + b + right, t + b, &info, &app)
+                                .or_else(||shell.period_title(s,ww+b+right,t+b,&info,&app))
                                 .or_else(|| shell.glass_title(s, ww + b + right, &info)))
                             .unwrap_or_else(|| themes::title(sc, &pal, s, ww + b + right, &info)),
-                        None => draw_title(&pal, s, ww + b + right, &info, levels),
+                        None => draw_title(&pal, s, ww + b + right, &info, levels, &app, d.title_icons.get(&app)),
                     };
                     f.title.show(host, &cv, ww + b + right, t + b);
                     (f.zones, f.key) = (zones, key);
@@ -3402,7 +3643,9 @@ impl Ext for State {
                 }
             }
             if b > 0 {
-                if retro_frame {
+                if client.is_some() {
+                    // All four edges were positioned together above.
+                } else if retro_frame {
                     let key = format!("{theme_id}|{ww}|{wh}|{active}");
                     if key != f.foot_key {
                         if let Some([left,side,bottom]) = d.panels[output].shell.as_ref().and_then(|sh|sh.borders(ww+b+right,wh,t+b,active)){
@@ -3420,10 +3663,11 @@ impl Ext for State {
                     f.right.put(x+ww,y);
                     f.bottom.put(x-b,y+wh);
                 } else {
-                    f.left.solid(host, edge, 1, wh);
-                    f.left.put(x - 1, y);
-                    f.right.solid(host, edge, 1, wh);
-                    f.right.put(x + ww, y);
+                    let extra = if fixed { panel_header::HEIGHT } else { 0 };
+                    f.left.solid(host, edge, 1, wh + extra);
+                    f.left.put(x - 1, y - extra);
+                    f.right.solid(host, edge, 1, wh + extra);
+                    f.right.put(x + ww, y - extra);
                     if foot > b {
                         let key = format!("{ww}|{active}|{s}|{}", pal.acc ^ pal.panel ^ pal.line);
                         if key != f.foot_key {
@@ -3443,9 +3687,6 @@ impl Ext for State {
                 if fixed {
                     // Only the lines that are not at the screen's own edge.
                     f.bottom.hide();
-                    if y <= sy + BAR {
-                        f.title.hide();
-                    }
                     if x <= sx {
                         f.left.hide();
                     }
@@ -3558,7 +3799,7 @@ impl Ext for State {
             let key = format!(
                 "{menu_width}|{sw}|{s}|{workspace}|{}|{occupied:?}|{focused:?}|{:?}|{:?}|{hover:?}|{:?}|{}",
                 (badge_x * s).round() as i32,
-                (d.stats.revision, d.vpn.state(), torrents::progress(d.vpn.items())),
+                (d.stats.revision, d.reel.bar_status(), d.vpn.state(), torrents::progress(d.vpn.items())),
                 (&d.profiles[i].clock, d.profiles[i].hidden),
                 (d.menu_open, d.menu_kind, d.menu_output),
                 pal.acc ^ pal.panel ^ pal.fg
@@ -3568,6 +3809,7 @@ impl Ext for State {
                 occupied,
                 focus: focused.as_deref(),
                 transfers: d.vpn.items(),
+                reel: d.reel.bar_status(),
                 vpn: d.vpn.state(),
                 stats: &d.stats,
                 monitor_open: d.menu_open && d.menu_kind == Act::Monitor && self.screens.get(d.menu_output) == Some(screen),
@@ -3651,10 +3893,19 @@ impl Ext for State {
             }
         }
         d.drag_layers.dock(recorder_bounds);
+        let previous_counts = d.pilot.counts();
         d.pilot.sync(
             self.windows.iter().filter_map(|w| Some((docked(&w.shell)?, w.toplevel.wl_surface()))),
             Instant::now(), panels_enabled && d.motion.enabled && self.loop_handle.is_some(),
         );
+        if d.pilot.counts() != previous_counts {
+            for k in &d.docks {
+                if let Some((index, increased)) = d.pilot.arrival(&k.app, &previous_counts) {
+                    d.notifications.panel_activity(index, &k.app, &k.output,
+                        increased && !k.shown, d.pilot.unread(&k.app));
+                }
+            }
+        }
         let count = self.screens.len() * 2;
         d.rails.resize_with(count, || (Layer::panel_layer(host), String::new(), Vec::new()));
         d.rail_fades.resize_with(count, Default::default);
@@ -3786,16 +4037,17 @@ impl Ext for State {
             let hover = on(&d.hover, &d.menu);
             let system = d.menu_kind == Act::Monitor;
             let transfers = d.menu_kind == Act::Torrents;
+            let reel = d.menu_kind == Act::Reel;
             let vpn = d.menu_kind == Act::Vpn;
             let network = d.menu_kind == Act::Network;
             let sound = matches!(d.menu_kind, Act::Audio(_));
             let pal = looks[i].1;
             let profile = &d.profiles[i];
             let scope = (d.menu_kind == Act::Menu).then_some((d.workspace, d.menu_scope));
-            let mut width = if transfers { torrents::WIDTH } else if vpn || network { network::WIDTH } else if sound { audio::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
+            let mut width = if transfers { torrents::WIDTH } else if reel { reel::WIDTH } else if vpn || network { network::WIDTH } else if sound { audio::WIDTH } else if system { monitor::WIDTH } else if scope.is_none() { MENU_W }
                 else if d.scheme == settings::ID { DESK_MENU_W } else { RETRO_MENU_W };
             let key = format!("{sw}|{s}|{hover:?}|{pal:?}|{scope:?}|{:?}|{:?}|{:?}|{}", d.menu_kind, profile.clock,
-                (profile.config.hours12, profile.config.seconds, &profile.config.date, profile.hidden), if transfers || vpn { d.vpn.revision } else if network { d.network.revision } else if sound { d.audio.revision } else if system { d.stats.revision } else { 0 });
+                (profile.config.hours12, profile.config.seconds, &profile.config.date, profile.hidden), if reel { d.reel.revision } else if transfers || vpn { d.vpn.revision } else if network { d.network.revision } else if sound { d.audio.revision } else if system { d.stats.revision } else { 0 });
             let key=if d.menu_kind==Act::Tasks {format!("{key}{:?}",d.panels[i].shell.as_ref().map(|s|&s.windows))} else {key};
             let panel_status = matches!(d.menu_kind, Act::Library(_)).then(|| {
                 self.windows.iter().filter_map(|w| docked(&w.shell)).collect::<HashSet<_>>()
@@ -3803,6 +4055,8 @@ impl Ext for State {
             let key = if let Some(running) = &panel_status {
                 let status: Vec<_> = d.docks.iter().map(|k| (&k.app, &k.output, k.edge, k.shown, running.contains(k.app.as_str()))).collect();
                 format!("{key}|{status:?}")
+            } else if matches!(d.menu_kind, Act::PanelMenu(pins::Source::Title(_))) {
+                format!("{key}|{:?}|{:?}", pins::title_marks(d), d.menu_at)
             } else if matches!(d.menu_kind, Act::PanelMenu(_)) {
                 format!("{key}|{}", d.pilot.active_mask())
             } else { key };
@@ -3813,6 +4067,8 @@ impl Ext for State {
                     pins::menu(d, &self.screens, &pal, source, s, hover)
                 } else if transfers {
                     torrents::details(&d.vpn, &d.transfers, &pal, s, hover)
+                } else if reel {
+                    reel::details(&d.reel, &pal, s, hover)
                 } else if vpn {
                     vpn::details(&d.vpn, &pal, s, hover)
                 } else if network {
@@ -3902,18 +4158,23 @@ impl Ext for State {
                 sw - width - 5
             } else {
                 d.panels[i].bar_zones.iter().find(|z| z.1 == d.menu_kind).map_or(8, |z| {
-                    z.0.0 as i32 + if system || transfers || vpn || network || sound { (z.0.2 as i32 - width) / 2 } else { 0 }
+                    z.0.0 as i32 + if system || transfers || vpn || reel || network || sound { (z.0.2 as i32 - width) / 2 } else { 0 }
                 })
             };
             if matches!(d.menu_kind, Act::PanelMenu(_)) {
                 let (_, width, height) = d.menu.picture.unwrap_or((0, width, 0));
-                let x = (d.menu_at.0 - width / 2).clamp(sx, sx + (sw - width).max(0));
-                let y = if matches!(d.menu_kind, Act::PanelMenu(pins::Source::Title(_) | pins::Source::Program(_))) {
-                    pins::header_menu_y(d.menu_at.1, height, sy + BAR, sy + self.screens[i].rect.3)
+                if matches!(d.menu_kind, Act::PanelMenu(pins::Source::Title(_))) {
+                    let (x, y) = pins::title_position(d.menu_at, self.screens[i].rect, width, height);
+                    d.menu.put(x, y);
                 } else {
-                    (d.menu_at.1 - height - 6).max(sy + BAR)
-                };
-                d.menu.put(x, y);
+                    let x = (d.menu_at.0 - width / 2).clamp(sx, sx + (sw - width).max(0));
+                    let y = if matches!(d.menu_kind, Act::PanelMenu(pins::Source::Program(_))) {
+                        pins::header_menu_y(d.menu_at.1, height, sy + BAR, sy + self.screens[i].rect.3)
+                    } else {
+                        (d.menu_at.1 - height - 6).max(sy + BAR)
+                    };
+                    d.menu.put(x, y);
+                }
             } else if let Some(shell)=&d.panels[i].shell {
                 let (_,width,height)=d.menu.picture.unwrap_or((0,width,0));
                 let (mx,my)=shell.anchor(self.screens[i].rect,width,height,d.menu_kind);
@@ -4036,17 +4297,43 @@ impl Ext for State {
         order.extend(d.handles.iter().flatten().map(|(layer, _, _)| (layer.sub.clone(), layer.surface.clone())));
         // Float above panel clients and their input layers. Maximized clients stay below.
         order.extend(floating);
-        d.motion.draw_close(host, d.workspace, &self.windows, &mut order);
+        motion::prepare_restore(self, d, &order);
+        d.motion.draw_departure(host, d.workspace, &self.windows, &mut order);
         // Fullscreen covers desktop chrome while system overlays remain accessible.
         order.extend(over);
-        notifications::sync(d, host, &self.screens, self.active, &mut order);
+        notifications::afterglow::prepare(self,&order);
+        let d = desk!(self).as_mut().unwrap();
+        notifications::sync(d, &self.host, &self.screens, self.active, &mut order);
         order.push((d.scrim.sub.clone(), d.scrim.surface.clone()));
         order.push((d.launch.sub.clone(), d.launch.surface.clone()));
         order.push((d.menu.sub.clone(), d.menu.surface.clone()));
         shot::sync(self, &mut order);
         let d = desk!(self).as_mut().unwrap();
         fireflies::sync(d, &self.host, &self.windows, &self.mirrors);
-        order.splice(0..0, d.fireflies.layers().map(|l| (l.sub.clone(), l.surface.clone())));
+        d.fireflies.words.resize_with(self.screens.len(), Default::default);
+        for (i, (words, screen)) in d.fireflies.words.iter_mut().zip(&self.screens).enumerate() {
+            let ws = d.views.on(i);
+            let theme = &d.themes.rows[ws];
+            let source = if d.saver.active {
+                Some(anagrams::Source::Screensaver)
+            } else if theme.scheme == settings::ID && theme.background == workspaces::Background::Anagram {
+                Some(anagrams::Source::Desktop(ws))
+            } else {
+                None
+            };
+            words.configure(&screen.name, screen.rect, source);
+            words.schedule(self.loop_handle.as_ref(), i, screen.refresh as u32);
+        }
+        d.saver.sync(&self.host, &self.screens);
+        if !d.saver.active {
+            order.splice(0..0, d.fireflies.layers().map(|l| (l.sub.clone(), l.surface.clone())));
+        }
+        frost::sync(self, &mut order);
+        let d = desk!(self).as_mut().unwrap();
+        if d.saver.active {
+            order.extend(d.saver.covers.iter().chain(d.fireflies.words.iter().flat_map(|w| &w.layers))
+                .map(|l| (l.sub.clone(), l.surface.clone())));
+        }
         let ids: Vec<HostId> = order.iter().map(|(_, s)| s.id()).collect();
         if ids != d.stack {
             for pair in order.windows(2) {
@@ -4069,6 +4356,7 @@ impl Ext for State {
         for (side, rail) in d.rails.iter().enumerate() {
             d.hits.insert(rail.0.id(), Hit::Rail(side));
         }
+        if d.notifications.sample.mapped { d.hits.insert(d.notifications.sample.id(), Hit::Notifications); }
         if d.notifications.layer.mapped { d.hits.insert(d.notifications.layer.id(), Hit::Notifications); }
         if d.menu_open {
             d.hits.insert(d.menu.id(), Hit::Menu);
@@ -4139,6 +4427,13 @@ impl Ext for State {
     fn desk_pointer(&mut self) {
         let mut rail_over = None;
         let Some(d) = desk!(self).as_mut() else { return };
+        if d.saver.active && self.stats.last.is_none_or(|time| time <= d.saver.last) {
+            if let (Some(pointer), Some((_, serial))) = (&self.host.pointer, &self.host.pointer_over) {
+                pointer.set_cursor(*serial, None, 0, 0);
+            }
+            self.host.shape = Some(Shape::Default);
+            return;
+        }
         let (px, py) = self.host.pointer_at;
         let mut hover = None;
         let mut shape = None;
@@ -4182,7 +4477,7 @@ impl Ext for State {
                         d.menu_key.clear();d.dirty=true;
                     }
                     let actionable = matches!(hover, Some((_, Act::Cursor(_) | Act::Library(_)))) ||
-                        (hover.is_some() && matches!(d.menu_kind, Act::Torrents | Act::Vpn | Act::Network | Act::Audio(_) | Act::PanelMenu(_)));
+                        (hover.is_some() && matches!(d.menu_kind, Act::Torrents | Act::Vpn | Act::Reel | Act::Network | Act::Audio(_) | Act::PanelMenu(_)));
                     shape = Some(if actionable { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Launcher) => {
@@ -4190,7 +4485,13 @@ impl Ext for State {
                     shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Notifications) => {
-                    hover = zone_at(&d.notifications.zones, px, py).map(|a| (id, a));
+                    let zones = if id == d.notifications.sample.id() {
+                        &d.notifications.sample_zones
+                    } else {
+                        d.dirty |= d.notifications.pointer((px,py));
+                        &d.notifications.zones
+                    };
+                    hover = zone_at(zones, px, py).map(|a| (id, a));
                     shape = Some(if hover.is_some() { Shape::Pointer } else { Shape::Default });
                 }
                 Some(Hit::Handle(i)) => {
@@ -4325,10 +4626,21 @@ impl Ext for State {
 
     /// A button over something of ours: whether it was ours to take.
     fn desk_button(&mut self, button: u32, pressed: bool) -> bool {
+        if let Some(d) = desk!(self).as_mut() {
+            if d.saver.button(button, pressed) {
+                d.dirty = true;
+                return true;
+            }
+        }
         if pressed { views::clicked(self); }
         if shot::button(self, button, pressed) { return true; }
         let Some(d) = desk!(self).as_mut() else { return false };
         if !pressed {
+            if button == BTN_LEFT && d.notifications.release(&self.screens) {
+                d.press = None;
+                d.dirty = true;
+                return true;
+            }
             if button==BTN_LEFT && d.audio.release() {d.dirty=true;return true;}
             if d.sash.is_some() && button != BTN_LEFT {
                 return true;
@@ -4375,15 +4687,29 @@ impl Ext for State {
                 }
             }
         }
-        if d.notifications.open && over.as_ref() != Some(&d.notifications.layer.id()) {
+        if d.notifications.open && over.as_ref() != Some(&d.notifications.layer.id())
+            && over.as_ref() != Some(&d.notifications.sample.id()) {
             d.notifications.command("toggle", &self.screens[self.active].name).ok();
             d.dirty = true;
         }
         if d.menu_open {
+            // A second click on the same window icon dismisses its menu.
+            if button == BTN_LEFT && matches!(d.menu_kind, Act::PanelMenu(pins::Source::Title(_))) {
+                if let Some((id, Act::AppMenu)) = &d.hover {
+                    if over.as_ref() == Some(id) && matches!(d.hits.get(id), Some(Hit::Title(s))
+                        if d.panel_target.as_ref().and_then(|t| t.surface.as_ref()) == Some(s)) {
+                        d.menu_open = false;
+                        d.panel_target = None;
+                        d.swallow = true;
+                        d.dirty = true;
+                        return true;
+                    }
+                }
+            }
             // A press anywhere but on the menu or its name puts it away.
             let stays = match over.as_ref().and_then(|id| d.hits.get(id)) {
                 Some(Hit::Menu) => true,
-                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Torrents | Act::Vpn | Act::Network | Act::Audio(_) | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
+                Some(Hit::Bar(_) | Hit::Dock(_)) => d.hover.as_ref().is_some_and(|(_, a)| matches!(a, Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Torrents | Act::Vpn | Act::Reel | Act::Network | Act::Audio(_) | Act::Programs | Act::Spaces | Act::Places | Act::Tasks | Act::SessionMenu | Act::PowerMenu | Act::Group(_))),
                 _ => false,
             };
             if !stays {
@@ -4453,25 +4779,33 @@ impl Ext for State {
             };
             if let Some((output, source, layer)) = target {
                 let (x, y) = layer.input_origin().unwrap_or_default();
-                let y = if matches!(source, pins::Source::Title(_) | pins::Source::Program(_)) {
+                let y = if matches!(source, pins::Source::Program(_)) {
                     d.clicked = None;
                     y + self.host.pointer_at.1.round() as i32
                 } else { y };
-                d.menu_at = (x + self.host.pointer_at.0.round() as i32, y);
+                d.menu_at = if let (pins::Source::Title(_), Some((_, _, height))) = (source, layer.picture) {
+                    d.clicked = None;
+                    pins::title_anchor(x, y, height)
+                } else {
+                    (x + self.host.pointer_at.0.round() as i32, y)
+                };
                 d.panel_target = match (&hit, source) {
                     (_, pins::Source::Title(slot) | pins::Source::Window(slot)) => self.windows.iter()
                         .find(|w| w.shell.slot == slot && docked(&w.shell).is_none())
                         .map(|w| {
                             let surface = w.toplevel.wl_surface();
-                            pins::Target { app: pins::window_id(surface), surface: Some(surface.clone()), confirm: false, error: None }
+                            pins::Target { commands: app_menu::commands(self, surface), app: pins::window_id(surface), surface: Some(surface.clone()), confirm: false, error: None }
                         }),
                     (_, pins::Source::Pin(i)) => d.shortcuts.get(i).map(|pin| pins::Target {
+                        commands: Vec::new(),
                         app: pin.app.clone(), surface: None, confirm: false, error: None,
                     }),
                     (_, pins::Source::Program(i)) => d.launcher.as_ref().and_then(|l| l.program(i)).map(|app| pins::Target {
+                        commands: Vec::new(),
                         app: pins::program_id(app).into(), surface: None, confirm: false, error: None,
                     }),
                     (_, pins::Source::Rail(i)) => d.docks.get(i).map(|k| pins::Target {
+                        commands: Vec::new(),
                         app: k.app.clone(), confirm: false, error: None,
                         surface: self.windows.iter().find(|w| docked(&w.shell) == Some(&k.app))
                             .map(|w| w.toplevel.wl_surface().clone()),
@@ -4508,6 +4842,9 @@ impl Ext for State {
         let (px, py) = self.host.pointer_at;
         let d = desk!(self).as_mut().unwrap();
         let zone = d.hover.clone().filter(|(h, _)| *h == id).map(|(_, a)| a);
+        if let (BTN_LEFT, Hit::Notifications, Some(Act::Notify(action))) = (button, &hit, zone) {
+            d.notifications.begin(action, (px, py));
+        }
         match (hit, zone) {
             (Hit::Menu,Some(Act::Sound(c @ (audio::Control::Volume|audio::Control::MicVolume|audio::Control::Point(_)))))=>{
                 d.audio.start(c,px,py);d.dirty=true;
@@ -4620,10 +4957,31 @@ impl Ext for State {
                     }
                 }
             }
+            (Act::ReelControl(control), _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    if d.menu_open && d.menu_kind == Act::Reel {
+                        d.reel.control(control);
+                        d.dirty = true;
+                    }
+                }
+            }
+            (Act::ReelStart, _) => {
+                if desk!(self).as_ref().is_some_and(|d| d.menu_kind == Act::Reel && d.reel.status == reel::Status::Offline) {
+                    self.desk_run("systemctl --user daemon-reload && systemctl --user enable --now starreel.service");
+                }
+            }
             (Act::VpnCommand(command), _) => {
                 if desk!(self).as_ref().is_some_and(|d| d.menu_kind == Act::Vpn) {
                     let prefix = if matches!(command, "on" | "off") { "" } else { "region " };
                     self.desk_run(&format!("starvpn {prefix}{command}"));
+                }
+            }
+            (Act::Connection(network::Control::CopyIp(ip)), _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    if d.menu_kind == Act::Network {
+                        d.network.copy_ip(ip, &self.display_name);
+                        d.dirty = true;
+                    }
                 }
             }
             (Act::Connection(control), _) => {
@@ -4755,6 +5113,51 @@ impl Ext for State {
                 }
             }
             (Act::Badge(action), _) => badges::act(desk!(self).as_mut().unwrap(), action),
+            (Act::AppMenu, Some(surface)) => {
+                let Some(win) = self.windows.iter().find(|w| w.toplevel.wl_surface() == &surface) else { return };
+                let Some(d) = desk!(self).as_mut() else { return };
+                let Some(frame) = d.frames.get(&surface.id()) else { return };
+                let Some((x, y)) = frame.title.input_origin() else { return };
+                let Some((_, _, height)) = frame.title.picture else { return };
+                d.menu_at = pins::title_anchor(x, y, height);
+                d.menu_output = self.monitor_for(&surface);
+                d.menu_kind = Act::PanelMenu(pins::Source::Title(win.shell.slot));
+                d.panel_target = Some(pins::Target {
+                    commands: app_menu::commands(self, &surface), app: pins::window_id(&surface), surface: Some(surface), confirm: false, error: None,
+                });
+                d.clicked = None;
+                d.badges.edit = None;
+                d.menu_key.clear();
+                d.menu_open = true;
+                d.dirty = true;
+            }
+            (Act::AppCommand(action), _) => {
+                let Some(d) = desk!(self).as_mut() else { return };
+                if !d.menu_open || d.menu.id() != *layer { return; }
+                let Act::PanelMenu(pins::Source::Title(slot)) = d.menu_kind else { return };
+                let Some(target) = d.panel_target.as_mut() else { return };
+                if !target.commands.contains(&action) { return; }
+                let pid = target.surface.as_ref()
+                    .filter(|s| self.windows.iter().any(|w| w.shell.slot == slot && w.toplevel.wl_surface() == *s))
+                    .and_then(|s| app_menu::pid(self, s));
+                d.menu_key.clear();
+                d.hover = None;
+                d.dirty = true;
+                if let Some(pid) = pid {
+                    if let Err(error) = action.send(pid) {
+                        if action == app_menu::Command::LegacyPort(b's') && matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) {
+                            d.menu_open = false;
+                            d.panel_target = None;
+                            self.desk_run("starport --settings");
+                            return;
+                        }
+                        target.error = Some("Reopen the app for this action".into());
+                        return;
+                    }
+                }
+                d.menu_open = false;
+                d.panel_target = None;
+            }
             (Act::PinDock(pin), _) => pins::change(self, pin),
             (Act::ForcePanel(_), _) => {
                 let Some(d) = desk!(self).as_mut() else { return };
@@ -4799,7 +5202,7 @@ impl Ext for State {
             }
             (Act::Launch(i), _) => {
                 if let Some(pin) = desk!(self).as_ref().and_then(|d| d.shortcuts.get(i)).cloned() {
-                    let launch = ghost::Request { app: pin.app, label: pin.label, class: String::new() };
+                    let launch = ghost::Request { app: pin.app, label: fleet_label(pin.label), class: String::new() };
                     self.desk_spawn(&pin.command, None, Some(launch));
                 }
             }
@@ -4821,7 +5224,7 @@ impl Ext for State {
                     _=>self.desk_run(&cmd)
                 }
             }
-            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Torrents | Act::Vpn | Act::Network | Act::Audio(_) | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
+            (Act::DesktopMenu | Act::MacMenu(_) | Act::Category(_) | Act::Menu | Act::Clock | Act::Monitor | Act::Torrents | Act::Vpn | Act::Reel | Act::Network | Act::Audio(_) | Act::Programs | Act::Tasks | Act::Places | Act::Spaces | Act::SessionMenu | Act::Group(_), _) => {
                 // A press on the one whose menu is open puts it away.
                 if let Some(d) = &mut desk!(self) {
                     d.menu_open = !(d.menu_open && d.menu_kind == act && d.menu_output == self.active);
@@ -4884,6 +5287,7 @@ impl Ext for State {
                 match (act, current) {
                     (Act::ImageMode(mode), Some((path,_))) => {
                         d.themes.update(ws, scope, |t| {
+                            t.background = workspaces::Background::Image;
                             t.picture.get_or_insert_with(|| (path.clone(), mode)).1 = mode;
                         });
                         d.themes.save();
@@ -4939,6 +5343,14 @@ impl Ext for State {
                     d.themes.save();
                     d.menu_key.clear();
                     d.menu_open = false;
+                    d.dirty = true;
+                }
+            }
+            (Act::Background(kind), _) => {
+                if let Some(d) = desk!(self).as_mut() {
+                    let scope = d.take_scope(layer);
+                    d.themes.update(d.workspace, scope, |t| t.background = kind);
+                    d.themes.save();
                     d.dirty = true;
                 }
             }
@@ -5124,7 +5536,7 @@ impl Ext for State {
     /// What of the desktop the launcher can be asked for.
     fn launcher_around(&self) -> launcher::Around {
         launcher::Around {
-            windows: self.windows.iter().map(|w| (w.shell.slot, title_of(w.toplevel.wl_surface()))).collect(),
+            windows: self.windows.iter().map(|w| (w.shell.slot, display_title(w.toplevel.wl_surface()))).collect(),
             palettes: if desk_ref!(self).as_ref().is_some_and(|d| d.scheme == settings::ID) {
                 palette::NAMES.iter().map(|n| capital(n)).collect()
             } else { Vec::new() },
@@ -5289,6 +5701,13 @@ impl Ext for State {
     /// Consume both the press and release of desktop shortcuts.
     fn desk_takes(&mut self, code: u32, sym: u32, pressed: bool, held: bool) -> Option<Key> {
         let d = desk!(self).as_mut()?;
+        if d.saver.wake() {
+            d.dirty = true;
+            if pressed {
+                d.keys.insert(code);
+                return Some(Key::Release);
+            }
+        }
         if !pressed {
             d.held += 1;
             return d.keys.remove(&code).then_some(Key::Release);
@@ -5309,6 +5728,12 @@ impl Ext for State {
         let mods = self.keyboard.modifier_state();
         let super_only = mods.logo && !mods.ctrl && !mods.alt && !mods.shift;
         let shot_key = shot::shortcut(self, d, sym);
+        if shot_key.is_none() && d.launcher.is_none() && !mods.logo && !mods.ctrl && !mods.alt
+            && !modifier(sym) && d.notifications.deck_key(sym) {
+            d.dirty = true;
+            d.keys.insert(code);
+            return Some(Key::Release);
+        }
         let panels = (mods.logo && !mods.alt && d.launcher.is_none() && shot_key.is_none())
             .then(|| ctl::Panels::shortcut(sym, mods.ctrl, mods.shift)).flatten();
         // Inside STAR/WM the focused viewer handles its own launch and panel keys.
@@ -5386,10 +5811,16 @@ impl Ext for State {
     fn desk_show(&mut self, surface: &WlSurface) {
         if self.desk_docked(surface) && desk_ref!(self).as_ref().is_some_and(|d| !d.panel_apps(&self.screens)) {return}
         let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) else { return };
+        let restoring = w.shell.minimized;
         w.shell.minimized = false;
         let (workspace, pinned) = (w.shell.workspace, w.shell.pinned);
         if !pinned && desk_ref!(self).as_ref().is_some_and(|d| d.workspace != workspace) { self.desk_slot(workspace); }
         self.desk_hide();
+        if restoring {
+            if let Some(d) = desk!(self).as_mut() {
+                d.motion.pending_restore = Some(surface.id());
+            }
+        }
         reveal::show(self, surface);
         self.window_at_top(surface);
         self.focus(Some(surface.clone()));
@@ -5399,6 +5830,8 @@ impl Ext for State {
         if self.desk_docked(surface) {
             return;
         }
+        // Capture before desk_hide parks the client and transfers focus.
+        motion::minimize(self, surface);
         if let Some(w) = self.windows.iter_mut().find(|w| w.toplevel.wl_surface() == surface) {
             w.shell.minimized = true;
         }
@@ -5518,6 +5951,10 @@ impl Ext for State {
     fn desk_commit(&mut self, surface: &WlSurface) {
         if let Some(d) = desk!(self).as_mut() {
             d.client_cursors.committed(&surface.id());
+            if let Some(m) = self.mirrors.get(&surface.id()) {
+                let (w, h) = m.view.1.unwrap_or(m.size);
+                d.dirty |= d.frost.committed(&m.host.id(), m.at.map(|(x, y)| (x, y, w, h)));
+            }
         }
         if matches!(&self.cursor, CursorImageStatus::Surface(current) if current == surface)
             && self.host.pointer_over.as_ref().is_some_and(|(over, _)| self.reverse.contains_key(&over.id()))
@@ -5560,12 +5997,12 @@ impl Ext for State {
         let toplevel = &self.windows[i].toplevel;
         if !toplevel.is_initial_configure_sent() {
             let app = app_of(surface);
-            // Connections draws only its content. GTK does not negotiate
+            // Connections, Settings and Fleet draw only their content. GTK does not negotiate
             // xdg-decoration here, so reserve the normal desktop title bar.
             if app == settings_menu::POPUP && toplevel.parent().is_none() {
                 self.windows[i].shell.kept.insert("settings-popup".into(),String::new());
                 self.windows[i].shell.framed = false;
-            } else if app == "org.starwm.Connections" || (app == settings_menu::APP && toplevel.parent().is_none()) {
+            } else if app == "org.starwm.Connections" || ((app == settings_menu::APP || app == "playtronics-fleet") && toplevel.parent().is_none()) {
                 self.windows[i].shell.framed = true;
             }
             // A docked program's window says which one it is.
@@ -5586,7 +6023,7 @@ impl Ext for State {
                     .unwrap_or_else(|| self.monitor_for(surface));
                 placement::settings_bounds(self, output)
             } else {
-                placement::opening_room(self, self.monitor_for(surface), self.windows[i].shell.framed)
+                placement::opening_room(self, self.monitor_for(surface), surface, self.windows[i].shell.framed)
             };
             toplevel.with_pending_state(|s| {
                 s.bounds = Some((ww, wh).into());
@@ -6051,14 +6488,14 @@ mod tests {
     }
 
     #[test]
-    fn panel_hotspots_use_the_exact_palette_accent() {
+    fn collapsed_panel_hotspots_are_transparent() {
         for p in palette::PALETTES.iter() {
             for edge in [ctl::Edge::Left, ctl::Edge::Right] {
                 let (w, h) = rail_size(3, 0);
-                let (cv, _) = rail_sample(p, 1., w, edge, &[], false, h);
-                let strip = (w * (h - 3)) as usize;
-                assert!(cv.px[..strip].iter().all(|&pixel| pixel == 0));
-                assert!(cv.px[strip..].iter().all(|&pixel| pixel == p.acc));
+                for scale in [1., 1.5, 2.] {
+                    let (cv, _) = rail_sample(p, scale, w, edge, &[], false, h);
+                    assert!(cv.px.iter().all(|&pixel| pixel == 0));
+                }
             }
         }
     }
@@ -6074,10 +6511,7 @@ mod tests {
                 assert_eq!(cv.h as i32, height);
                 assert_eq!(zones.is_empty(), height == RAIL_STRIP);
                 if height == RAIL_STRIP {
-                    for (i, pixel) in cv.px.iter().enumerate() {
-                        let on_edge = i / 76 >= 4;
-                        assert_eq!(*pixel, if on_edge { p.acc } else { 0 });
-                    }
+                    assert!(cv.px.iter().all(|&pixel| pixel == 0));
                 }
             }
         }
@@ -6199,15 +6633,19 @@ mod tests {
     fn a_title_strip_scales_with_the_output() {
         let p = palette::PALETTES[0];
         let t = Title { text: "Terminal", focused: true, pinned: false, maximized: false, hover: None, pressed: None, edge: 1 };
-        let (one, zones) = draw_title(&p, 1.0, 600, &t, [0; 4]);
-        let (half, _) = draw_title(&p, 1.5, 600, &t, [0; 4]);
+        let (one, zones) = draw_title(&p, 1.0, 600, &t, [0; 4], "starport", None);
+        let (half, half_zones) = draw_title(&p, 1.5, 600, &t, [0; 4], "starport", None);
+        assert_eq!(half_zones, zones);
+        let (other, _) = draw_title(&p, 1.0, 600, &t, [0; 4], "starfold", None);
+        assert_ne!(one.px, other.px);
         assert_eq!((one.w, one.h), (600, 37));
         assert_eq!((half.w, half.h), (900, 56));
         // Every button, in the same places whatever the scale.
-        assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Close, Act::Maximize, Act::Minimize, Act::Pin]);
+        assert_eq!(zones.iter().map(|z| z.1).collect::<Vec<_>>(), [Act::Close, Act::Maximize, Act::Minimize, Act::Pin, Act::AppMenu]);
         assert_eq!(zones[0].0, (565.0, 0.0, 34.0, 37.0));
-        assert_eq!(zones[3].0, (1.0, 0.0, 34.0, 37.0));
-        assert_eq!(zone_at(&zones, 18., 18.), Some(Act::Pin));
+        assert_eq!(zones[3].0, (463.0, 0.0, 34.0, 37.0));
+        assert_eq!(zone_at(&zones, 480., 18.), Some(Act::Pin));
+        assert_eq!(zone_at(&zones, 18., 18.), Some(Act::AppMenu));
         assert_eq!(zone_at(&zones, 40., 18.), None);
         // The focused edge stays neutral, and round corners are cut away.
         assert_eq!(one.px[(20 * one.w) as usize], p.line);
@@ -6244,10 +6682,10 @@ mod tests {
         for variant in palette::Variant::ALL {
             let p = palette::PALETTES[0].with_variant(variant);
             for scale in [1., 1.25, 2.] {
-                let (idle, zones) = draw_title(&p, scale, 240, &t, [0; 4]);
-                let (full, targets) = draw_title(&p, scale, 240, &t, [112; 4]);
-                let (mid, moving) = draw_title(&p, scale, 240, &t, [56; 4]);
-                for ((x, _, w, _), _) in &zones {
+                let (idle, zones) = draw_title(&p, scale, 240, &t, [0; 4], "starport", None);
+                let (full, targets) = draw_title(&p, scale, 240, &t, [112; 4], "starport", None);
+                let (mid, moving) = draw_title(&p, scale, 240, &t, [56; 4], "starport", None);
+                for ((x, _, w, _), _) in zones.iter().take(TITLE_ACTIONS.len()) {
                     for dx in [-11., 11.] {
                         for dy in [-11., 11.] {
                             let col = ((x + w / 2. + dx) * scale).floor() as usize;
@@ -6276,9 +6714,10 @@ mod tests {
     fn a_narrow_window_keeps_its_close_button() {
         let p = palette::PALETTES[1];
         let t = Title { text: "x", focused: false, pinned: false, maximized: false, hover: Some(Act::Close), pressed: None, edge: 1 };
-        let (cv, zones) = draw_title(&p, 1.0, 92, &t, [112, 0, 0, 0]);
-        assert_eq!(zones.len(), 1);
+        let (cv, zones) = draw_title(&p, 1.0, 92, &t, [112, 0, 0, 0], "starport", None);
+        assert_eq!(zones.len(), 2);
         assert_eq!(zones[0].1, Act::Close);
+        assert_eq!(zones[1].1, Act::AppMenu);
         // Close remains a glyph without a filled background.
         assert!((1..100).contains(&lit(&cv, p.alert())));
     }
@@ -6288,7 +6727,7 @@ mod tests {
         let p = palette::PALETTES[3];
         let clock = ("17:42".to_string(), "FRI 18 DEC".to_string());
         assert_eq!((dock_label("staramp"), dock_label("btop"), dock_label("star")), ("AMP".into(), "BTOP".into(), "STAR".into()));
-        let bar = Bar { workspace: 4, occupied: std::array::from_fn(|n| matches!(n, 0 | 9)), focus: Some("Notes"), transfers: &[], vpn: "Off", stats: &monitor::Stats::default(), monitor_open: false, clock: &clock, hover: None, menu: false, clock_menu: false };
+        let bar = Bar { workspace: 4, occupied: std::array::from_fn(|n| matches!(n, 0 | 9)), focus: Some("Notes"), transfers: &[], reel: reel::Status::Offline, vpn: "Off", stats: &monitor::Stats::default(), monitor_open: false, clock: &clock, hover: None, menu: false, clock_menu: false };
         for (width, scale, pixels) in [(1920, 1.25, 2400), (1280, 1.25, 1600), (1920, 1.25, 2400), (1279, 1.5, 1919)] {
             let (canvas, hits) = draw_bar(&p, scale, width, &bar, 76.);
             let (joined, _) = draw_top(&p, scale, width, &bar, 76., 0, 980);
@@ -6327,6 +6766,15 @@ mod tests {
         let active = [serde_json::json!({"status":4,"percentDone":0.42})];
         let (_, hits) = draw_bar(&p, 2., 1280, &Bar { transfers: &active, ..bar }, 76.);
         assert!(hits.iter().any(|z| z.1 == Act::Torrents));
+        let icon = |act| zones.iter().find(|z| z.1 == act).unwrap().0;
+        assert_eq!(icon(Act::Reel).2, icon(Act::Network).2);
+        assert_eq!(icon(Act::Vpn).2, icon(Act::Network).2);
+        assert_eq!(icon(Act::Vpn).0 - icon(Act::Reel).0, 42.);
+        let (_, _, buttons) = reel::details(&reel::Monitor::default(), &p, 1., None);
+        assert_eq!(zone_at(&buttons, 80., 130.), Some(Act::ReelStart));
+        assert!(reel::details(&reel::Monitor::with_status(reel::Status::Online(1)), &p, 1., None).2.is_empty());
+        let (_, hidden) = draw_top(&p, 2., 1280, &bar, 76., 1 << 7, 0);
+        assert!(!hidden.iter().any(|z| z.1 == Act::Reel));
         assert!(zones.iter().any(|z| z.1 == Act::Vpn));
         assert!(zones.iter().any(|z| z.1 == Act::Network));
         // Workspace 05 is empty but current. Keep the real numbers and

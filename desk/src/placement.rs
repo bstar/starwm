@@ -128,13 +128,23 @@ pub(super) fn frame_y(screen: Rect, work_y: i32, content_y: i32, trim: i32, fram
     below_panel(screen.1, work_y, y, trim)
 }
 
-/// Opening and maximizing both respect the bottom dock and side panels.
-pub(super) fn opening_room(state: &State, output: usize, framed: bool) -> Rect {
-    client_room(state.dock_cells(output).0, framed)
+pub(super) fn frame_foot(state: &State, output: usize, surface: &WlSurface) -> i32 {
+    if desk_ref!(state).as_ref().is_some_and(|d| {
+        d.views.shown.get(output).is_some_and(|&ws| d.themes.rows[ws].scheme == settings::ID)
+    }) {
+        floating_foot(&app_of(surface))
+    } else {
+        FOOT
+    }
 }
 
-fn client_room((x, y, w, h): Rect, framed: bool) -> Rect {
-    let (top, bottom) = if framed { (TITLE + 1, FOOT) } else { (1, 1) };
+/// Opening and maximizing both respect the bottom dock and side panels.
+pub(super) fn opening_room(state: &State, output: usize, surface: &WlSurface, framed: bool) -> Rect {
+    client_room(state.dock_cells(output).0, framed, frame_foot(state, output, surface))
+}
+
+fn client_room((x, y, w, h): Rect, framed: bool, foot: i32) -> Rect {
+    let (top, bottom) = if framed { (TITLE + 1, foot) } else { (1, 1) };
     (x + 1, y + top, (w - 2).max(1), (h - top - bottom).max(1))
 }
 
@@ -264,7 +274,7 @@ pub(super) fn place(state: &mut State, surface: &WlSurface, output: usize) {
         return;
     }
     let Some(g) = state.bounds(surface) else { return };
-    let room = opening_room(state, output, w.shell.framed);
+    let room = opening_room(state, output, surface, w.shell.framed);
     // configure_bounds is a hint. Some clients restore a saved size from
     // another monitor anyway. Correct it once, never during a user drag.
     let min = compositor::with_states(surface, |s| {
@@ -285,8 +295,8 @@ mod tests {
     #[test]
     fn nested_resize_floating_recovery() {
         let mut fit = None;
-        let small = client_room(area((0, 0, 600, 650)), true);
-        let large = client_room(area((0, 0, 1202, 648)), true);
+        let small = client_room(area((0, 0, 600, 650)), true, FOOT);
+        let large = client_room(area((0, 0, 1202, 648)), true, FOOT);
         let original = (49, 90, 1104, 461);
         let target = Some((598, 461));
         assert_eq!(fit_viewer(&mut fit, small, original, (0, 0), None), (1, 90, target));
@@ -300,14 +310,14 @@ mod tests {
     #[test]
     fn nested_resize_user_size_and_minimum() {
         let mut fit = None;
-        let small = client_room(area((0, 0, 600, 420)), true);
+        let small = client_room(area((0, 0, 600, 420)), true, FOOT);
         let available = 420 - 73 - expanded_dock::HEIGHT - FOOT;
         let target = Some((640, available));
         assert_eq!(fit_viewer(&mut fit, small, (500, 500, 1104, 461), (640, 100), None), (1, 73, target));
         let saved = fit.as_mut().unwrap();
         assert!(saved.keep_after_commit(target, target));
         assert!(!saved.keep_after_commit(target, Some((645, 220))));
-        let large = client_room(area((0, 0, 1202, 648)), true);
+        let large = client_room(area((0, 0, 1202, 648)), true, FOOT);
         assert_eq!(fit_viewer(&mut fit, large, (1, 73, 640, available), (640, 100), Some((700, 230))).2, None);
         assert!(fit.is_none());
     }
@@ -346,13 +356,22 @@ mod tests {
     }
 
     #[test]
+    fn chromium_opening_room_ends_one_pixel_above_the_dock() {
+        let work = (900, 36, 930, 1344);
+        let (x, y, w, h) = client_room(work, true, floating_foot("chromium-browser"));
+        assert_eq!((x, y, w), (901, 36 + TITLE + 1, 928));
+        assert_eq!(y + h + 1, work.1 + work.3);
+        assert_eq!(h - client_room(work, true, floating_foot("starport")).3, FOOT - 1);
+    }
+
+    #[test]
     fn centers_on_each_head_in_logical_coordinates() {
         assert_eq!(center((2560, 0, 3840, 2160), (400, 370)), (4280, 895));
         assert_eq!(center((-1200, 100, 1200, 900), (400, 300)), (-800, 400));
-        let room = client_room(area((0, 0, 2560, 1440)), true);
+        let room = client_room(area((0, 0, 2560, 1440)), true, FOOT);
         assert_eq!(room, (1, 73, 2558, 1440 - 73 - expanded_dock::HEIGHT - FOOT));
         assert_eq!(center(room, (1337, 2080)), (611, 73));
-        assert_eq!(client_room((900, 36, 930, 1344), false), (901, 37, 928, 1342));
+        assert_eq!(client_room((900, 36, 930, 1344), false, FOOT), (901, 37, 928, 1342));
     }
     #[test]
     fn names_survive_reorder_and_independent_launches() {

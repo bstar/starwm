@@ -1,4 +1,5 @@
 use super::{model::*, pages::PAGES};
+use crate::glass;
 use starwm::canvas::Image;
 use starwm_desk::{
     draw::{
@@ -11,7 +12,7 @@ pub struct Art {
     pattern: Image,
     logo: Image,
     icons: Image,
-    cache: Option<((i32, i32, bool, bool, bool), Vec<u32>)>,
+    cache: Option<((i32, i32, bool, bool, bool, glass::Glass), Vec<u32>)>,
 }
 impl Art {
     pub fn new() -> Self {
@@ -102,7 +103,7 @@ fn bayer(x: i32, y: i32) -> i32 {
 }
 fn base(ui: &mut Ui, c: &mut Cv, p: &Ink, end: i32, left: i32, light: bool) {
     let joined = ui.dropdown && ui.settings["join_footer"] == true;
-    let key = (c.w, c.h, light, joined, ui.special());
+    let key = (c.w, c.h, light, joined, ui.special(), ui.glass);
     if let Some((old, px)) = &ui.art.cache {
         if *old == key {
             c.px.copy_from_slice(px);
@@ -156,7 +157,18 @@ fn base(ui: &mut Ui, c: &mut Cv, p: &Ink, end: i32, left: i32, light: bool) {
         }
     }
     if left > 0 {
-        if !light {
+        if ui.glass.enabled() {
+            let tile = glass::texture(ui.glass, Some(&ui.art.pattern), light);
+            for y in 48..h {
+                let i = (y - 48) as usize % glass::H * glass::W;
+                let o = (y * c.w) as usize;
+                let alpha = (ui.glass.0[2] as u32 * 256 + 50) / 100;
+                for (out, &color) in c.px[o..o + glass::W].iter_mut().zip(&tile[i..i + glass::W]) {
+                    *out = crate::attenuate(color, alpha);
+                }
+            }
+            c.vline((left - 2) as f32, 48., (h - 48) as f32, 0x18ffffff);
+        } else if !light {
             stamp(c, &ui.art.pattern, 0, 48, 0, left - 1, h - 48)
         }
         c.vline((left - 1) as f32, 48., (h - 48) as f32, p.line);
@@ -292,7 +304,8 @@ impl Draw<'_> {
                 68,
                 "↶ Undo",
                 Act::Undo,
-                self.ui.undo.iter().any(|v| v.0 == self.ui.page),
+                (self.ui.page == glass::PAGE && !self.ui.glass_undo.is_empty())
+                    || self.ui.undo.iter().any(|v| v.0 == self.ui.page),
             ),
             (end - 81, 70, "Reset", Act::Reset, true),
         ] {
@@ -354,8 +367,10 @@ impl Draw<'_> {
         let p = &self.p;
         let ui = &self.ui;
         let accent = palette::named(ui.current("Accent")).map_or(p.accent, |a| a.acc);
-        boxy(c, [l, y, r - l, 126], p.rail, p.line);
-        if p.rail == 0xff12151a {
+        let background = ui.current("Background");
+        let rail = if background == "Anagram" { 0xff090a0c } else { p.rail };
+        boxy(c, [l, y, r - l, 126], rail, p.line);
+        if background == "Pattern" && p.rail == 0xff12151a {
             stamp(c, &ui.art.pattern, l + 1, y + 1, 0, r - l - 2, 124)
         }
         c.text(
@@ -365,26 +380,31 @@ impl Draw<'_> {
             (y + 22) as f32,
             &format!(
                 "{}   /   {}",
-                ui.current("Desktop pattern"),
+                if background == "Pattern" { ui.current("Desktop pattern") } else { background },
                 ui.current("Accent")
             )
             .to_uppercase(),
             p.accent,
         );
         let mid = (l + r) / 2;
-        boxy(c, [mid - 131, y + 35, 262, 55], p.body, p.line);
-        for (i, width) in [49, 75, 75].iter().enumerate() {
-            c.rrect(
-                (mid - 108) as f32,
-                (y + 48 + i as i32 * 11) as f32,
-                *width as f32,
-                5.,
-                2.5,
-                if i == 0 { accent } else { p.line },
-            )
+        if background == "Anagram" {
+            c.text(Mono, 16., (mid - 67) as f32, (y + 54) as f32, "CABO SAN LUCAS", 0xffeeeff2);
+            c.text(Mono, 16., (mid - 67) as f32, (y + 78) as f32, "CAN ALSO SCUBA", 0xff78d89c);
+        } else {
+            boxy(c, [mid - 131, y + 35, 262, 55], p.body, p.line);
+            for (i, width) in [49, 75, 75].iter().enumerate() {
+                c.rrect(
+                    (mid - 108) as f32,
+                    (y + 48 + i as i32 * 11) as f32,
+                    *width as f32,
+                    5.,
+                    2.5,
+                    if i == 0 { accent } else { p.line },
+                )
+            }
+            label(c, mid - 16, y + 62, ui.current("Theme"), p.fg);
+            c.rrect((mid - 16) as f32, (y + 72) as f32, 94., 5., 2.5, accent);
         }
-        label(c, mid - 16, y + 62, ui.current("Theme"), p.fg);
-        c.rrect((mid - 16) as f32, (y + 72) as f32, 94., 5., 2.5, accent);
         boxy(c, [mid - 79, y + 96, 158, 30], p.btn, p.line);
         for (j, i) in [1, 2, 5, 18, 19].iter().enumerate() {
             stamp(
@@ -494,6 +514,7 @@ impl Draw<'_> {
             )
         } else {
             match page {
+                glass::PAGE => "Preview a frosted sidebar in Settings and star/FLUX.",
                 0 => "Choose how your desktop looks and feels.",
                 1 | 17 => "Open a window or choose a panel. Unpin keeps the app installed.",
                 2 => "Customize window borders and shadows.",
@@ -583,7 +604,7 @@ impl Draw<'_> {
         for n in &frame.nodes {
             if let Some(t) = n.target {
                 if let Target::Slide(i) = t {
-                    if ui.volume_drag == Some(i) {
+                    if ui.slider_drag == Some(i) {
                         ui.slider = (n.rect[0] + 6, n.rect[2] - 12)
                     }
                 }

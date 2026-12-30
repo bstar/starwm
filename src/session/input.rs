@@ -183,15 +183,8 @@ impl State {
         if let Some(c) = self.constrained(to) {
             to = c;
         }
-        self.move_pointer(to, Event::time_msec(&event));
-        let Some(pointer) = self.seat.get_pointer() else { return };
-        let focus = self.surface_under(self.pointer);
-        pointer.relative_motion(
-            self,
-            focus,
-            &RelativeMotionEvent { delta, delta_unaccel: event.delta_unaccel(), utime: Event::time(&event) },
-        );
-        pointer.frame(self);
+        let relative = RelativeMotionEvent { delta, delta_unaccel: event.delta_unaccel(), utime: Event::time(&event) };
+        self.pointer_sample(to, Event::time_msec(&event), Some(relative));
     }
 
     fn on_motion_absolute<B: InputBackend>(&mut self, event: B::PointerMotionAbsoluteEvent) {
@@ -206,6 +199,10 @@ impl State {
     }
 
     pub fn move_pointer(&mut self, to: Point<f64, Logical>, time: u32) {
+        self.pointer_sample(to, time, None);
+    }
+
+    fn pointer_sample(&mut self, to: Point<f64, Logical>, time: u32, relative: Option<RelativeMotionEvent>) {
         let old = self.pointer;
         self.pointer = to;
         if self.drag.is_some() {
@@ -216,8 +213,8 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else { return };
         pointer.motion(self, focus.clone(), &MotionEvent { location: to, serial, time });
         // A game's lock takes hold once the pointer is in its window.
-        if let Some((surface, _)) = focus {
-            with_pointer_constraint(&surface, &pointer, |c| {
+        if let Some((surface, _)) = &focus {
+            with_pointer_constraint(surface, &pointer, |c| {
                 if let Some(c) = c {
                     if !c.is_active() {
                         c.activate();
@@ -226,6 +223,14 @@ impl State {
             });
         }
         if self.drag.is_some() { self.redraw(); } else { self.redraw_cursor(old); }
+        if let Some(event) = relative {
+            // Relative and absolute events describe the same sample. Avoid
+            // a second hit test through the entire desktop at mouse poll rate.
+            // Backend grabs deliberately suppress the absolute focus above.
+            let target = if self.drag.is_some() { self.surface_under(to) } else { focus };
+            pointer.relative_motion(self, target, &event);
+            pointer.frame(self);
+        }
     }
 
     pub fn redraw_cursor(&mut self, old: Point<f64, Logical>) {

@@ -63,31 +63,49 @@ struct Run {
     cover: Vec<u8>,
 }
 
-/// The face and glyph for each character, and where its pen is, in pixels;
-/// then where the pen ends.
-fn layout(f: Font, px: f32, s: &str) -> (Vec<(&'static Face<'static>, ttf_parser::GlyphId, f32)>, f32) {
+// Cache font units, not scaled advances. This keeps line breaks identical at
+// fractional scales and avoids parsing the same tables for every story word.
+type Glyph = (&'static Face<'static>, ttf_parser::GlyphId, f32);
+#[derive(Default)]
+struct Metrics {
+    glyphs: HashMap<char, Glyph>,
+    pairs: HashMap<(ttf_parser::GlyphId, ttf_parser::GlyphId), f32>,
+}
+
+fn walk(f: Font, px: f32, s: &str, mut emit: impl FnMut(Glyph)) -> f32 {
+    static METRICS: OnceLock<[Mutex<Metrics>; 5]> = OnceLock::new();
+    let mut metrics = METRICS.get_or_init(Default::default)[f as usize]
+        .lock().unwrap_or_else(|e| e.into_inner());
     let own = face(f);
     let mut pen = 0.0;
-    let mut out = Vec::with_capacity(s.len());
-    let mut last: Option<ttf_parser::GlyphId> = None;
+    let mut last = None;
     for c in s.chars() {
-        let (face, id) = match own.glyph_index(c) {
-            Some(id) => (own, id),
-            None => match fallback(c).and_then(|face| Some((face, face.glyph_index(c)?))) {
-                Some(found) => found,
-                None => (own, ttf_parser::GlyphId(0)),
-            },
-        };
+        if metrics.glyphs.len() >= 4096 { metrics.glyphs.clear(); }
+        let (face, id, advance) = *metrics.glyphs.entry(c).or_insert_with(|| {
+            let (face, id) = match own.glyph_index(c) {
+                Some(id) => (own, id),
+                None => fallback(c).and_then(|face| Some((face, face.glyph_index(c)?)))
+                    .unwrap_or((own, ttf_parser::GlyphId(0))),
+            };
+            (face, id, face.glyph_hor_advance(id).unwrap_or(0) as f32)
+        });
         let k = px / face.units_per_em() as f32;
         let ours = std::ptr::eq(face, own);
         if let (Some(a), true) = (last, ours) {
-            pen += kern(own, a, id) * k;
+            if metrics.pairs.len() >= 16384 { metrics.pairs.clear(); }
+            pen += *metrics.pairs.entry((a, id)).or_insert_with(|| kern(own, a, id)) * k;
         }
-        out.push((face, id, pen));
-        pen += face.glyph_hor_advance(id).unwrap_or(0) as f32 * k;
+        emit((face, id, pen));
+        pen += advance * k;
         last = ours.then_some(id);
     }
-    (out, pen)
+    pen
+}
+
+fn layout(f: Font, px: f32, s: &str) -> (Vec<Glyph>, f32) {
+    let mut out = Vec::with_capacity(s.len());
+    let width = walk(f, px, s, |glyph| out.push(glyph));
+    (out, width)
 }
 
 /// How much closer or farther `b` sits after `a`, in font units.
@@ -156,7 +174,7 @@ fn run(f: Font, px: f32, phase: u8, s: &str, heavier: bool) -> Arc<Run> {
 /// How wide `s` is, in logical units, at a size in logical units on an
 /// output of scale `scale`.
 pub fn measure(f: Font, size: f32, scale: f32, s: &str) -> f32 {
-    layout(f, size * scale, s).1 / scale
+    walk(f, size * scale, s, |_| {}) / scale
 }
 
 /// `s`, or as much of it as fits in `room` with an ellipsis after.
@@ -429,6 +447,26 @@ mod tests {
             let lit = (0..cv.h).filter(|y| cv.px[(y * cv.w) as usize] != 0).count() as i32;
             assert_eq!(lit, want, "at {s}");
             assert!(cv.px.iter().all(|&p| p == 0 || p == 0xFFFF_FFFF), "no half-lit pixel at {s}");
+        }
+    }
+
+    #[test]
+    fn cached_advances_preserve_story_line_breaks_at_fractional_scales() {
+        let font = face(Font::Serif);
+        let sample = "AV, To. The quick brown fox — “Today”";
+        for (size, scale) in [(20., 1.), (19., 1.25), (24., 2.), (16., 1.5)] {
+            let k = size * scale / font.units_per_em() as f32;
+            let mut previous = None;
+            let mut width = 0.;
+            for c in sample.chars() {
+                let id = font.glyph_index(c).unwrap();
+                if let Some(a) = previous {
+                    width += kern(font, a, id) * k;
+                }
+                width += font.glyph_hor_advance(id).unwrap() as f32 * k;
+                previous = Some(id);
+            }
+            assert_eq!(measure(Font::Serif, size, scale, sample), width / scale);
         }
     }
 

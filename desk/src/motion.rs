@@ -1,5 +1,5 @@
 //! Animate host surfaces, leaving logical positions, client configures and
-//! output membership at their final values. No per-frame copies of client pixels.
+//! output membership at their final values. Exits fade a bounded snapshot of the last visible frame.
 use super::*;
 use ctl::Rect;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -181,7 +181,8 @@ pub(super) struct Motion {
     workspace: Option<usize>,
     last: HashMap<ObjectId, Pose>,
     flights: HashMap<ObjectId, Flight>,
-    closing: Option<Closing>,
+    departure: Option<Departure>,
+    pub(super) pending_restore: Option<ObjectId>,
     clock: Option<std::rc::Rc<()>>,
 }
 
@@ -192,7 +193,8 @@ impl Motion {
             workspace: None,
             last: HashMap::new(),
             flights: HashMap::new(),
-            closing: None,
+            departure: None,
+            pending_restore: None,
             clock: None,
         }
     }
@@ -203,7 +205,7 @@ impl Motion {
         self.last.values().any(|p| p.viewer_clip)
     }
     pub fn active(&self) -> bool {
-        !self.flights.is_empty() || self.closing.is_some()
+        !self.flights.is_empty() || self.departure.is_some()
     }
     pub fn viewer_clipped(&self, id: &ObjectId) -> bool {
         self.last.get(id).is_some_and(|p| p.viewer_clip)
@@ -414,11 +416,22 @@ impl Transform {
     }
 }
 
+fn chrome_moving(d: &Desk) -> bool {
+    d.buttons_moving
+        || d.handles.iter().flatten().any(|(_, _, fade)| fade.last.is_some())
+        || d.panels.iter().any(|panel| panel.settings_slide.moving() || panel.badge_slide.moving()
+            || panel.dock_motion.last.is_some() || panel.dock_highlights.moving())
+        || d.rail_motion.iter().any(rail_order::Strip::moving)
+        || d.rail_fades.iter().any(|fade| fade.last.is_some())
+        || d.pilot.moving()
+        || d.rail_zoom.iter().any(|zoom| zoom.moving())
+}
+
 pub(super) fn sync(state: &mut State, stop: bool) {
     let Some(d) = desk!(state).as_mut() else { return };
     let a = &mut d.motion;
     if stop {
-        a.closing = None;
+        a.departure = None;
     }
     let now = Instant::now();
     let previous = a.workspace.replace(d.workspace);
@@ -458,7 +471,13 @@ pub(super) fn sync(state: &mut State, stop: bool) {
         // Mark an interrupted flight ineligible so its viewports reset too.
         let floating_resize = old.is_some_and(|p| p.floating_resize(bounds, hidden))
             && d.themes.rows[d.views.on(output)].scheme == settings::ID;
-        let eligible = enabled && !floating_resize
+        // A minimized client is already parked offscreen. Animating its
+        // live tree too would show a second, fully opaque copy during Settle.
+        let settling = hidden && w.shell.minimized && a.departure.as_ref()
+            .is_some_and(|exit| exit.id == id && exit.kind == Exit::Settle);
+        let restoring = enabled && !hidden && a.departure.as_ref()
+            .is_some_and(|exit| exit.id == id && exit.reverse);
+        let eligible = enabled && !floating_resize && !settling && !restoring
             && !w.shell.kept.contains_key("settings-popup")
             && docked(&w.shell).is_none()
             && !w.shell.pinned
@@ -511,7 +530,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             d.views.output(w.shell.workspace).and_then(|i| d.panels.get(i))
                 .map_or(0, |p| ((1. - p.settings_progress) * bounds.3 as f32).round() as i32)
         } else { 0 };
-        let sliding = slide.is_some() || lift > 0;
+        let sliding = slide.is_some() || lift > 0 || restoring;
         last.insert(
             id.clone(),
             Pose {
@@ -531,7 +550,12 @@ pub(super) fn sync(state: &mut State, stop: bool) {
                 .and_then(|k| state.screens.iter().find(|s| s.name == k.output)).map_or(screen, |s| s.rect);
             // Reuse the client buffer, revealing only the portion below the bar.
             let screen = if popup { intersect(screen, bounds) } else { screen };
-            let to = (bounds.0 + slide.unwrap_or(0), bounds.1 - lift, bounds.2, bounds.3);
+            // Park the live tree until the snapshot hands back in one parent commit.
+            let to = if restoring {
+                (AWAY, AWAY, bounds.2, bounds.3)
+            } else {
+                (bounds.0 + slide.unwrap_or(0), bounds.1 - lift, bounds.2, bounds.3)
+            };
             let reset = !sliding;
             let visible = intersect(to, screen);
             if visible.2 == 0 || visible.3 == 0 {
@@ -544,6 +568,7 @@ pub(super) fn sync(state: &mut State, stop: bool) {
                 .tree(&mut state.mirrors, s, (w.x, w.y));
             if let Some(f) = d.frames.get_mut(&id) {
                 frame(f, bounds, to, screen, reset && !viewer_clip);
+                if hidden && reset { f.hide(); }
             }
             continue;
         }
@@ -599,14 +624,8 @@ pub(super) fn sync(state: &mut State, stop: bool) {
     }
     a.flights.retain(|id, _| last.contains_key(id));
     a.last = last;
-    let fading = !stop && (d.buttons_moving || d.scrim_start.is_some()
-        || d.handles.iter().flatten().any(|(_, _, fade)| fade.last.is_some())
-        || d.panels.iter().any(|panel| panel.settings_slide.moving() || panel.badge_slide.moving()
-            || panel.dock_motion.last.is_some() || panel.dock_highlights.moving())
-        || d.rail_motion.iter().any(rail_order::Strip::moving)
-        || d.rail_fades.iter().any(|fade| fade.last.is_some())
-        || d.pilot.moving()
-        || d.rail_zoom.iter().any(|zoom| zoom.moving()));
+    let fading = !stop && (d.scrim_start.is_some() || chrome_moving(d));
+    let a = &mut d.motion;
     if !a.active() && !fading && (stop || !d.notifications.animating()) {
         a.clock = None;
         return;
@@ -627,7 +646,19 @@ pub(super) fn sync(state: &mut State, stop: bool) {
             let Some(d) = desk!(state).as_mut() else {
                 return TimeoutAction::Drop;
             };
-            d.dirty = true;
+            // A fold only changes the reader viewport and the dim layer.
+            // Keep unrelated windows, frame decorations and hit maps intact.
+            if !d.dirty && d.reader.is_some() && d.scrim_start.is_some()
+                && !d.motion.active() && !chrome_moving(d) && !d.notifications.animating()
+                && state.host.configured
+            {
+                campfire::paint(d, &state.host, &state.screens);
+                state.host.root.commit();
+                // Reconcile hit regions and retire the clock at the endpoint.
+                d.dirty = d.scrim_start.is_none();
+            } else {
+                d.dirty = true;
+            }
             // Keep the refresh phase across late wakes, skipping missed frames.
             let now = Instant::now();
             let next = deadline + delay;
@@ -640,17 +671,42 @@ pub(super) fn sync(state: &mut State, stop: bool) {
         sync(state, true);
     }
 }
-// Only a WM close request has a last frame available before the client
-// tears down its role. Keep at most one bounded, private image. A save
-// prompt or a client that declines the close must remain interactive.
-const CLOSE_SECONDS: f64 = 0.180;
-
-fn close_opacity(seconds: f64) -> f64 {
-    let t = (seconds / CLOSE_SECONDS).clamp(0., 1.);
-    1. - t * t * (3. - 2. * t)
+// Geometry and opacity have independent timing, as in the motion preview.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    Lift,
+    Settle,
 }
 
-fn fade_pixels(out: &mut [u32], pixels: &[u32], step: u32) {
+fn smooth(t: f64) -> f64 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+impl Exit {
+    fn seconds(self) -> f64 {
+        match self {
+            Self::Lift => 0.245,
+            Self::Settle => 0.230,
+        }
+    }
+
+    fn sample(self, bounds: Rect, seconds: f64) -> (Rect, u32) {
+        let (x, y, w, h) = bounds;
+        let t = seconds / self.seconds();
+        let u = smooth(t);
+        let (travel, shrink, anchor, fade) = match self {
+            Self::Lift => (-24., 0.035, 0.50, smooth((t - 0.06) / 0.94)),
+            Self::Settle => (28., 0.060, 0.85, smooth(t / 0.95)),
+        };
+        let dx = (w as f64 * shrink * u / 2.).round() as i32;
+        let dy = (h as f64 * shrink * u).round() as i32;
+        let top = y + ((travel + h as f64 * shrink * anchor) * u).round() as i32;
+        ((x + dx, top, (w - 2 * dx).max(1), (h - dy).max(1)), ((1. - fade) * 256.).round() as u32)
+    }
+}
+
+pub(super) fn fade_pixels(out: &mut [u32], pixels: &[u32], step: u32) {
     if step == 256 {
         out.copy_from_slice(pixels);
         return;
@@ -662,40 +718,82 @@ fn fade_pixels(out: &mut [u32], pixels: &[u32], step: u32) {
     }
 }
 
-struct Closing {
+// Keep one bounded, private image. The exit layer never takes input.
+struct Departure {
+    kind: Exit,
     id: ObjectId,
     workspace: usize,
     requested: Instant,
+    reverse: bool,
     start: Option<Instant>,
     bounds: Rect,
     pixels: Vec<u32>,
     layer: Layer,
     step: u32,
+    screen: Rect,
 }
 
 pub(super) fn close(state: &mut State, s: &WlSurface) {
+    depart(state, s, Exit::Lift);
+}
+
+pub(super) fn minimize(state: &mut State, s: &WlSurface) {
+    depart(state, s, Exit::Settle);
+}
+
+fn depart(state: &mut State, s: &WlSurface, kind: Exit) {
     let Some(w) = state.windows.iter().find(|w| w.toplevel.wl_surface() == s) else {
         return;
     };
-    w.toplevel.send_close();
+    if kind == Exit::Lift {
+        w.toplevel.send_close();
+    }
     let Some(d) = desk_ref!(state).as_ref() else { return };
     if !d.motion.enabled || w.shell.hidden || docked(&w.shell).is_some() || state.host.viewporter.is_none() || state.loop_handle.is_none() {
         return;
     }
     let id = s.id();
-    let Some(f) = d.frames.get(&id).filter(|f| f.title.mapped) else {
+    let Some(d) = desk!(state).as_mut() else { return };
+    if kind == Exit::Settle && d.motion.redirect(&id, false) {
         return;
+    }
+    let Some(snapshot) = snapshot(state, d, id, kind, &d.stack) else { return };
+    d.motion.departure = Some(snapshot);
+    d.dirty = true;
+}
+
+// Wait for desk_sync to rebuild the frame and the current stacking order.
+pub(super) fn prepare_restore(state: &State, d: &mut Desk, order: &[(HSub, HSurface)]) {
+    let Some(id) = d.motion.pending_restore.take() else { return };
+    if !d.motion.enabled || state.host.viewporter.is_none() || state.loop_handle.is_none()
+        || !state.windows.iter().any(|w| w.toplevel.wl_surface().id() == id
+            && !w.shell.hidden && docked(&w.shell).is_none())
+        || d.motion.redirect(&id, true)
+    {
+        return;
+    }
+    let stack = order.iter().map(|(_, s)| s.id()).collect::<Vec<_>>();
+    if let Some(mut c) = snapshot(state, d, id, Exit::Settle, &stack) {
+        c.reverse = true;
+        d.motion.departure = Some(c);
+    }
+}
+
+fn snapshot(state: &State, d: &Desk, id: ObjectId, kind: Exit, stack: &[HostId]) -> Option<Departure> {
+    let Some(f) = d.frames.get(&id).filter(|f| f.title.mapped) else {
+        return None;
     };
+    let screen = state.screens[select(&state.screens, f.outer)].rect;
     let bounds = if starwm::config::port() {
         intersect(f.outer, state.screens[0].rect)
     } else { f.outer };
     let (_, _, width, height) = bounds;
-    if width == 0 || height == 0 { return; }
+    if width == 0 || height == 0 { return None; }
     if i64::from(width) * i64::from(height) > 4_200_000 {
-        return;
+        return None;
     }
-    let Ok(image) = shot::scene::render_premultiplied(state, d, bounds, Some(&id)) else {
-        return;
+    let Ok(image) = shot::scene::render_until(state, d, bounds, Some(&id), stack) else {
+        return None;
     };
     let pixels = image
         .px
@@ -704,12 +802,11 @@ pub(super) fn close(state: &mut State, s: &WlSurface) {
         .collect();
     // Publish size and position together with the parent, including
     // the handoff from the client to its last frame.
-    let layer = Layer::panel_layer(&state.host);
-    let empty = state.host.compositor.create_region(&state.host.qh, ());
-    layer.surface.set_input_region(Some(&empty));
-    empty.destroy();
-    let Some(d) = desk!(state).as_mut() else { return };
-    d.motion.closing = Some(Closing {
+    let [layer] = Layer::overlays(&state.host);
+    Some(Departure {
+        reverse: false,
+        kind,
+        screen,
         id,
         workspace: d.workspace,
         requested: Instant::now(),
@@ -718,48 +815,87 @@ pub(super) fn close(state: &mut State, s: &WlSurface) {
         pixels,
         layer,
         step: 0,
-    });
-    d.dirty = true;
+    })
+}
+
+fn remaining(elapsed: Duration) -> Duration {
+    Duration::from_secs_f64(Exit::Settle.seconds()).saturating_sub(elapsed)
 }
 
 impl Motion {
-    pub fn draw_close(&mut self, host: &Host, workspace: usize, windows: &[Window], order: &mut Vec<(HSub, HSurface)>) {
-        let Some(c) = &mut self.closing else { return };
+    fn redirect(&mut self, id: &ObjectId, reverse: bool) -> bool {
+        let Some(c) = self.departure.as_mut().filter(|c| c.kind == Exit::Settle && &c.id == id) else {
+            return false;
+        };
+        if c.reverse != reverse {
+            let now = Instant::now();
+            c.start = Some(now - remaining(now.duration_since(c.start.unwrap_or(now))));
+            c.reverse = reverse;
+        }
+        true
+    }
+
+    pub fn draw_departure(&mut self, host: &Host, workspace: usize, windows: &[Window], order: &mut Vec<(HSub, HSurface)>) {
+        let Some(c) = &mut self.departure else { return };
         if !self.enabled || workspace != c.workspace || c.start.is_none() && c.requested.elapsed() > Duration::from_millis(350) {
-            self.closing = None;
+            self.departure = None;
             return;
         }
-        if windows.iter().any(|w| w.toplevel.wl_surface().id() == c.id) {
-            if c.start.is_some() {
-                self.closing = None;
-            }
-            return;
-        }
-        let elapsed = c.start.get_or_insert_with(Instant::now).elapsed().as_secs_f64();
-        if elapsed >= CLOSE_SECONDS {
-            self.closing = None;
-            return;
-        }
-        let opacity = close_opacity(elapsed);
-        let step = (opacity * 256.).round() as u32;
-        if c.step != step {
-            let (x, y, w, h) = c.bounds;
-            let dx = (w as f64 * (1. - opacity) / 24.).round() as i32;
-            let dy = (h as f64 * (1. - opacity) / 24.).round() as i32;
-            // Drop a late sample instead of queuing extra full-window buffers.
-            if c.layer.bufs.len() < 3 || c.layer.bufs.iter().any(|b| !b.busy.load(Ordering::Acquire)) {
-                if let Some(i) = c.layer.buffer(host, w, h) {
-                    let buf = &c.layer.bufs[i];
-                    // buffer() selected a released, desk-owned mapping of w*h ARGB pixels.
-                    let out = unsafe { std::slice::from_raw_parts_mut(buf.ptr.cast::<u32>(), buf.len / 4) };
-                    fade_pixels(out, &c.pixels, step);
-                    c.layer.sub.set_position(x + dx, y + dy);
-                    c.layer.at = Some((x + dx, y + dy));
-                    c.layer.present(i, (w - 2 * dx).max(1), (h - 2 * dy).max(1));
-                    c.step = step;
-                }
+        let window = windows.iter().find(|w| w.toplevel.wl_surface().id() == c.id);
+        match (c.kind, window) {
+            // A client can decline close or display a save prompt.
+            (Exit::Lift, Some(_)) if c.start.is_none() => return,
+            (Exit::Lift, None) => {}
+            (Exit::Settle, Some(w)) if w.shell.minimized && !c.reverse => {}
+            (Exit::Settle, Some(w)) if c.reverse && !w.shell.hidden => {}
+            _ => {
+                self.departure = None;
+                return;
             }
         }
+        let time = c.start.get_or_insert_with(Instant::now).elapsed();
+        let elapsed = if c.reverse { remaining(time) } else { time }.as_secs_f64();
+        if c.reverse && elapsed == 0. {
+            self.departure = None;
+            return;
+        }
+        let (rect, step) = c.kind.sample(c.bounds, elapsed);
+        if step == 0 {
+            if c.reverse { return; }
+            self.departure = None;
+            return;
+        }
+        let (_, _, w, h) = c.bounds;
+        // Never spill a descending window onto an output below the dock.
+        let full = (0., 0., w as f64, h as f64);
+        let Some((dst, crop)) = clip(rect, c.screen, full) else {
+            self.departure = None;
+            return;
+        };
+        let layer = &mut c.layer;
+        // Reuse the attached buffer when only the transform changed. Skip a
+        // late alpha sample instead of queuing more full-window copies.
+        if step != c.step && (layer.bufs.len() < 3 || layer.bufs.iter().any(|b| !b.busy.load(Ordering::Acquire))) {
+            if let Some(i) = layer.buffer(host, w, h) {
+                let buf = &layer.bufs[i];
+                // buffer() selected a released, desk-owned mapping of w*h ARGB pixels.
+                let out = unsafe { std::slice::from_raw_parts_mut(buf.ptr.cast::<u32>(), buf.len / 4) };
+                fade_pixels(out, &c.pixels, step);
+                buf.busy.store(true, Ordering::Release);
+                layer.surface.attach(Some(&buf.buffer), 0, 0);
+                layer.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+                layer.picture = Some((i, dst.2, dst.3));
+                layer.mapped = true;
+                c.step = step;
+            }
+        }
+        let (Some(viewport), Some((i, ..))) = (&layer.viewport, layer.picture) else { return };
+        source(viewport, crop);
+        viewport.set_destination(dst.2, dst.3);
+        layer.sub.set_position(dst.0, dst.1);
+        layer.at = Some((dst.0, dst.1));
+        layer.picture = Some((i, dst.2, dst.3));
+        layer.surface.commit();
         order.push((c.layer.sub.clone(), c.layer.surface.clone()));
     }
 }
@@ -827,17 +963,40 @@ mod tests {
     }
 
     #[test]
-    fn close_eases_both_ends_and_preserves_premultiplied_pixels() {
-        assert_eq!(close_opacity(0.), 1.);
-        assert_eq!(close_opacity(CLOSE_SECONDS), 0.);
-        for hz in [60., 144., 240.] {
-            let dt = 1. / hz;
-            assert!(close_opacity(dt) > 0.97);
-            assert!(close_opacity(CLOSE_SECONDS - dt) < 0.03);
-            for n in 1..=50 {
-                assert!(close_opacity(n as f64 * dt) <= close_opacity((n-1) as f64 * dt));
+    fn restore_retraces_settle_including_interrupted_frames() {
+        let bounds = (24, 40, 1000, 700);
+        for ms in 0..=230 {
+            let t = Duration::from_millis(ms);
+            assert_eq!(remaining(remaining(t)), t);
+            assert_eq!(Exit::Settle.sample(bounds, remaining(t).as_secs_f64()),
+                Exit::Settle.sample(bounds, (230 - ms) as f64 / 1000.));
+        }
+        assert_eq!(remaining(Duration::from_millis(250)), Duration::ZERO);
+    }
+
+    #[test]
+    fn lift_and_settle_match_preview_timing_and_end_transparently() {
+        let bounds = (10, 20, 800, 600);
+        assert_eq!(Exit::Lift.sample(bounds, 0.245), ((24, 7, 772, 579), 0));
+        assert_eq!(Exit::Settle.sample(bounds, 0.230), ((34, 79, 752, 564), 0));
+        assert_eq!(Exit::Lift.sample(bounds, 0.014).1, 256);
+        for kind in [Exit::Lift, Exit::Settle] {
+            assert_eq!(kind.sample(bounds, 0.), (bounds, 256));
+            for hz in [60., 144., 240.] {
+                let mut last = 256;
+                for n in 1..=64 {
+                    let (rect, alpha) = kind.sample(bounds, n as f64 / hz);
+                    assert!(alpha <= last);
+                    assert_eq!(2 * rect.0 + rect.2, 820);
+                    last = alpha;
+                }
+                assert_eq!(last, 0);
             }
         }
+    }
+
+    #[test]
+    fn fade_preserves_premultiplied_pixels() {
         let pixels = [0xffabcdef, 0x80402010, 0];
         let mut out = [0; 3];
         fade_pixels(&mut out, &pixels, 256);
@@ -849,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_and_minimizing_finish_at_150ms() {
+    fn opening_and_fallback_shrink_finish_at_150ms() {
         let start = Instant::now();
         let bounds = (42, 56, 643, 480);
         for curve in [Curve::Open, Curve::Close] {

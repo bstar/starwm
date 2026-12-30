@@ -1303,7 +1303,9 @@ impl State {
         if fixed {
             return;
         }
-        let (w, h) = geometry(surface).map(|g| (g.size.w, g.size.h)).unwrap_or((0, 0));
+        // XWayland clients can omit xdg_surface.set_window_geometry. Use
+        // the same logical bounds as the frame for the whole resize.
+        let (w, h) = self.bounds(surface).map(|g| (g.size.w, g.size.h)).unwrap_or((0, 0));
         if edges.is_some() && (w <= 0 || h <= 0) {
             return;
         }
@@ -1329,11 +1331,9 @@ impl State {
         let at = self.host.pointer_at;
         let Some(d) = &mut self.drag else { return };
         (d.dx, d.dy) = (at.0 - d.press.0, at.1 - d.press.1);
-        // PORT already samples the desktop for each preview frame. Drain
-        // this dispatch's motion batch before desk_sync, without imposing
-        // another independent refresh timer on moves. Resizes still need
-        // configure/commit pacing.
-        if d.edges.is_none() && crate::config::port() {
+        // Sample the newest position after dispatch drains queued motion.
+        // show_in still paces native moves and leaves PORT unthrottled.
+        if d.edges.is_none() {
             self.host.show_waiting = true;
             return;
         }
@@ -1367,7 +1367,13 @@ impl State {
 
     pub fn show_now(&mut self) {
         self.host.show_waiting = false;
-        self.host.shown_at = Instant::now();
+        let now = Instant::now();
+        // Retain the refresh phase across small scheduler delays. Skip
+        // missed frames after a stall instead of replaying stale motion.
+        self.host.shown_at = if self.drag.as_ref().is_some_and(|d| d.edges.is_none()) && !crate::config::port() {
+            let next = self.host.shown_at + self.frame_time();
+            if next <= now && now - next < self.frame_time() { next } else { now }
+        } else { now };
         self.drag_show();
         if self.xwl.as_ref().is_some_and(|x| x.layout_waiting) {
             self.x_layout();
@@ -1430,7 +1436,7 @@ impl State {
         if ex >= 0 && ey >= 0 {
             return;
         }
-        let Some(g) = geometry(surface) else { return };
+        let Some(g) = self.bounds(surface) else { return };
         let x = if ex < 0 { d.x + d.w - g.size.w } else { d.x };
         let y = if ey < 0 { d.y + d.h - g.size.h } else { d.y };
         let surface = surface.clone();
@@ -2001,7 +2007,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         state.window_at_top(&top);
                         state.focus(Some(top.clone()));
                         let edges = (button == BTN_RIGHT).then(|| {
-                            let g = geometry(&top).unwrap_or_default();
+                            let g = state.bounds(&top).unwrap_or_default();
                             let (px, py) = state.host.pointer_at;
                             let ex = if px - (g.loc.x as f64) < g.size.w as f64 / 2.0 { -1 } else { 1 };
                             let ey = if py - (g.loc.y as f64) < g.size.h as f64 / 2.0 { -1 } else { 1 };
@@ -2048,6 +2054,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 pointer.button(state, &ButtonEvent { serial, time, button, state: st });
             }
             wl_pointer::Event::Axis { time, axis: WEnum::Value(axis), value } => {
+                state.stats_pointer();
                 state.idle.notify.notify_activity(&state.seat);
                 let a = match axis {
                     wl_pointer::Axis::HorizontalScroll => smithay::backend::input::Axis::Horizontal,

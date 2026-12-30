@@ -3,6 +3,19 @@
   let openLibrary = location.hash === '#pt-library'
   function mount() {
     const app = document.querySelector('.app-container')
+    // Use the same seek control Apple binds to its expanded player.
+    const mini = app?.querySelector('.mini-player')
+    const body = mini?.querySelector('.mini-player__body')
+    if (body && !mini.querySelector('amp-playback-controls-progress, .mini-player__progress')) {
+      const seek = document.createElement('amp-playback-controls-progress')
+      seek.className = 'pt-seek'
+      seek.setAttribute('aria-label', 'Playback position')
+      seek.addEventListener('click', event => event.stopPropagation())
+      const rail = document.createElement('div')
+      rail.className = 'pt-rail'
+      rail.append(seek)
+      body.append(rail)
+    }
     const header = app?.querySelector(':scope > .header')
     const nav = header?.querySelector('nav.navigation')
     if (!nav || !app.querySelector('.scrollable-page') || !nav.querySelector('.navigation-item__link')) return

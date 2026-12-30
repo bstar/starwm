@@ -64,6 +64,7 @@ impl Vpn {
     }
 }
 pub(super) const ACTIVE: u32 = 0xff39ed9f;
+pub(super) const ICON_ACTIVE: u32 = 0xff4dcc93;
 
 fn ink(p: &Palette, state: &str) -> u32 {
     match state {
@@ -80,16 +81,16 @@ pub fn bar(
     hover: bool,
     zones: &mut Vec<Zone>,
 ) -> f32 {
-    let x = right - 58.;
+    let x = right - 42.;
     if hover {
-        cv.rrect(x, 5., 50., 26., 5., p.raise);
+        cv.rrect(x, 5., 34., 26., 5., p.raise);
     }
-    let c = ink(p, state);
-    cv.rrect(x + 6., 15., 10., 9., 2., c);
-    cv.ring(x + 7., 10., 8., 10., 4., c);
-    cv.fill(x + 10., 18., 2., 3., p.panel);
-    cv.text(Font::MonoMedium, 12., x + 21., 22., "VPN", c);
-    zones.push(((x, 0., 50., BAR as f32), Act::Vpn));
+    let c = if state == "Connected" { ICON_ACTIVE } else { ink(p, state) };
+    let bg = if hover { p.raise } else { p.panel };
+    cv.ring(x + 13., 10., 8., 11., 4., c);
+    cv.rrect(x + 11., 16., 12., 9., 2., c);
+    cv.fill(x + 16., 19., 2., 3., bg);
+    zones.push(((x, 0., 34., BAR as f32), Act::Vpn));
     x
 }
 fn rate(bytes: u64) -> String {

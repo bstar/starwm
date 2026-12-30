@@ -2,11 +2,13 @@
 use super::*;
 use palette::mix;
 use starwm::canvas::Image;
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub(super) struct Fireside {
     pub showing: bool,
-    background: Option<Painting>,
+    background: Option<Backdrop>,
+    waiting: bool,
     minutes: i32,
     frame: u32,
     tick: Option<Instant>,
@@ -34,6 +36,19 @@ impl Reader {
 
     pub(super) fn tick_fire(&mut self, motion: bool) -> bool {
         let visible = self.fire.showing && self.list.is_none();
+        // The artwork may arrive after the opening animation, even with motion off.
+        if visible
+            && self.fire.waiting
+            && self
+                .fire
+                .background
+                .as_ref()
+                .is_some_and(|b| b.image.get().is_some())
+        {
+            self.fire.waiting = false;
+            self.rev += 1;
+            return true;
+        }
         let animate = visible && motion;
         let interval = if animate { 200 } else { 1000 };
         if self
@@ -64,16 +79,19 @@ impl Reader {
 
     pub(super) fn fireside(&mut self, w: i32, h: i32, s: f32) -> (Cv, Vec<Zone>) {
         let mut cv = Cv::new(w, h, s);
-        let painting = &mut self.fire.background;
-        if painting
-            .as_ref()
-            .is_none_or(|b| (b.canvas.w, b.canvas.h, b.canvas.s) != (cv.w, cv.h, s))
-        {
-            *painting = Some(Painting::new(w, h, s));
+        let key = (w, h, s.to_bits());
+        if self.fire.background.as_ref().is_none_or(|b| b.key != key) {
+            self.fire.background = Some(Backdrop::request(w, h, s));
         }
-        let painting = painting.as_ref().unwrap();
-        cv.px.copy_from_slice(&painting.canvas.px);
-        painting.firelight(&mut cv, self.fire.frame);
+        let image = self.fire.background.as_ref().unwrap().image.get();
+        self.fire.waiting = image.is_none();
+        if let Some(painting) = image {
+            cv.px.copy_from_slice(&painting.canvas.px);
+            painting.firelight(&mut cv, self.fire.frame);
+        } else {
+            cv.fill(0., 0., w as f32, h as f32 - 50., 0xff241a16);
+            footer(&mut cv, w as f32, h as f32 - 50.);
+        }
 
         let (w, h) = (w as f32, h as f32);
         let height = h - 50.;
@@ -116,6 +134,46 @@ struct Painting {
     embers: Vec<(u32, u8)>,
 }
 
+// Share the last request across drawer lifetimes, including an in-flight
+// decode. No window or desktop state crosses the worker boundary.
+#[derive(Clone)]
+struct Backdrop {
+    key: (i32, i32, u32),
+    image: Arc<OnceLock<Painting>>,
+}
+
+impl Backdrop {
+    fn request(w: i32, h: i32, s: f32) -> Self {
+        static LAST: Mutex<Option<Backdrop>> = Mutex::new(None);
+        let key = (w, h, s.to_bits());
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(previous) = last.as_ref().filter(|b| b.key == key) {
+            return previous.clone();
+        }
+        let request = Self {
+            key,
+            image: Arc::new(OnceLock::new()),
+        };
+        let image = request.image.clone();
+        if std::thread::Builder::new()
+            .name("campfire-art".into())
+            .spawn(move || {
+                let _ = image.set(Painting::new(w, h, s));
+            })
+            .is_ok()
+        {
+            *last = Some(request.clone());
+        }
+        request
+    }
+}
+
+fn footer(canvas: &mut Cv, w: f32, height: f32) {
+    canvas.fill(0., height, w, 32., 0xff212326);
+    canvas.rrect(0., height + 18., w, 32., 12., 0xff212326);
+    canvas.hline(0., height, w, 0x48ffb17a);
+}
+
 impl Painting {
     fn new(w: i32, h: i32, s: f32) -> Self {
         let mut canvas = Cv::new(w, h, s);
@@ -151,9 +209,7 @@ impl Painting {
                 canvas.fill(0., v, w, 1. / s, (alpha << 24) | 0x110d0a);
             }
         }
-        canvas.fill(0., height, w, 32., 0xff212326);
-        canvas.rrect(0., height + 18., w, 32., 12., 0xff212326);
-        canvas.hline(0., height, w, 0x48ffb17a);
+        footer(&mut canvas, w, height);
         Self { canvas, embers }
     }
 
@@ -204,6 +260,25 @@ fn homer(w: i32, h: i32) -> Option<(Image, f32, f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_twice_shares_art_and_refreshes_without_motion() {
+        let mut reader = Reader::from_prefs("test".into(), serde_json::json!({}), clock::At::now());
+        reader.wait();
+        reader.draw(460, 340, 1.);
+        let image = reader.fire.background.as_ref().unwrap().image.clone();
+        assert!(Arc::ptr_eq(&image, &Backdrop::request(460, 340, 1.).image));
+        let start = Instant::now();
+        while image.get().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        reader.fire.waiting = true;
+        reader.fire.tick = Some(Instant::now());
+        assert!(reader.tick_fire(false));
+        reader.draw(460, 340, 1.);
+        assert!(!reader.fire.waiting);
+    }
 
     #[test]
     fn the_fire_remains_in_frame_and_only_the_highlights_move() {

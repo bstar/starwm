@@ -32,15 +32,16 @@ pub(super) struct Library {
 fn catalog(docks: &[ctl::Dock], has: impl Fn(&str) -> bool) -> Vec<Entry> {
     let mut entries = Vec::new();
     for (id, name, width, launch) in [
-        ("starflux", "STAR/Flux", 900, "starflux-native --dock"),
-        ("starfold", "STAR/Fold", 780, "starport fold --standalone"),
-        ("starport", "STAR/Port", 780, "starport"),
-        ("starmail", "Mail", 1000, "starmail"),
+        ("starflux", "star/FLUX", 900, "starflux-native --dock"),
+        ("starfold", "star/FOLD", 780, "starport fold --standalone"),
+        ("starport", "star/PORT", 780, "starport"),
+        ("storage", "Storage Manager", 820, "playtronics-storage --dock"),
+        ("starmail", "star/MAIL", 1000, "starmail"),
         ("starweather", "Weather", 658, "starweather"),
-        ("staramp", "STAR/Amp", 730, "staramp-native --dock"),
+        ("staramp", "star/AMP", 730, "staramp-native --dock"),
         ("applemusic", "Apple Music", 658, "applemusic"),
-        ("starmessages", "Messages", 658, "starmessages --native --dock"),
-        ("starcord", "Discord", 658, "starcord --dock"),
+        ("starmessages", "star/MESSAGES", 658, "starmessages --native --dock"),
+        ("starcord", "star/CORD", 658, "starcord --dock"),
         ("whatsapp", "WhatsApp", 658, "whatsapp"),
         ("startwitter", "X / Twitter", 658, "startwitter"),
     ] {

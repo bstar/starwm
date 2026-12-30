@@ -652,3 +652,5 @@
 5 flask
 5 microscope
 5 telescope
+5 brain
+4 apple-music-note

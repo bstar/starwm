@@ -97,7 +97,7 @@ impl PanelScope {
     }
 }
 
-pub(super) const MODULES: [&str; 7] = ["Monitor", "Audio", "Network", "VPN", "Transfers", "Campfire", "Window title"];
+pub(super) const MODULES: [&str; 8] = ["Monitor", "Audio", "Network", "VPN", "Transfers", "Campfire", "Window title", "star/REEL"];
 
 pub(super) struct Profile {
     pub scope: PanelScope,

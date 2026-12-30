@@ -39,13 +39,14 @@ fn app_id(label: &str, command: &str) -> String {
 
 pub(super) fn launchers(shortcuts: &[Shortcut], docks: &[ctl::Dock]) -> Vec<(usize, String)> {
     shortcuts.iter().enumerate().filter_map(|(i, pin)| {
-        pin.visible(docks).then(|| (i, pin.label.to_uppercase()))
+        pin.visible(docks).then(|| (i, crate::fleet_label(pin.label.to_uppercase())))
     }).collect()
 }
 
 /// Capture the actual surface on right-click. A replacement in the same slot
 /// must never inherit a pending confirmation.
 pub(super) struct Target {
+    pub commands: Vec<app_menu::Command>,
     pub app: String,
     pub surface: Option<WlSurface>,
     pub confirm: bool,
@@ -114,6 +115,109 @@ pub(super) fn header_menu_y(click: i32, height: i32, top: i32, bottom: i32) -> i
     y.clamp(top, top.max(bottom - height))
 }
 
+pub(super) fn title_anchor(x: i32, y: i32, height: i32) -> (i32, i32) {
+    // Leave the outer frame visible and cover the title's bottom hairline.
+    (x + (height - TITLE).max(0), y + height - 1)
+}
+
+pub(super) fn title_marks(d: &Desk) -> Option<(u32, border::Border, u16, border::Corners)> {
+    let surface = d.panel_target.as_ref()?.surface.as_ref()?;
+    Some(d.frames.get(&surface.id())?.marks.as_ref()?.1)
+}
+
+// Start at the title gradient's final shade and the header divider's ink.
+// Fade both into the menu over one row, before painting icons and text.
+fn blend_title_join(cv: &mut Cv, scale: f32, p: &Palette, line: u32) {
+    let depth = (MENU_ROW as f32 * scale).round().max(2.) as usize;
+    let width = cv.w as usize;
+    let edge = ((MENU_W - 1) as f32 * scale).round() as usize;
+    for (y, row) in cv.px.chunks_exact_mut(width).take(depth).enumerate() {
+        let t = (255 * y / (depth - 1)) as u32;
+        let ink = 0xff000000 | palette::mix(p.line, line, t);
+        let threshold = (16 * y + depth / 2) / (depth - 1);
+        for (x, pixel) in row.iter_mut().enumerate() {
+            *pixel = if x >= edge {
+                ink
+            } else if BAYER[y % 4][x % 4] < threshold {
+                p.panel
+            } else {
+                shade(p.panel, -3)
+            };
+        }
+    }
+}
+
+// Continue the title surface inside the existing focus outline. Only the
+// exposed edges need a rule when the menu is attached to the frame.
+fn title_menu(d: &Desk, p: &Palette, s: f32, sections: &[(&str, Vec<(String, bool, Act)>)], hover: Option<Act>, screen: ctl::Rect) -> (Cv, i32, Vec<Zone>) {
+    let rows = sections.iter().map(|(_, rows)| rows.len()).sum::<usize>() as i32;
+    let h = 12 + MENU_ROW * rows + 9 * (sections.len() as i32 - 1).max(0);
+    let mut cv = Cv::themed(MENU_W, h, s, p);
+    let w = MENU_W as f32;
+    let anchor = d.menu_at;
+    let attached = title_position(anchor, screen, MENU_W, h) == anchor;
+    let top = if attached { -6. } else { 0. };
+    cv.rrect(0., top, w, h as f32 - top, 6., p.panel);
+    let line = title_marks(d).map_or(p.line, |(accent, border, phase, _)| {
+        // The first pixel is the frame's top-left hue, premultiplied by its opacity.
+        let ink = border.strip(0, 0, 2, 1, 1., accent, phase).px[0];
+        0xff000000 | ((ink & 0xffffff) + palette::mix(p.line, 0, ink >> 24))
+    });
+    cv.ring(0., top, w, h as f32 - top, 6., line);
+    if attached {
+        cv.fill(0., 0., 7., h as f32 - 1., p.panel);
+        cv.hline(0., h as f32 - 1., 7., line);
+        blend_title_join(&mut cv, s, p, line);
+    }
+    let mut zones = Vec::new();
+    let mut y = 6.;
+    for (k, (_, items)) in sections.iter().enumerate() {
+        if k > 0 {
+            cv.hline(13., y + 4., w - 26., p.line);
+            y += 9.;
+        }
+        for (name, _, act) in items {
+            let hot = hover == Some(*act);
+            let row = MENU_ROW as f32;
+            if hot { cv.rrect(6., y, w - 12., row, 4., p.raise); }
+            let c = if hot { p.acc } else { p.dim };
+            let mid = y + row / 2.;
+            match *act {
+                Act::PinDock(pin) => playtronics_glyph(&mut cv, Act::Pin, 10., y + 6., c, !pin, 0, false),
+                Act::AppCommand(cmd) if matches!(cmd.code(), b's' | b'p') => {
+                    for (dy, x) in [(-4., 21.), (0., 15.), (4., 19.)] {
+                        cv.hline(12., mid + dy, 13., c);
+                        cv.rrect(x - 1.5, mid + dy - 1., 3., 3., 1., c);
+                    }
+                }
+                Act::AppCommand(cmd) if cmd.code() == b't' => {
+                    cv.hline(12., mid, 13., c);
+                    cv.vline(18., mid - 6., 13., c);
+                }
+                Act::AppCommand(_) | Act::MovePanel(_) => {
+                    cv.ring(12., mid - 5., 13., 11., 2., c);
+                    match *act {
+                        Act::MovePanel(Some(edge)) => cv.fill(if edge == Edge::Left { 13. } else { 21. }, mid - 4., 3., 9., c),
+                        _ => cv.vline(18., mid - 4., 9., c),
+                    }
+                }
+                _ => {}
+            }
+            let text = fit(Font::Sans, 13., s, name, w - 48.);
+            cv.text(Font::Sans, 13., 36., y + 18.5, &text, p.fg);
+            zones.push(((1., y, w - 2., row), *act));
+            y += row;
+        }
+    }
+    (cv, h, zones)
+}
+
+pub(super) fn title_position((x, y): (i32, i32), (sx, sy, sw, sh): ctl::Rect, w: i32, h: i32) -> (i32, i32) {
+    let top = sy + BAR;
+    let y = if y + h <= sy + sh { y } else { y - TITLE - h };
+    (x.clamp(sx, sx + (sw - w).max(0)), y.clamp(top, top.max(sy + sh - h)))
+}
+
 pub(super) fn menu(d: &Desk, screens: &[Monitor], palette: &Palette, source: Source, scale: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
     if matches!(source, Source::Rail(_)) {
         if let Some(picker) = &d.badges.edit {
@@ -123,7 +227,12 @@ pub(super) fn menu(d: &Desk, screens: &[Monitor], palette: &Palette, source: Sou
     let mut sections = Vec::new();
     if let (Source::Title(_) | Source::Window(_) | Source::Pin(_) | Source::Program(_), Some(target)) = (source, &d.panel_target) {
         if let Some(error) = &target.error {
-            return draw_menu(palette, scale, super::MENU_W, &[("DOCK", vec![(error.clone(), false, Act::DismissPanel)])], hover, None);
+            return draw_menu(palette, scale, super::MENU_W, &[("APPLICATION", vec![(error.clone(), false, Act::DismissPanel)])], hover, None);
+        }
+        if matches!(source, Source::Title(_)) && !target.commands.is_empty() {
+            sections.push(("", target.commands.iter().map(|&cmd| {
+                (cmd.label().into(), false, Act::AppCommand(cmd))
+            }).collect()));
         }
         let pinned = d.shortcuts.iter().any(|s| s.app.eq_ignore_ascii_case(&target.app) && s.visible(&d.docks));
         let label = if pinned { "Unpin from dock" } else { "Pin to dock" };
@@ -200,6 +309,9 @@ pub(super) fn menu(d: &Desk, screens: &[Monitor], palette: &Palette, source: Sou
             sections.push(("APPLICATION", vec![(format!("Force quit {}…", target.app), false, Act::ForcePanel(false))]));
         }
     }
+    if matches!(source, Source::Title(_)) {
+        return title_menu(d, palette, scale, &sections, hover, screens[d.menu_output].rect);
+    }
     draw_menu(palette, scale, super::MENU_W, &sections, hover, None)
 }
 
@@ -265,6 +377,16 @@ pub(super) fn move_to(state: &mut State, edge: Option<Edge>, output: Option<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_menu_joins_the_frame_and_stays_on_screen() {
+        let screen = (-1280, 0, 1280, 800);
+        let anchor = title_anchor(-1100, 80, TITLE + 1);
+        assert_eq!(anchor, (-1099, 116));
+        assert_eq!(title_position(anchor, screen, 232, 198), anchor);
+        assert_eq!(title_anchor(0, 40, TITLE), (0, 75));
+        assert_eq!(title_position((-100, 760), screen, 232, 198), (-232, 526));
+    }
 
     #[test]
     fn header_menu_opens_below_the_pointer_or_flips_at_the_bottom() {

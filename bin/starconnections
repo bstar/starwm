@@ -138,7 +138,7 @@ class Agent(dbus.service.Object):
 class Manager:
     def __init__(self, app, tab, accent):
         self.window = Gtk.ApplicationWindow(
-            application=app, title="STAR/WM · Connections"
+            application=app, title="star/WM · Connections"
         )
         self.window.set_default_size(510, 540)
         css = Gtk.CssProvider()

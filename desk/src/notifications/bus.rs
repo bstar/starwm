@@ -55,10 +55,11 @@ impl Service {
             .sender()
             .ok_or_else(|| zbus::fdo::Error::Failed("missing sender".into()))?
             .to_string();
-        let id = if replaces_id != 0 {
+        // Reserve the high IDs for local panel activity.
+        let id = if replaces_id != 0 && replaces_id < 0x8000_0000 {
             replaces_id
         } else {
-            self.next = self.next.wrapping_add(1).max(1);
+            self.next = (self.next.wrapping_add(1) & 0x7fff_ffff).max(1);
             self.next
         };
         let urgency = hints.get("urgency").and_then(|v| u8::try_from(v).ok()).unwrap_or(1);
@@ -80,7 +81,12 @@ impl Service {
             .and_then(|v| <&str>::try_from(v).ok())
             .map(|s| clean(s, 128))
             .unwrap_or_default();
+        let image = hints.get("image-data").or_else(|| hints.get("image_data"))
+            .and_then(|v| v.try_clone().ok())
+            .and_then(|v| afterglow::ImageData::try_from(v).ok())
+            .and_then(afterglow::Cover::new);
         let note = Note {
+            image,
             id,
             sender,
             desktop,

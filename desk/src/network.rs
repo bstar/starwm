@@ -1,10 +1,12 @@
 //! Playtronics connectivity flyout. Only query services while the menu is visible.
 use super::*;
+use std::net::Ipv4Addr;
 use std::process::{Child, Command, Stdio};
 
 pub const WIDTH: i32 = 352;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Control {
+    CopyIp(Ipv4Addr),
     Wired,
     Connect,
     Profiles,
@@ -27,13 +29,18 @@ impl Control {
 
 // Keep device names out of command arguments and bound stdout below pipe capacity.
 const STATUS: &str = r#"
-nmcli -t -e no -f TYPE,STATE,CONNECTION device status | awk -F: '
+{
+  ip -o -4 address show up scope global | awk '{split($4,a,"/"); sub(/@.*/,"",$2); print "ip:" $2 ":" a[1]}'
+  nmcli -t -e no -f TYPE,DEVICE,STATE,CONNECTION device status
+} | awk -F: '
+  $1=="ip" && !addr[$2] { addr[$2]=$3; next }
   $1=="ethernet" || $1=="wifi" {
-    if (!seen[$1]++ || $2 ~ /^connected/) {
-      type=$1; state=$2; sub(/^[^:]*:[^:]*:/,"")
+    if (!seen[$1]++ || $3 ~ /^connected/) {
+      type=$1; dev=$2; state=$3; sub(/^[^:]*:[^:]*:[^:]*:/,"")
       label[type]=(state ~ /^connected/ ? "Connected · " substr($0,1,96) : state)
+      ip[type]=(state ~ /^connected/ ? addr[dev] : "")
     }
-  } END { print label["ethernet"]; print label["wifi"] }'
+  } END { print label["ethernet"]; print label["wifi"]; print ip["ethernet"]; print ip["wifi"] }'
 nmcli -t -f WIFI radio || echo unknown
 bluetoothctl show | awk '/Powered:/ {power=$2} END {print power}'
 bluetoothctl devices Connected | awk '/^Device / {n++} END {print n+0}'
@@ -43,6 +50,8 @@ pub struct Network {
     child: Option<Child>,
     last: Option<Instant>,
     values: Vec<String>,
+    copy: Option<(Ipv4Addr, Child)>,
+    notice: Option<(Ipv4Addr, bool, Instant)>,
     pending: Option<Control>,
     changing: bool,
     error: bool,
@@ -50,7 +59,11 @@ pub struct Network {
 }
 impl Drop for Network {
     fn drop(&mut self) {
-        if let Some(c) = &mut self.child {
+        for c in self
+            .child
+            .iter_mut()
+            .chain(self.copy.iter_mut().map(|(_, c)| c))
+        {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -88,7 +101,47 @@ impl Network {
         }
         self.revision += 1;
     }
+    fn address(&self, row: usize) -> Option<Ipv4Addr> {
+        if row > 1 || (row == 1 && self.value(4) == "disabled") {
+            return None;
+        }
+        self.value(row + 2).parse().ok()
+    }
+    pub fn copy_ip(&mut self, ip: Ipv4Addr, display: &str) {
+        if self.copy.is_some() || !(0..2).any(|i| self.address(i) == Some(ip)) {
+            return;
+        }
+        self.notice = None;
+        match Command::new("wl-copy")
+            .args(["--type", "text/plain;charset=utf-8", "--", &ip.to_string()])
+            .env("WAYLAND_DISPLAY", display)
+            .env_remove("WAYLAND_SOCKET")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => self.copy = Some((ip, child)),
+            Err(_) => self.notice = Some((ip, false, Instant::now())),
+        }
+        self.revision += 1;
+    }
     pub fn poll(&mut self, visible: bool) -> bool {
+        if let Some((ip, child)) = &mut self.copy {
+            if let Some(result) = child.try_wait().transpose() {
+                self.notice = Some((*ip, result.is_ok_and(|s| s.success()), Instant::now()));
+                self.copy = None;
+                self.revision += 1;
+                return true;
+            }
+        }
+        if self
+            .notice
+            .is_some_and(|(_, _, t)| t.elapsed() > Duration::from_secs(2))
+        {
+            self.notice = None;
+            self.revision += 1;
+            return true;
+        }
         if let Some(child) = &mut self.child {
             if matches!(child.try_wait(), Ok(None)) {
                 return false;
@@ -154,11 +207,11 @@ pub fn bar(cv: &mut Cv, p: &Palette, right: f32, hover: bool, zones: &mut Vec<Zo
     x
 }
 pub fn details(n: &Network, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32, Vec<Zone>) {
-    let h = 278;
+    let h = 278 + 32 * (0..2).filter(|&i| n.address(i).is_some()).count() as i32;
     let mut cv = Cv::themed(WIDTH, h, s, p);
     let mut zones = vec![];
-    cv.rrect(0., 0., 352., 278., 7., p.panel);
-    cv.ring(0., 0., 352., 278., 7., p.line);
+    cv.rrect(0., 0., 352., h as f32, 7., p.panel);
+    cv.ring(0., 0., 352., h as f32, 7., p.line);
     cv.text(Font::MonoMedium, 12., 16., 25., "CONNECTIONS", p.acc);
     if n.changing || n.error || n.values.is_empty() {
         let label = if n.changing {
@@ -172,21 +225,22 @@ pub fn details(n: &Network, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32
         };
         cv.text_right(Font::Mono, 11., 336., 25., label, p.peach());
     }
-    let wifi = match n.value(2) {
+    let wifi = match n.value(4) {
         "enabled" => Some(true),
         "disabled" => Some(false),
         _ => None,
     };
-    let bt = match n.value(3) {
+    let bt = match n.value(5) {
         "yes" => Some(true),
         "no" => Some(false),
         _ => None,
     };
     let devices = match bt {
-        Some(true) => format!("{} connected", n.value(4)),
+        Some(true) => format!("{} connected", n.value(6)),
         Some(false) => "Off".into(),
         None => "Unavailable".into(),
     };
+    let mut y = 40.;
     for (i, (name, status, color, action, power)) in [
         ("Ethernet", n.value(0), p.mint(), Wired, None),
         (
@@ -205,7 +259,6 @@ pub fn details(n: &Network, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32
     .into_iter()
     .enumerate()
     {
-        let y = 40. + i as f32 * 62.;
         cv.hline(14., y, 324., p.line);
         let act = Act::Connection(action);
         let w = if power.is_some() { 270. } else { 336. };
@@ -242,21 +295,39 @@ pub fn details(n: &Network, p: &Palette, s: f32, hover: Option<Act>) -> (Cv, i32
                 zones.push(((284., y + 6., 60., 50.), toggle));
             }
         }
+        y += 62.;
+        if let Some(ip) = n.address(i) {
+            let copy = Act::Connection(CopyIp(ip));
+            if hover == Some(copy) {
+                cv.rrect(8., y - 6., 336., 32., 4., p.raise);
+            }
+            cv.text(Font::Mono, 11., 30., y + 14., "IPv4", p.dim);
+            cv.text(Font::MonoMedium, 13., 74., y + 14., &ip.to_string(), p.fg);
+            let label = match n.notice {
+                Some((addr, true, _)) if addr == ip => "Copied",
+                Some((addr, false, _)) if addr == ip => "Copy failed",
+                _ if n.copy.as_ref().is_some_and(|(addr, _)| *addr == ip) => "Copying…",
+                _ => "Copy IP",
+            };
+            cv.text_right(Font::SansMedium, 12., 332., y + 14., label, color);
+            zones.push(((8., y - 6., 336., 32.), copy));
+            y += 32.;
+        }
     }
-    cv.hline(14., 226., 324., p.line);
+    cv.hline(14., y, 324., p.line);
     let edit = Act::Connection(Profiles);
     if hover == Some(edit) {
-        cv.rrect(8., 232., 336., 38., 4., p.raise);
+        cv.rrect(8., y + 6., 336., 38., 4., p.raise);
     }
     cv.text(
         Font::SansMedium,
         13.,
         16.,
-        256.,
+        y + 30.,
         "Edit network profiles",
         p.acc,
     );
-    zones.push(((8., 232., 336., 38.), edit));
+    zones.push(((8., y + 6., 336., 38.), edit));
     (cv, h, zones)
 }
 
@@ -266,7 +337,7 @@ mod tests {
     #[test]
     fn radio_switches_are_separate_from_management_actions() {
         let mut state = Network::default();
-        state.values = ["connected", "unavailable", "disabled", "yes", "2"]
+        state.values = ["connected", "unavailable", "", "", "disabled", "yes", "2"]
             .map(String::from)
             .into();
         for scale in [1., 2.] {
@@ -282,6 +353,42 @@ mod tests {
                 assert_eq!(zone_at(&zones, x, y), Some(Act::Connection(control)));
             }
         }
+    }
+    #[test]
+    fn addresses_have_separate_copy_targets() {
+        let mut n = Network::default();
+        n.values = [
+            "Connected",
+            "Connected",
+            "192.168.1.3",
+            "10.0.0.2",
+            "enabled",
+            "yes",
+            "1",
+        ]
+        .map(String::from)
+        .into();
+        for scale in [1., 1.25, 2.] {
+            let (_, h, zones) = details(&n, &palette::PALETTES[0], scale, None);
+            assert_eq!(h, 342);
+            for (row, y) in [(0, 112.), (1, 206.)] {
+                for x in [91., 310.] {
+                    assert_eq!(
+                        zone_at(&zones, x, y),
+                        Some(Act::Connection(CopyIp(n.address(row).unwrap())))
+                    );
+                }
+            }
+            assert_eq!(
+                zone_at(&zones, 310., 165.),
+                Some(Act::Connection(Wifi(false)))
+            );
+            assert_eq!(zone_at(&zones, 50., 314.), Some(Act::Connection(Profiles)));
+        }
+        n.values[2] = "invalid".into();
+        n.values[4] = "disabled".into();
+        assert_eq!(n.address(0), None);
+        assert_eq!(n.address(1), None);
     }
     #[test]
     fn unavailable_radios_have_no_power_action() {

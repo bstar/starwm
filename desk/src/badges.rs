@@ -36,7 +36,7 @@ fn suggested(app: &str) -> usize {
     let id = match key.trim_end_matches(".desktop") {
         "startwitter" | "twitter" => "brand-x",
         "whatsapp" => "brand-whatsapp",
-        "applemusic" => "music",
+        "applemusic" => "apple-music-note",
         "legcord" | "discord" => "brand-discord",
         "chromium" => "brand-chrome",
         "messages" => "starmessages",
@@ -126,7 +126,7 @@ impl Library {
     }
     pub(super) fn get(&self, app: &str) -> Option<Badge> {
         self.saved.get(app).copied().or_else(|| {
-            (app == "applemusic").then(|| Badge(suggested(app), 0xff7189))
+            (app == "applemusic").then(|| Badge(suggested(app), 0xffffff))
         })
     }
     fn save(&mut self, app: &str, badge: Option<Badge>) -> std::io::Result<()> {

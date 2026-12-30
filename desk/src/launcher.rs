@@ -126,7 +126,10 @@ pub fn parse_desktop(id: &str, text: &str) -> Option<App> {
         return None;
     }
     let exec = clean_exec(f.get("Exec")?);
-    let name = f.get("Name")?.to_string();
+    let name = match (id, *f.get("Name")?) {
+        ("starmail" | "starmail.desktop", "Mail") => "star/MAIL".into(),
+        (_, name) => crate::fleet_label(name.to_string()),
+    };
     if exec.is_empty() || name.is_empty() {
         return None;
     }
@@ -178,7 +181,7 @@ pub fn programs() -> Vec<App> {
         for (app, command) in super::viewer_apps() {
             let id = app.binary.to_string();
             seen.insert(id.clone(), Some(App {
-                id, startup_class: String::new(), name: format!("STAR/{}", app.label), generic: app.description.into(),
+                id, startup_class: String::new(), name: format!("star/{}", app.label.to_ascii_uppercase()), generic: app.description.into(),
                 keywords: app.binary.into(), exec: command.into(), terminal: false, tag: "APP",
             }));
         }

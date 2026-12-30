@@ -1,5 +1,5 @@
 pub const PAGES: &[(&str,&str,&str,&[(&str,&str)])] = &[
-("Desktop", "Appearance", "fireflies color mode image wallpaper retro Accent color Theme Desktop pattern Fireflies Border style Border opacity Astronomy Tahiti wallpaper cursor pointer", &[("Fireflies","on"),("Border style","Solid"),("Border opacity","40%")]),
+("Desktop", "Appearance", "screensaver screen saver idle timeout background anagram animated fireflies color mode image wallpaper retro Accent color Theme Desktop pattern Fireflies Border style Border opacity Astronomy Tahiti wallpaper cursor pointer", &[("Fireflies","on"),("Border style","Solid"),("Border opacity","40%")]),
 ("Desktop", "Panels & dock", "Expanded dock Left panel Right panel Tab animation Icon magnification", &[("Expanded dock","on"),("Tab animation","Glide"),("Icon magnification","on")]),
 ("Desktop", "Windows", "border opacity rainbow cycle Focus follows pointer Rounded corners Title bar buttons Restore layout Launch indicators", &[("Focus follows pointer","off"),("Rounded corners","on"),("Title bar buttons","Viewfinder"),("Restore layout","on"),("Launch indicators","on")]),
 ("Desktop", "Workspaces", "Workspace count Independent displays Switch animation Show workspace number", &[("Workspace count","10"),("Independent displays","on"),("Switch animation","Slide"),("Show workspace number","on")]),
@@ -15,7 +15,7 @@ pub const PAGES: &[(&str,&str,&str,&[(&str,&str)])] = &[
 ("Personal", "Time & language", "Clock Time zone Automatic time Language Week starts", &[("Time zone","New York"),("Automatic time","on"),("Language","English"),("Week starts","Sunday")]),
 ("Personal", "Accessibility", "Text size High contrast Reduce motion Screen reader Sticky keys", &[("Text size","Normal"),("High contrast","off"),("Reduce motion","off"),("Screen reader","off"),("Sticky keys","off")]),
 ("Personal", "Accounts", "Profile Automatic login Guest access Avatar", &[("Profile","Personal"),("Automatic login","off"),("Guest access","off"),("Avatar","Ribbon")]),
-("Software", "Applications", "Browser Files Terminal Music Reopen applications", &[("Browser","Chromium"),("Files","STAR/Fold"),("Terminal","STAR/Port"),("Music","STAR/Amp"),("Reopen applications","on")]),
+("Software", "Applications", "Browser Files Terminal Music Reopen applications", &[("Browser","Chromium"),("Files","star/FOLD"),("Terminal","star/PORT"),("Music","star/AMP"),("Reopen applications","on")]),
 ("Software", "STAR Extensions", "Mail Weather Campfire Messages Community catalog", &[("Community catalog","off")]),
 ("Software", "Gaming", "Performance mode Variable refresh Game overlay Controller support", &[("Performance mode","Balanced"),("Variable refresh","on"),("Game overlay","off"),("Controller support","on")]),
 ("Software", "Developer", "Development override Live desktop reload Terminal persistence Developer tools Log level", &[("Development override","on"),("Live desktop reload","on"),("Terminal persistence","on"),("Developer tools","on"),("Log level","Errors")]),
@@ -23,4 +23,5 @@ pub const PAGES: &[(&str,&str,&str,&[(&str,&str)])] = &[
 ("System", "Power", "Power profile Sleep after Dim display Energy saver", &[("Power profile","Balanced"),("Sleep after","30 minutes"),("Dim display","on"),("Energy saver","off")]),
 ("System", "Storage", "Temporary files Keep generations Low space alerts Trash cleanup", &[("Temporary files","30 days"),("Keep generations","5"),("Low space alerts","on"),("Trash cleanup","off")]),
 ("System", "Backup & recovery", "Automatic backups Frequency Session checkpoints Restore browser tabs Keep snapshots", &[("Automatic backups","on"),("Frequency","Daily"),("Session checkpoints","on"),("Restore browser tabs","on"),("Keep snapshots","14 days")]),
+("Experiments", "Sidebar glass", "Frosted glass blur tint grain opacity presets", &[]),
 ];

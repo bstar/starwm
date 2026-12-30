@@ -323,7 +323,37 @@ pub fn autostart(socket: &str, x_display: Option<&str>) {
     }
 }
 
+// Desktop layers, Wayland clients and DRM share this process's descriptor table.
+fn descriptor_budget(soft: libc::rlim_t, hard: libc::rlim_t) -> libc::rlim_t {
+    soft.max(hard.min(65_536))
+}
+
+fn raise_descriptor_limit() {
+    let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) } != 0 {
+        log(format!("cannot read descriptor limit: {}", std::io::Error::last_os_error()));
+        return;
+    }
+    let target = descriptor_budget(r.rlim_cur, r.rlim_max);
+    if target > r.rlim_cur {
+        r.rlim_cur = target;
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &r) } != 0 {
+            log(format!("cannot raise descriptor limit: {}", std::io::Error::last_os_error()));
+            return;
+        }
+    }
+    log(format!("descriptor limit {target} (hard {})", r.rlim_max));
+}
+
+#[test]
+fn descriptor_budget_respects_existing_limits() {
+    assert_eq!(descriptor_budget(1024, 524288), 65536);
+    assert_eq!(descriptor_budget(1024, 4096), 4096);
+    assert_eq!(descriptor_budget(131072, 524288), 131072);
+}
+
 pub fn run(args: &[String]) -> Res<()> {
+    raise_descriptor_limit();
     // Establish one theme before starting the desktop, Xwayland or any services.
     let (theme, size) = crate::cursors::settings();
     std::env::set_var("XCURSOR_THEME", theme);

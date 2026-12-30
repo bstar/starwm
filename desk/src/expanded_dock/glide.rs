@@ -587,9 +587,9 @@ mod tests {
     fn wash_centers_on_the_text_in_both_dock_modes() {
         for scale in [1., 1.25, 1.5, 2.] {
             for (cell, h, offset) in [
-                (159., HEIGHT, 13.),
-                (138., DOCK, 13.),
-                (74., HEIGHT, 13.),
+                (159., HEIGHT, 11.5),
+                (138., DOCK, 11.5),
+                (74., HEIGHT, 11.5),
                 (40., DOCK, 0.),
             ] {
                 let mut cv = Cv::new(200, h, scale);

@@ -3,12 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: https:; frame-src 'self' about:; font-src data:; form-action 'none'; base-uri 'none'">
-<title>Mail</title>
+<title>star/MAIL</title>
 <style>/* panel.css */</style>
 </head>
 <body>
 <header class="top">
-  <button id="home" title="Inbox" data-icon="mail">Mail</button>
+  <button id="home" title="Inbox" aria-label="star/MAIL inbox"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" style="stroke:none" aria-hidden="true">
+  <path fill="#40eee0" d="M1 10L23 2L15 22L11 15L19 6L8 13Z"/>
+  <path fill="#9152dc" d="M8 13L19 6L11 15L8 20Z"/>
+  <path fill="#ff7a1a" d="M1 17L6 15L5 20L0 22Z"/>
+</svg>star/MAIL</button>
   <form id="search"><span data-icon="search"></span><input type="search" id="query" placeholder="Search Gmail" aria-label="Search Gmail"><kbd>Ctrl K</kbd></form>
   <button id="refresh" title="Refresh Gmail" data-icon="refresh"></button>
   <button id="write" class="primary" data-icon="write">Write</button>
@@ -31,7 +35,7 @@
 <dialog id="senderPhoto" aria-labelledby="photoTitle">
   <div class="actions"><h2 id="photoTitle">Sender photo</h2><button id="cancelPhoto" aria-label="Cancel" data-icon="close"></button></div>
   <p id="photoAddress"></p>
-  <p>This photo appears only in Mail on this device.</p>
+  <p>This photo appears only in star/MAIL on this device.</p>
   <div class="actions"><button id="resetPhoto">Use default</button><button id="choosePhoto" class="primary">Choose photo…</button></div>
 </dialog>
 <dialog id="login">
@@ -40,7 +44,7 @@
     <p id="loginHelp"></p>
     <input type="email" id="address" placeholder="Gmail address" required autocomplete="off" aria-label="Gmail address">
     <input type="password" id="password" placeholder="Google app password" required autocomplete="off" aria-label="Google app password">
-    <p>Use a <a href="https://myaccount.google.com/apppasswords">Google app password</a>. Mail saves it in your desktop keyring.</p>
+    <p>Use a <a href="https://myaccount.google.com/apppasswords">Google app password</a>. star/MAIL saves it in your desktop keyring.</p>
     <div class="actions"><button type="button" id="retry">Retry saved account</button><button class="primary">Connect</button></div>
   </form>
 </dialog>

@@ -7,7 +7,7 @@ const TOGGLE_WIDTH: i32 = 48;
 const DIVIDER_WIDTH: i32 = 18;
 const TAB_WIDTH: i32 = 138;
 const LABEL_WIDTH: f32 = 74.;
-const ICON_AND_GAP: f32 = 26.;
+const ICON_AND_GAP: f32 = 23.;
 const TAB_PADDING: f32 = 11.;
 
 fn title_room(cell: f32) -> f32 {
@@ -76,6 +76,19 @@ mod symbols;
 pub(super) use glide::{Highlights, Magnifier};
 use symbols::Symbol;
 
+pub(super) fn branded_icon(cv: &mut Cv, app: &str, cx: f32, cy: f32) -> bool {
+    let symbol = match app {
+        "port" => Symbol::Port,
+        "mind" => Symbol::Mind,
+        _ => Symbol::identify(app).0,
+    };
+    if !matches!(symbol, Symbol::Flux | Symbol::Port | Symbol::Fold | Symbol::Mind | Symbol::Music | Symbol::Admin) {
+        return false;
+    }
+    symbol.paint(cv, cx, cy, 19., 0);
+    true
+}
+
 pub(super) fn mail_icon(cv: &mut Cv, cx: f32, cy: f32, ink: u32) {
     Symbol::Mail.paint(cv, cx, cy, 20., ink);
 }
@@ -96,21 +109,34 @@ pub(super) fn pin_icons(shortcuts: &[pins::Shortcut], docks: &[ctl::Dock]) -> Pi
         if Symbol::identify(label).0 != Symbol::Other || icons.contains_key(&label.to_uppercase()) {
             continue;
         }
-        let installed = apps.get_or_insert_with(starwm::apps::load_apps);
-        let id = app.trim_end_matches(".desktop");
-        let entry = installed
-            .iter()
-            .find(|a| a.id.eq_ignore_ascii_case(id))
-            .or_else(|| {
-                installed
-                    .iter()
-                    .find(|a| a.wm_class.eq_ignore_ascii_case(id))
-            });
-        if let Some(icon) = entry.and_then(|a| starwm::apps::theme_icon(&a.icon, 48)) {
+        if let Some(icon) = desktop_icon(app, &mut apps) {
             icons.insert(label.to_uppercase(), icon);
         }
     }
     icons
+}
+
+fn desktop_icon(app: &str, apps: &mut Option<Vec<starwm::apps::App>>) -> Option<starwm::canvas::Image> {
+    let installed = apps.get_or_insert_with(starwm::apps::load_apps);
+    let id = app.trim_end_matches(".desktop");
+    let entry = installed.iter().find(|a| a.id.eq_ignore_ascii_case(id))
+        .or_else(|| installed.iter().find(|a| a.wm_class.eq_ignore_ascii_case(id)))?;
+    starwm::apps::theme_icon(&entry.icon, 48)
+}
+
+// Resolve third-party icons once per app, including misses. Native symbols
+// never need a desktop-file scan, even on the first frame.
+#[derive(Default)]
+pub(super) struct TitleIcons {
+    apps: Option<Vec<starwm::apps::App>>,
+    images: HashMap<String, Option<starwm::canvas::Image>>,
+}
+
+impl TitleIcons {
+    pub(super) fn get(&mut self, app: &str) -> Option<&starwm::canvas::Image> {
+        if app.is_empty() || Symbol::identify(app).0 != Symbol::Other { return None; }
+        self.images.entry(app.to_owned()).or_insert_with(|| desktop_icon(app, &mut self.apps)).as_ref()
+    }
 }
 
 // Two soft glints travel out from the center. Shade only the background,
@@ -180,7 +206,7 @@ fn reflections(
 }
 
 // All three surfaces share the icon grid and the same resting size.
-fn draw_pin(
+pub(super) fn draw_pin(
     cv: &mut Cv,
     p: &Palette,
     (x, cy, width): (f32, f32, f32),
@@ -275,7 +301,7 @@ impl Footer {
         let mut cv = Cv::themed(self.width, self.height, scale, p);
         let mut zones = Vec::new();
         if self.height == RAIL_STRIP {
-            cv.fill(0., h - 3., w, 3., p.acc);
+            // Keep the input surface mapped for hover without painting a handle.
             return (cv, zones);
         }
         cv.px.fill(p.panel);
@@ -661,6 +687,8 @@ mod tests {
                     "starmessages",
                     "starcord",
                     "staramp",
+                    "starmind",
+                    "storage",
                     "starweather",
                     "startwitter",
                     "whatsapp",

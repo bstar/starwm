@@ -1,5 +1,6 @@
-//! Native Wayland settings client. STAR/WM owns animation, framing and placement.
+//! Native Wayland settings client. star/WM owns animation, framing and placement.
 mod displays;
+mod glass;
 mod model;
 mod pages;
 mod paint;
@@ -135,7 +136,7 @@ fn closing_fade() {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|v| v == "--version") {
-        println!("STAR/WM Settings {}", env!("CARGO_PKG_VERSION"));
+        println!("star/WM Settings {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let ui = Ui::new(&args);

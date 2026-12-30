@@ -124,7 +124,7 @@ class Worker:
             return dict(error="Couldn’t complete the request. Refresh and try again.")
         except Exception:
             # Exceptions from parsers and servers can contain private message text.
-            return dict(error="Couldn’t complete this action. Try refreshing Mail.")
+            return dict(error="Couldn’t complete this action. Try refreshing star/MAIL.")
 
 
 class Panel:
@@ -133,7 +133,8 @@ class Panel:
         self.icons = avatars.Soup.Session(timeout=6, max_conns_per_host=4)
         self.queue = queue.Queue()
         self.latest_read = None
-        self.window = Gtk.Window(title="Mail")
+        self.window = Gtk.Window(title="star/MAIL")
+        self.window.set_icon_name("starmail")
         self.window.set_default_size(1040, 840)
         self.window.set_decorated(False)
         self.window.connect("destroy", Gtk.main_quit)
@@ -248,13 +249,13 @@ class Panel:
 
     def deliver(self, payload, count):
         if count is not None:
-            self.window.set_title(f"({count}) Mail" if count else "Mail")
+            self.window.set_title(f"({count}) star/MAIL" if count else "star/MAIL")
         self.view.evaluate_javascript("window.deliver(" + payload + ")", -1, WORLD, None, None, None)
 
 
 def run():
     GLib.set_prgname("starwm.dock.starmail")
     Gdk.set_program_class("starwm.dock.starmail")
-    GLib.set_application_name("Mail")
+    GLib.set_application_name("star/MAIL")
     panel = Panel(Worker())
     Gtk.main()

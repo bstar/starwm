@@ -537,35 +537,24 @@ pub(super) fn bar(
     if hover {
         cv.rrect(x, 3., 136., 30., 5., p.raise)
     }
+    // Fireside, drawn on the same 16px grid as the original panel mark.
+    let (rose, gold, orange) = if p.is_newsprint() {
+        (0xffaf403b, 0xffffbd37, 0xffc74a08)
+    } else {
+        (0xffff96b8, 0xffffe39a, 0xffff7a1a)
+    };
     let flame = [
-        (7., 0.),
-        (12., 5.),
-        (12., 9.),
-        (15., 6.),
-        (15., 12.),
-        (12., 15.),
-        (5., 15.),
-        (1., 12.),
-        (1., 6.),
-        (4., 9.),
-        (7., 5.),
+        (7., 0.), (12., 4.), (12., 6.), (14., 4.), (14., 9.),
+        (11., 11.), (5., 11.), (2., 8.), (2., 4.), (5., 6.),
     ];
-    cv.glyph_outline(
-        x + 13.,
-        10.,
-        &[&flame],
-        if p.is_newsprint() {
-            0xffaf403b
-        } else {
-            0xffff96b8
-        },
-    );
-    cv.glyph_outline(
-        x + 13.,
-        10.,
-        &[&[(8., 7.), (12., 12.), (10., 16.), (6., 16.), (5., 12.)]],
-        0xffffc377,
-    );
+    let core = [(8., 4.), (11., 9.), (8., 12.), (5., 9.)];
+    let logs = [
+        [(1., 10.), (15., 14.), (14., 16.), (1., 12.)],
+        [(1., 14.), (15., 10.), (15., 12.), (2., 16.)],
+    ];
+    cv.glyph_outline(x + 13., 10., &[&flame], rose);
+    cv.glyph_outline(x + 13., 10., &[&core], gold);
+    cv.glyph_outline(x + 13., 10., &[&logs[0], &logs[1]], orange);
     cv.text(Mono, 13., x + 38., 23., "CAMPFIRE", p.fg);
     cv.stroke(
         &[
@@ -711,7 +700,7 @@ fn stipple(out: &mut [u32], width: usize) {
 
 pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
     let folding = d.scrim_start.is_some();
-    let Some(visible) = fold::progress(d) else {
+    let Some(mut visible) = fold::progress(d) else {
         return;
     };
     let r = d.reader.as_mut().unwrap();
@@ -732,8 +721,10 @@ pub(super) fn paint(d: &mut Desk, host: &Host, screens: &[Monitor]) {
         d.launch_zones = zones;
         d.launch_key = key;
     }
-    if folding && r.shade.is_none() && d.scrim_start.is_some() {
-        d.scrim_start = Some(Instant::now());
+    if r.shade.is_none() && !r.fold.closing && d.motion.enabled {
+        if let Some(start) = d.scrim_start {
+            visible = r.fold.visible(start.elapsed().as_secs_f64());
+        }
     }
     let (dots, alpha) = backdrop(r.dots, d.scrim_start.is_some(), visible);
     let shade = (sw, sh - BAR, dots, alpha);

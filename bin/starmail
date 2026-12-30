@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -B
-"""Playtronics Mail, a Gmail reader for the left panel."""
+"""star/MAIL, a Gmail reader for the left panel."""
 import argparse
 import os
 from pathlib import Path
@@ -18,7 +18,7 @@ def main():
         try:
             gmail.check()
         except Exception:
-            sys.exit("Gmail unavailable. Open Mail to check the connection.")
+            sys.exit("Gmail unavailable. Open star/MAIL to check the connection.")
         return
     from panel import run
     run()

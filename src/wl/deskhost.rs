@@ -282,6 +282,14 @@ fn socket() -> Res<UnixStream> {
 /// write out what it says for as long as it goes on. The answer starts
 /// with `+`, or with `-` when it is why not.
 pub fn ask(words: &[String]) -> Res<()> {
+    if words.first().is_some_and(|w| w == "agent") {
+        // Do not guess which logged-in session an agent is controlling.
+        let socket = selected_socket()?;
+        if words.get(1).is_some_and(|w| w == "watch") {
+            socket.set_read_timeout(None).map_err(|e| e.to_string())?;
+        }
+        return exchange(socket, words);
+    }
     exchange(socket()?, words)
 }
 

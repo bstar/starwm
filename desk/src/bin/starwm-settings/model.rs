@@ -1,3 +1,4 @@
+use crate::glass::{self, Glass};
 use crate::{displays::Layout, pages::PAGES, paint::Art};
 use serde_json::Value;
 use std::{
@@ -34,6 +35,7 @@ pub fn list(v: &Value) -> &[Value] {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Nav(usize),
+    Glass(Glass),
     Search,
     Undo,
     Reset,
@@ -52,11 +54,14 @@ pub enum Act {
     Apply,
     Revert,
     Share(usize),
-    Volume(usize),
+    Slide(usize),
 }
 use starkit::{Frame, Panel, Slider, Target};
 type Row = starkit::Row<Act, Cmd>;
 pub struct Ui {
+    pub glass: Glass,
+    pub glass_path: PathBuf,
+    pub glass_undo: Vec<Glass>,
     pub dropdown: bool,
     pub w: i32,
     pub h: i32,
@@ -92,7 +97,7 @@ pub struct Ui {
     pub sharing: bool,
     pub layout: Option<Layout>,
     audio_reset: Vec<Cmd>,
-    pub volume_drag: Option<usize>,
+    pub slider_drag: Option<usize>,
     pub slider: (i32, i32),
 }
 impl Ui {
@@ -109,6 +114,9 @@ impl Ui {
                 .unwrap_or(0)
         };
         let mut ui = Self {
+            glass: Glass::load(),
+            glass_path: Glass::path(),
+            glass_undo: vec![],
             dropdown: flag("--dropdown"),
             w: 980,
             h: 760,
@@ -144,7 +152,7 @@ impl Ui {
             sharing: false,
             layout: None,
             audio_reset: vec![],
-            volume_drag: None,
+            slider_drag: None,
             slider: (0, 0),
         };
         if flag("--pick-image") {
@@ -230,7 +238,7 @@ impl Ui {
         self.panel.content.rows.push(r)
     }
     fn refresh(&mut self) {
-        self.volume_drag = None;
+        self.slider_drag = None;
         self.zones.clear();
         self.frame = Frame::default();
         self.panel.content.rows.clear();
@@ -296,30 +304,58 @@ impl Ui {
             json(&["starwm", "msg", "settings"])
         };
         if self.settings.is_null() {
-            self.message = "STAR/WM settings are unavailable".into()
+            self.message = "star/WM settings are unavailable".into()
         }
         match self.page {
+            glass::PAGE => self.glass_rows(),
             0 => {
-                for (k, label) in [
-                    ("Theme", "Theme"),
-                    ("Desktop pattern", "Desktop pattern"),
-                    ("Accent", "All accents"),
-                    ("Color mode", "Color mode"),
-                    ("Wallpaper", "Wallpaper"),
-                    ("Image placement", "Image placement"),
-                    ("Desktop", "Desktop & retro themes"),
-                    ("Fireflies", "Fireflies"),
-                    ("COLOR", "Firefly colors"),
-                    ("PEAK TINT", "Peak tint"),
-                    ("DENSITY", "Density"),
-                    ("FADE IN + OUT", "Fade in and out"),
-                    ("REST", "Rest"),
-                    ("Fireflies defaults", "Fireflies defaults"),
-                ] {
-                    self.ribbon(k, label)
+                self.ribbon("Theme", "Theme");
+                self.ribbon("Accent", "Accent palette");
+                self.ribbon("Background", "Background");
+                match self.current("Background") {
+                    "Pattern" => {
+                        self.ribbon("Desktop pattern", "Pattern");
+                        self.ribbon("Color mode", "Tint with accent");
+                        self.ribbon("Fireflies", "Fireflies");
+                        if self.current("Fireflies") == "On" {
+                            for (key, label) in [
+                                ("COLOR", "Firefly colors"),
+                                ("PEAK TINT", "Peak tint"),
+                                ("DENSITY", "Density"),
+                                ("FADE IN + OUT", "Fade duration"),
+                                ("REST", "Pause between fades"),
+                                ("Fireflies defaults", "Fireflies defaults"),
+                            ] {
+                                self.ribbon(key, label);
+                            }
+                        }
+                    }
+                    "Image" => {
+                        self.ribbon("Wallpaper", "Wallpaper");
+                        self.ribbon("Image placement", "Image placement");
+                    }
+                    "Anagram" => {
+                        if let Some(row) = self.panel.content.rows.last_mut() {
+                            row.detail = "Animated letters rearrange into new phrases".into();
+                        }
+                    }
+                    _ => {}
                 }
+                self.ribbon("Screensaver", "Screensaver");
+                if let Some(row) = self.panel.content.rows.last_mut() {
+                    row.detail = "All displays · Does not lock the session".into();
+                }
+                if self.current("Screensaver") == "Anagram" {
+                    self.ribbon("Screensaver delay", "Start after inactivity");
+                }
+                self.ribbon("Screensaver preview", "Preview on all displays");
+                let mut row = Row::new("Settings sidebar", "");
+                row.button("Sidebar glass…", Act::Nav(glass::PAGE));
+                self.panel.content.rows.push(row);
+                self.ribbon("Desktop", "Desktop style");
                 for (k, v) in [
                     ("Theme", "Astronomy"),
+                    ("Background", "Pattern"),
                     ("Accent", "Plum"),
                     ("Desktop pattern", "Arcade"),
                 ] {
@@ -622,11 +658,14 @@ impl Ui {
         if x < 0 || y < 0 {
             return;
         }
-        if let Some(i) = self.volume_drag {
+        if let Some(i) = self.slider_drag {
             let row = &mut self.panel.content.rows[i];
             let slider = row.slider.as_mut().unwrap();
             slider.value = slider.value_at(x, [self.slider.0, 0, self.slider.1, 0]);
-            row.value = format!("{}%", slider.value);
+            row.value = format!("{}{}", slider.value, slider.suffix);
+            if self.page == glass::PAGE {
+                self.glass.0[i] = slider.value;
+            }
             self.dirty = true
         }
         if let Some(l) = &mut self.layout {
@@ -637,7 +676,7 @@ impl Ui {
         }
     }
     pub fn scroll(&mut self, val: f64) {
-        if self.confirm || self.volume_drag.is_some() {
+        if self.confirm || self.slider_drag.is_some() {
             return;
         }
         let by = (val * 3.5).round() as i32;
@@ -663,7 +702,7 @@ impl Ui {
     pub fn action(&self, t: Target) -> Act {
         match t {
             Target::Open(i) => Act::Pick(i),
-            Target::Slide(i) => Act::Volume(i),
+            Target::Slide(i) => Act::Slide(i),
             Target::Button(i, j) => self.panel.content.rows[i].buttons[j].1.clone(),
             Target::Select(i, j) => Act::Select(i, j),
         }
@@ -714,6 +753,12 @@ impl Ui {
                     if let Target::Slide(i) = t {
                         let row = &self.panel.content.rows[i];
                         let slider = row.slider.as_ref().unwrap();
+                        if self.page == glass::PAGE {
+                            let mut g = self.glass;
+                            g.0[i] = slider.step(delta);
+                            self.apply_glass(g);
+                            return;
+                        }
                         let mut c = slider.action.clone();
                         let mut old = c.clone();
                         c.push(format!("{}%", slider.step(delta)));
@@ -784,7 +829,11 @@ impl Ui {
         self.dirty = true;
         self.focus = None;
         if !down {
-            if let Some(i) = self.volume_drag.take() {
+            if let Some(i) = self.slider_drag.take() {
+                if self.page == glass::PAGE {
+                    self.save_glass();
+                    return;
+                }
                 let mut c = self.panel.content.rows[i]
                     .slider
                     .as_ref()
@@ -884,6 +933,12 @@ impl Ui {
                 self.popup = Some(i);
                 self.pick_top = 0
             }
+            Act::Glass(g) => self.apply_glass(g),
+            Act::Select(0, j) if self.page == glass::PAGE => {
+                let mut g = self.glass;
+                g.0[0] = j as i32;
+                self.apply_glass(g)
+            }
             Act::Select(i, j) => {
                 let r = &self.panel.content.rows[i];
                 let c = r.options[j].1.clone();
@@ -915,6 +970,17 @@ impl Ui {
                 } else {
                     self.execute(c, None)
                 }
+            }
+            Act::Undo if self.page == glass::PAGE => {
+                if let Some(g) = self.glass_undo.pop() {
+                    self.glass = g;
+                    self.save_glass()
+                }
+            }
+            Act::Reset if self.page == glass::PAGE => self.confirm = true,
+            Act::Confirm if self.page == glass::PAGE => {
+                self.confirm = false;
+                self.apply_glass(Glass::default())
             }
             Act::Undo => {
                 if let Some(i) = self.undo.iter().rposition(|v| v.0 == self.page) {
@@ -978,7 +1044,7 @@ impl Ui {
                 };
                 self.refresh()
             }
-            Act::Volume(i) => {
+            Act::Slide(i) => {
                 let Some(n) = self
                     .frame
                     .nodes
@@ -988,6 +1054,12 @@ impl Ui {
                     return;
                 };
                 self.slider = (n.rect[0] + 6, n.rect[2] - 12);
+                if self.page == glass::PAGE {
+                    self.glass_undo.push(self.glass);
+                    self.slider_drag = Some(i);
+                    self.motion(self.x, self.y);
+                    return;
+                }
                 let mut undo = self.panel.content.rows[i]
                     .slider
                     .as_ref()
@@ -996,7 +1068,7 @@ impl Ui {
                     .clone();
                 undo.push(self.panel.content.rows[i].value.clone());
                 self.track_sound(undo);
-                self.volume_drag = Some(i);
+                self.slider_drag = Some(i);
                 self.motion(self.x, self.y)
             }
         }
@@ -1014,6 +1086,56 @@ mod tests {
         ui.render();
         ui.key(1, String::new());
         assert!(ui.done);
+    }
+    #[test]
+    fn glass_controls_preview_then_commit() {
+        let root = std::env::temp_dir().join(format!("glass-check-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut ui = Ui::new(&cmd(&["--sharing", "Test"]));
+        ui.sharing = false;
+        ui.page = glass::PAGE;
+        ui.glass_path = root.join("sidebar-glass.json");
+        ui.glass = Glass::default();
+        ui.glass_rows();
+        let old = ui.render();
+        ui.act(Act::Select(0, 1));
+        let preview = ui.render();
+        let rail = |c: &starwm_desk::draw::Cv| {
+            c.px.chunks_exact(c.w as usize)
+                .skip(48)
+                .flat_map(|r| r[..252].iter().copied())
+                .collect::<Vec<_>>()
+        };
+        assert!(rail(&old) != rail(&preview));
+        assert_eq!(
+            std::fs::metadata(root.join("sidebar-glass-v1.rgb"))
+                .unwrap()
+                .len(),
+            (glass::W * glass::H * 6) as u64
+        );
+        let [x, y, w, _] = ui
+            .frame
+            .nodes
+            .iter()
+            .find(|n| n.target == Some(Target::Slide(1)))
+            .unwrap()
+            .rect;
+        ui.motion(x + w - 6, y + 10);
+        ui.click(true);
+        assert_eq!(ui.glass.0[1], 16);
+        ui.click(false);
+        assert_eq!(
+            std::fs::read_to_string(&ui.glass_path).unwrap(),
+            "[1,16,58,45,18]"
+        );
+        ui.act(Act::Undo);
+        assert_eq!(ui.glass, glass::PRESETS[0].1);
+        ui.act(Act::Reset);
+        assert!(ui.confirm);
+        ui.act(Act::Confirm);
+        assert!(!ui.glass.enabled());
+        assert!(rail(&ui.render()) == rail(&old));
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn navigation_and_disabled_previews() {
@@ -1042,7 +1164,7 @@ mod tests {
 }
 
 #[test]
-#[ignore = "Requires a running STAR/WM session and device services"]
+#[ignore = "Requires a running star/WM session and device services"]
 fn live_read_only_navigation() {
     let mut ui = Ui::new(&cmd(&["--dropdown"]));
     for i in 0..PAGES.len() {

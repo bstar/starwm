@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "STAR/TWITTER panel",
+  "name": "star/TWITTER panel",
   "version": "1.0",
-  "description": "STAR/WM navigation and styling for the X panel.",
+  "description": "star/WM navigation and styling for the X panel.",
   "content_scripts": [{
     "matches": ["https://x.com/*"],
     "css": ["panel.css"],

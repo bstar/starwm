@@ -17,6 +17,7 @@ impl Scope {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Theme {
+    pub background: Background,
     pub scheme: &'static str,
     pub accent: Option<String>,
     pub variant: palette::Variant,
@@ -29,6 +30,9 @@ pub(super) struct Theme {
     pub color_pattern: bool,
     pub picture: Option<background::Picture>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Background { Pattern, Anagram, Image }
 
 pub(super) struct Themes {
     pub rows: [Theme; SLOTS],
@@ -59,6 +63,7 @@ impl Themes {
             fireflies: Default::default(),
             color_pattern: false,
             picture: None,
+            background: Background::Pattern,
             pattern: if starwm::config::port() { pattern::parse("Arcade").unwrap_or_default() } else { 0 },
         });
         let mut lines = text.lines();
@@ -71,9 +76,17 @@ impl Themes {
             let (line, image) = line.split_once('\t').unwrap_or((line, ""));
             entry.picture = serde_json::from_str::<(String,String)>(image).ok()
                 .and_then(|(path,mode)| Some((path.into(), starwm::wallpaper::Fit::parse(&mode)?)));
+            entry.background = if line.split_whitespace().any(|w| w == "anagram") {
+                Background::Anagram
+            } else if line.split_whitespace().any(|w| w == "image") ||
+                (entry.picture.is_some() && !line.split_whitespace().any(|w| w == "pattern")) {
+                Background::Image
+            } else {
+                Background::Pattern
+            };
             entry.drop_shadows = line.split_whitespace().any(|w| w == "drop-shadows");
             entry.expanded_dock = line.split_whitespace().any(|w| w == "wide-dock");
-            let mut words = line.split_whitespace().filter(|w| *w != "wide-dock" && !w.starts_with("glow"));
+            let mut words = line.split_whitespace().filter(|w| !matches!(*w, "anagram" | "image" | "pattern" | "wide-dock") && !w.starts_with("glow"));
             entry.fireflies = line.split_whitespace().find_map(fireflies::Settings::parse).unwrap_or_default();
             if let Some(s) = words.next().and_then(starwm::scheme::find) {
                 entry.scheme = s.id;
@@ -139,6 +152,12 @@ impl Themes {
             }
             if t.drop_shadows { text.push_str(" drop-shadows"); }
             if t.expanded_dock { text.push_str(" wide-dock"); }
+            match t.background {
+                Background::Anagram => text.push_str(" anagram"),
+                Background::Pattern if t.picture.is_some() => text.push_str(" pattern"),
+                Background::Image if t.picture.is_none() => text.push_str(" image"),
+                _ => {}
+            }
             if let Some((path,fit)) = &t.picture {
                 text.push('\t');
                 text.push_str(&serde_json::to_string(&(path.as_ref(),fit.key())).unwrap());
@@ -222,7 +241,7 @@ impl Themes {
         for (i, t) in self.rows.iter_mut().enumerate() {
             if scope.includes(active, i) {
                 t.pattern = pattern;
-                t.picture = None;
+                t.background = Background::Pattern;
             }
         }
     }
@@ -303,9 +322,15 @@ mod tests {
         themes.update(1, Scope::Current, |t| t.color_pattern = false);
         assert!(themes.rows[0].color_pattern && !themes.rows[1].color_pattern);
         themes.set_pattern(0, 1, Scope::All);
-        themes.update(0, Scope::All, |t| t.picture = Some(("/a b/é.png".into(), starwm::wallpaper::Fit::Center)));
+        themes.update(0, Scope::All, |t| {
+            t.picture = Some(("/a b/é.png".into(), starwm::wallpaper::Fit::Center));
+            t.background = Background::Image;
+        });
+        themes.update(2, Scope::Current, |t| t.background = Background::Anagram);
         themes.set_pattern(1, 2, Scope::Current);
-        assert!(themes.rows[0].picture.is_some() && themes.rows[1].picture.is_none());
+        assert_eq!(themes.rows[0].background, Background::Image);
+        assert_eq!(themes.rows[1].background, Background::Pattern);
+        assert_eq!(themes.rows[1].picture, themes.rows[2].picture);
         assert_eq!(themes.rows[0].pattern, 1);
         assert_eq!(themes.rows[1].pattern, 2);
         assert_eq!(themes.rows[1].scheme, "warp");

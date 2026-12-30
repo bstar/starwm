@@ -76,11 +76,16 @@ impl Desk {
             .map(|(i, m)| {
                 let ws = self.views.on(i);
                 let theme = &self.themes.rows[ws];
+                if theme.background == workspaces::Background::Anagram && theme.scheme == settings::ID {
+                    return (m.rect, 0xff090a0c, 0xff090a0c, settings::ID, 0, None);
+                }
                 let (period, pal) = self.look(ws);
                 let ink = if period.is_none() && theme.color_pattern {
                     pattern::accent_ink(pal.pattern_line(), pal.acc)
                 } else { pal.pattern_line() };
-                (m.rect, pal.desk, ink, period.map_or(settings::ID, |s| s.id), theme.pattern, if period.is_none() { theme.picture.clone() } else { None })
+                let image = period.is_none() && theme.background == workspaces::Background::Image;
+                let picture = if image { theme.picture.clone() } else { None };
+                (m.rect, pal.desk, ink, period.map_or(settings::ID, |s| s.id), if image { 0 } else { theme.pattern }, picture)
             })
             .collect()
     }

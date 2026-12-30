@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=STAR/Shot
+Name=star/SHOT
 GenericName=Screenshot
-Comment=Capture an area, window or display in STAR/WM
+Comment=Capture an area, window or display in star/WM
 Exec=starshot
 TryExec=starshot
 Icon=camera-photo

@@ -51,7 +51,11 @@ type Choice = (&'static str, String, bool, Act);
 
 fn choices(d: &Desk, ws: usize) -> Vec<Choice> {
     let t = &d.themes.rows[ws];
-    let mut options = Vec::new();
+    use workspaces::Background::*;
+    let mut options = d.saver.choices();
+    for (name, kind) in [("Pattern", Pattern), ("Anagram", Anagram), ("Image", Image)] {
+        options.push(("Background", name.into(), t.background == kind, Act::Background(kind)));
+    }
     for (_, rows) in desk_menu(
         t.accent.as_deref().unwrap_or(&d.cfg.palette),
         t.cycle,
@@ -77,6 +81,7 @@ fn choices(d: &Desk, ws: usize) -> Vec<Choice> {
                 _ => continue,
             };
             let checked = match action {
+                Act::Pattern(i) => i == t.pattern,
                 Act::Scheme(i) => starwm::scheme::SCHEMES[i].id == t.scheme,
                 _ => checked,
             };
@@ -137,6 +142,16 @@ pub(super) fn command(state: &mut State, args: &[String]) -> Result<String, Stri
             json!({"output": screen.name, "opening": stats.last[1], "closing": stats.last[0]})
         }).collect()).to_string());
     }
+    if let [action, output] = args {
+        if action == "refresh-anagram" {
+            let i = state.screens.iter().position(|s| &s.name == output).ok_or("Unknown display")?;
+            let words = d.fireflies.words.get_mut(i).filter(|w| !w.idle())
+                .ok_or("Anagram is not active on this display")?;
+            words.restart();
+            d.dirty = true;
+            return Ok(String::new());
+        }
+    }
     if let [action, pid] = args {
         if action != "closing" {
             return Err("Expected settings closing PID".into());
@@ -187,7 +202,7 @@ pub(super) fn command(state: &mut State, args: &[String]) -> Result<String, Stri
             .and_then(|w| d.views.output(w.shell.workspace))
             .unwrap_or(state.active);
         let joined = placement::settings_join(state, output);
-        return Ok(json!({"groups":groups,"workspace":workspace,"join_footer":joined}).to_string());
+        return Ok(json!({"groups":groups,"workspace":workspace,"screensaver_active":d.saver.active,"join_footer":joined}).to_string());
     }
     if args == ["panels"] {
         d.menu_output = state.active;
@@ -207,6 +222,11 @@ pub(super) fn command(state: &mut State, args: &[String]) -> Result<String, Stri
         .find(|(group, name, _, _)| *group == key && name == value)
         .ok_or("Unknown setting or value")?
         .3;
+    if let Act::Saver(change) = act {
+        d.saver.apply(change)?;
+        d.dirty = true;
+        return Ok(String::new());
+    }
     let layer = d.menu.id();
     let previous = (d.menu_scope, d.menu_kind, d.menu_open);
     d.menu_scope = scope;

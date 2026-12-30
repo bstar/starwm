@@ -666,6 +666,7 @@ mod tests {
             focus: Some("Editor"),
             transfers: &[],
             vpn: "Off",
+            reel: crate::reel::Status::Offline,
             stats: &stats,
             monitor_open: false,
             clock: &clock,

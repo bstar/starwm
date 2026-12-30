@@ -8,6 +8,10 @@ STAR/WM is a Rust Wayland compositor for Linux and the home of the **Playtronics
 
 ## Desktop tour
 
+### Window settings
+
+Click the app icon to the left of a window title for dock and panel options. Click it again or press Escape to close the menu. Starfleet apps register their supported configuration actions through StarCore’s `app_menu::AppMenu`. StarWM uses the owning Wayland process to discover and deliver actions. STAR/Port offers **Themes & settings**, **New tab** and **Switch tiling / scrolling** for that window. The pin beside Minimize keeps a window visible across workspaces.
+
 ### Set up a display
 
 1. Click the **Playtronics logo** at the top left. System Settings opens directly under the top bar. Choose **Open in window** to keep it beside your work.
@@ -16,6 +20,8 @@ STAR/WM is a Rust Wayland compositor for Linux and the home of the **Playtronics
 4. Enable **Expanded dock** to fill the space between the panels. Drag window tabs horizontally to rearrange them. Right-click a running app to pin it as an icon.
 
 The panel library lists installed launchers and existing custom entries. Depending on the installation, you may see STAR/Flux, STAR/Fold, STAR/Port, Mail, Weather, STAR/Amp, Apple Music, Messages, Discord, WhatsApp and X. Companion apps and signed-in services require their own setup.
+
+Every docked app gets a square, 32-pixel Scale Marks header. It uses the icon and color selected in the dock, a compact name such as `star/MESSAGES`, and an optional service label. On narrow panels the label disappears before the name is shortened. The app receives the remaining space and owns its controls. Floating windows keep their usual title bars.
 
 ### Make a workspace yours
 

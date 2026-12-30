@@ -170,7 +170,7 @@ fn write_theme(root: &Path, name: &str, column: usize) -> io::Result<()> {
     }
     fs::write(
         root.join("index.theme"),
-        format!("[Icon Theme]\nName=STAR/WM {name}\nInherits=default\n"),
+        format!("[Icon Theme]\nName=star/WM {name}\nInherits=default\n"),
     )
 }
 

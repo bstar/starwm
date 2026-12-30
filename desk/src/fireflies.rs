@@ -2,6 +2,7 @@
 //! on small input-transparent surfaces, leaving the static ground untouched.
 use super::*;
 use ctl::Rect;
+mod pool;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Settings {
@@ -285,15 +286,19 @@ impl Field {
 
 #[derive(Default)]
 pub(super) struct Scene {
+    pub(super) rotation: anagrams::Rotation,
+    pub(super) words: Vec<anagrams::Wallpaper>,
     fields: Vec<Field>,
     covered: Vec<Rect>,
+    pool: Option<pool::Pool>,
+    pressure: pool::Pressure,
     slots: Vec<(Layer, Option<(Rect, usize, usize, u32)>)>,
     last: Option<Instant>,
 }
 
 impl Scene {
     pub fn layers(&self) -> impl Iterator<Item = &Layer> {
-        self.slots.iter().map(|s| &s.0)
+        self.slots.iter().map(|s| &s.0).chain(self.words.iter().flat_map(|w| &w.layers))
     }
 
     fn configure(&mut self, sources: Vec<Source>, covered: Vec<Rect>) {
@@ -308,6 +313,7 @@ impl Scene {
         if changed {
             if sources.is_empty() {
                 self.slots.clear();
+                self.pool = None;
             }
             self.fields = sources.into_iter().map(Field::new).collect();
             for slot in &mut self.slots {
@@ -323,20 +329,35 @@ impl Scene {
 
     // Return whether a parent commit is needed, and whether stacking changed.
     pub fn paint(&mut self, host: &Host, seconds: f64) -> (bool, bool) {
-        if self.fields.is_empty() && self.slots.is_empty() {
+        if self.fields.is_empty() && self.slots.is_empty() && self.words.iter().all(anagrams::Wallpaper::idle) {
             return (false, false);
+        }
+        // Text fades need finer timing than the background pulses.
+        let (mut changed, mut restack) = (false, false);
+        for words in &mut self.words {
+            if !words.scheduled() && !words.idle() {
+                let (painted, grew) = words.paint(host, &mut self.rotation);
+                changed |= painted;
+                restack |= grew;
+            }
         }
         if self
             .last
             .is_some_and(|t| t.elapsed() < Duration::from_millis(100))
         {
-            return (false, false);
+            return (changed, restack);
         }
         self.last = Some(Instant::now());
+        if self.pressure.high() {
+            changed |= !self.slots.is_empty();
+            self.slots.clear();
+            self.pool = None;
+            return (changed, changed);
+        }
         let before = self.slots.len();
-        let mut changed = false;
+        let mut used = [false; pool::SLOTS];
         let mut n = 0;
-        for field in &mut self.fields {
+        'fields: for field in &mut self.fields {
             let src = field.source;
             for &i in &field.visible {
                 let item = &field.copies[i];
@@ -355,36 +376,61 @@ impl Scene {
                         weight,
                     );
                 let key = (item.rect, src.pattern, item.shape, color);
-                if n == self.slots.len() {
+                if n == pool::SLOTS {
+                    break 'fields;
+                }
+                if self.pool.is_none() {
+                    self.pool = pool::Pool::new(host);
+                }
+                let Some(pool) = &self.pool else { break 'fields };
+                let (_, _, w, h) = item.rect;
+                let stamp = field.stamps[item.shape].get_or_insert_with(|| {
+                    Stamp::new(&field.shapes[item.shape], w, h, src.scale)
+                });
+                // Keep a pulse on its layer while it fades. For new pulses
+                // prefer the same size, so a new shape needn't resize its neighbors.
+                let available = || self.slots.iter().enumerate().filter(|(i, _)| !used[*i]);
+                let idx = available().find(|(_, (_, old))| old.is_some_and(|k| k.0 == item.rect))
+                    .or_else(|| available().find(|(_, (layer, _))| layer.bufs.iter().any(|b|
+                        (b.w, b.h) == (stamp.canvas.w, stamp.canvas.h) && !b.busy.load(Ordering::Acquire))))
+                    .or_else(|| available().next())
+                    .map_or(self.slots.len(), |(i, _)| i);
+                if idx == self.slots.len() {
                     let layer = Layer::panel_layer(host);
                     let empty = host.compositor.create_region(&host.qh, ());
                     layer.surface.set_input_region(Some(&empty));
                     empty.destroy();
                     self.slots.push((layer, None));
                 }
-                let (layer, old) = &mut self.slots[n];
+                let (layer, old) = &mut self.slots[idx];
+                used[idx] = true;
                 n += 1;
                 if *old == Some(key) {
                     continue;
                 }
-                let (x, y, w, h) = item.rect;
-                let stamp = field.stamps[item.shape].get_or_insert_with(|| {
-                    Stamp::new(&field.shapes[item.shape], w, h, src.scale)
-                });
-                layer.put(x, y);
-                layer.show(host, stamp.tint(color), w, h);
+                if !pool.draw(host, idx, layer, stamp.tint(color), item.rect) {
+                    if layer.mapped && !old.is_some_and(|k| k.0 == item.rect) {
+                        layer.hide();
+                        *old = None;
+                        changed = true;
+                    }
+                    continue;
+                }
                 *old = Some(key);
                 changed = true;
             }
         }
-        for (layer, key) in &mut self.slots[n..] {
+        for (idx, (layer, key)) in self.slots.iter_mut().enumerate() {
+            if used[idx] {
+                continue;
+            }
             if layer.mapped {
                 layer.hide();
                 changed = true;
             }
             *key = None;
         }
-        (changed, n > before)
+        (changed, restack || n > before)
     }
 }
 
@@ -395,9 +441,10 @@ pub(super) fn sync(
     mirrors: &HashMap<ObjectId, Mirror>,
 ) {
     let mut sources = Vec::new();
-    if d.motion.enabled {
+    if d.motion.enabled && !d.saver.active {
         for (i, &(rect, _, ink, scheme, pattern, ref picture)) in d.views.ground.iter().enumerate()
         {
+            if d.themes.rows[d.views.on(i)].background != workspaces::Background::Pattern { continue; }
             let ws = d.views.on(i);
             let settings = d.themes.rows[ws].fireflies;
             if scheme == settings::ID && picture.is_none() && settings.enabled {

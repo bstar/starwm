@@ -7,23 +7,24 @@ pub(super) enum Corners {
     Square,
     Bottom,
     All,
+    Client(i32),
 }
 
-// A maximized client fills its rectangle right up to the last pixel. Cover
+// Maximized clients and thin bottom frames fill the last row. Cover
 // only the two outside arcs with the matching wallpaper, beneath the focus
 // outline. This keeps the client size and input region stable across toggles.
 pub(super) struct BottomCorners {
     pub layers: [Layer; 2],
-    key: (HostId, ctl::Rect, f32),
+    key: (HostId, ctl::Rect, f32, Option<u32>),
 }
 
 impl BottomCorners {
-    pub fn update(slot: &mut Option<Self>, host: &Host, rect: ctl::Rect, scale: f32) {
+    pub fn update(slot: &mut Option<Self>, host: &Host, rect: ctl::Rect, scale: f32, edge: Option<u32>) {
         let Some(bg) = &host.background else {
             *slot = None;
             return;
         };
-        let key = (bg.buffer.id(), rect, scale);
+        let key = (bg.buffer.id(), rect, scale, edge);
         if slot.as_ref().is_some_and(|c| c.key == key) {
             return;
         }
@@ -43,11 +44,15 @@ impl BottomCorners {
         };
         for (side, layer) in corners.layers.iter_mut().enumerate() {
             let left = if side == 0 { x } else { x + w - FOOT };
-            let cv = corner_mask(scale, side == 1, |dx, dy| {
+            let mut cv = corner_mask(scale, side == 1, |dx, dy| {
                 let sx = sample(left as f32 + dx, bg.w, host.size.0);
                 let sy = sample(top as f32 + dy, bg.h, host.size.1);
                 pixels[sy * bg.w as usize + sx]
             });
+            if let Some(color) = edge {
+                let r = FOOT as f32;
+                cv.ring(if side == 0 { 0. } else { -2. * r }, -2. * r, 3. * r, 3. * r, r, color);
+            }
             layer.show(host, &cv, FOOT, FOOT);
             layer.put(left, top);
         }
@@ -209,7 +214,7 @@ impl Border {
             0.
         };
         // Use the same antialiased outline as the title and foot, then tint it.
-        if w > 1 && h == super::FOOT {
+        if w > 1 && h > 1 {
             let mut cap = Cv::new(w, h, scale);
             let radius = h as f32;
             let top = if dy == 0 { 0. } else { -2. * radius };
@@ -315,11 +320,11 @@ mod tests {
     #[test]
     fn focus_outline_matches_each_frame_shape() {
         for scale in [1., 1.25, 2.] {
-            for corners in [Corners::Square, Corners::Bottom, Corners::All] {
+            for corners in [Corners::Square, Corners::Bottom, Corners::All, Corners::Client(15)] {
                 let edges = super::super::focus_edges(150, 100, corners);
                 assert_eq!(edges[0].3 + edges[2].3 + edges[1].3, 100);
                 for (x, y, w, h) in &edges[..2] {
-                    let rounded = corners == Corners::All || (corners == Corners::Bottom && *y > 0);
+                    let rounded = matches!(corners, Corners::All | Corners::Client(_)) || (corners == Corners::Bottom && *y > 0);
                     let cap = Border::default().strip(*x, *y, *w, *h, scale, 0xffffffff, 0);
                     let row = if *y == 0 { 0 } else { cap.h as usize - 1 };
                     let start = row * cap.w as usize;

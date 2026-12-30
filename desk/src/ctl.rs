@@ -317,7 +317,7 @@ dock clear-alerts [APP]      dismiss panel alerts for one app or all apps
 dock list [--json]           what is docked, where, how big
 undock APP                   back to a window among the others
 mode focus|monitor left|right|up|down
-notifications [status|toggle|quiet|clear]
+notifications [status|toggle|preview|quiet|clear]
 outputs [--json]             monitors and their logical work areas
 win output WHO NAME          move a window to a monitor
 win list [--json]            letter, workspace, app, place and title
@@ -347,6 +347,8 @@ clock seconds on|off
 clock date day|us|iso|off    FRI 18 DEC, FRI DEC 18, 2026-12-18, or none
 status [--json]              one snapshot of everything
 events                       a line of JSON for each change, until stopped
+agent state | agent watch    compact scene once, or snapshot followed by changes
+agent focus SESSION REV ID   focus an exact window from the current scene
 
 WHO is a window's letter, or some of its app id or title. A command that
 worked says what was asked for, or nothing, and exits 0; one that did not

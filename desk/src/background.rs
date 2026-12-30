@@ -57,7 +57,7 @@ impl Pictures {
                     if let Ok(name) = String::from_utf8(out.stdout) {
                         let path: Arc<str> = name.strip_suffix('\n').unwrap_or(&name).into();
                         if std::path::Path::new(&*path).is_absolute() {
-                            themes.update(ws, scope, |t| t.picture = Some((path.clone(), fit)));
+                            themes.update(ws, scope, |t| { t.background = super::workspaces::Background::Image; t.picture = Some((path.clone(), fit)); });
                             themes.save();
                             self.cache.retain(|(k, _)| k.0 .0 != path);
                             changed = true;

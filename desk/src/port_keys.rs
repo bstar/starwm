@@ -14,7 +14,8 @@ pub fn action(sym: u32, shift: bool) -> Option<u8> {
 pub fn send(pid: i32, action: u8) -> std::io::Result<()> {
     use std::os::unix::net::UnixDatagram;
     let root = std::env::var_os("XDG_RUNTIME_DIR").ok_or(std::io::ErrorKind::NotFound)?;
-    let path = std::path::PathBuf::from(root).join(format!("starport-keys-v1-{pid}"));
+    let channel = if matches!(action, b's' | b't' | b'm') { "menu" } else { "keys" };
+    let path = std::path::PathBuf::from(root).join(format!("starport-{channel}-v1-{pid}"));
     let socket = UnixDatagram::unbound()?;
     socket.set_nonblocking(true)?;
     socket.send_to(&[action], path)?;
