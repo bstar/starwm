@@ -1,0 +1,168 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Notification placement · Playtronics</title>
+<style>
+@font-face{font-family:Plex;src:url(../fonts/IBMPlexSans-Regular.ttf)}
+@font-face{font-family:Plex;src:url(../fonts/IBMPlexSans-Medium.ttf);font-weight:500 800}
+@font-face{font-family:Mono;src:url(../fonts/IBMPlexMono-Medium.ttf)}
+*{box-sizing:border-box}body{margin:0;background:#111316;color:#e9edf3;font:15px Plex;--a:#ff92d3;--line:#353b43;--dim:#a1adba;color-scheme:dark}
+main{max-width:1920px;margin:auto;padding:clamp(14px,2vw,36px)}
+header,footer,.between,.bar,.dock,.actions,.card,nav button,.tools{display:flex;align-items:center;gap:12px}
+header{padding-bottom:22px;border-bottom:1px solid var(--line);margin-bottom:24px}
+header img{margin-right:14px}small,.mono,output{font:12px Mono;color:var(--dim);letter-spacing:.06em}
+header small{border-left:1px solid var(--line);padding:5px 22px}
+button{font:500 14px Plex;color:inherit;background:#20242a;border:1px solid #3e454e;padding:8px 13px;cursor:pointer;border-radius:7px}button:hover{background:#30353e}button:focus-visible,input:focus-visible{outline:2px solid var(--a)}.grow{flex:1}
+.layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:32px}
+nav{display:flex;flex-direction:column;gap:4px}nav button{width:100%;border-color:transparent;background:transparent;text-align:left;padding:10px 9px;font-size:15px;gap:10px}nav svg{width:42px;height:27px;color:#92a1b5}nav button.on{background:color-mix(in srgb,var(--a) 12%,#181a1e);color:var(--a);border-color:color-mix(in srgb,var(--a) 35%,transparent)}.on svg,.on small,output,b{color:var(--a)}aside>small{display:block;margin:6px 0 15px 10px}
+h1{font-weight:500;font-size:30px;line-height:1.1;margin:0}p{margin:7px 0 0;color:var(--dim)}.between{justify-content:space-between;margin-bottom:18px}
+#preview{background:#1f2226;border:1px solid #454c56;border-radius:10px;overflow:hidden;user-select:none}
+.bar,.dock{padding:0 14px;font-size:13px;height:34px}.bar{border-bottom:1px solid var(--line)}.dock{height:40px;border-top:1px solid var(--line);position:relative}
+.tab{position:absolute;left:50%;top:0;transform:translateX(-50%);border:1px solid #475260;border-top:none;border-radius:0 0 12px 12px;background:linear-gradient(#1b1e22,#2b3037);padding:7px 34px}
+.logo{width:20px;height:18px;clip-path:polygon(0 0,68% 0,100% 35%,68% 70%,35% 70%,35% 100%,0 68%,35% 35%);background:conic-gradient(from 90deg,#9c58df 0 25%,#37ddce 0 50%,#ff7417 0) center 35% /100% 140%}
+.num{background:var(--a);color:#15161a;padding:2px 7px;border-radius:4px;font:11px Mono}
+#stage{height:clamp(330px,calc(100vh - 445px),900px);position:relative;overflow:hidden;background:#15181c url(../desk/src/bin/starwm-settings/art/arcade.png) center;isolation:isolate}
+#overlay{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .16s;background:#0b0e14a6;pointer-events:none}
+.show #overlay{opacity:1}.show #tip{opacity:0}
+#tip,#hint{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;pointer-events:none;color:#bbc3cf}
+#tip strong{display:block;font-size:21px;font-weight:500;color:#eef0f4;margin:8px}
+#hint{font:12px Mono;background:#171b21;border:1px solid var(--line);padding:9px 15px;border-radius:6px;display:none;color:var(--a);white-space:nowrap}.show #hint{display:block}#stage:has(.drag) #hint{top:50%;z-index:3}
+.card{position:absolute;background:linear-gradient(112deg,#282932,#1e2229 78%);border:1px solid #505661;border-radius:10px;padding:12px 15px;cursor:grab;touch-action:none;transition:left .22s ease,top .22s ease,width .22s ease;height:96px;gap:13px}
+.card:before{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(100deg,color-mix(in srgb,var(--a) 7%,transparent),transparent 60%);pointer-events:none}
+.card.drag{opacity:.78;transition:width .13s;cursor:grabbing;border-color:var(--a)}.card .grow{min-width:0}.card strong{display:block;font-size:16px;font-weight:500;margin:5px 0 2px}.msg{color:#c4cbd6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
+.avatar{background:#534369;border-radius:50%;width:41px;height:41px;display:grid;place-items:center;font:15px Mono;position:relative;color:#f7dcff}.avatar:after{content:"";position:absolute;bottom:0;right:0;background:#75e2be;border:3px solid #292835;width:9px;height:9px;border-radius:50%}
+.card small{font-size:10px}.grip{color:#87929e;font:19px Mono;letter-spacing:-4px}.wide .msg{font-size:15px}
+.tools{padding:18px 0;gap:3%;border-bottom:1px solid var(--line)}label{flex:1;font-size:14px;min-width:0}output{float:right}input{width:100%;accent-color:var(--a);cursor:ew-resize;height:4px;margin:15px 0 7px}
+footer{padding:15px 0;color:var(--dim);font-size:14px}#place{color:var(--a);white-space:nowrap}
+#toggle[aria-pressed=true]{color:var(--a);border-color:var(--a)}
+@media(max-width:1100px){.layout{grid-template-columns:180px minmax(0,1fr);gap:16px}nav button{font-size:13px;gap:6px;padding:7px 3px}nav svg{width:34px}.between{align-items:start}header small{display:none}h1{font-size:25px}.tools{flex-wrap:wrap}#tip{width:70%}}
+@media(max-width:840px){.layout{display:block}nav{display:grid;grid-template-columns:repeat(5,1fr);margin-bottom:16px}nav svg,aside>small,header .mono{display:none}nav button{font-size:12px}header{margin-bottom:10px;padding-bottom:10px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<main>
+<header><img src="../desk/src/bin/starwm-settings/art/wordmark.png" alt=Playtronics><small>STAR/WM　 /　 NOTIFICATIONS</small><div class=grow></div><span class=mono id=count></span><button id=prev aria-label=Previous>←</button><button id=next aria-label=Next>→</button></header>
+<div class=layout><aside><small>PLACEMENT STUDIES</small><nav></nav></aside>
+<section><div class=between><div><h1></h1><p id=desc></p></div><button id=toggle style="white-space:nowrap">Show guides</button></div>
+<div id=preview>
+<div class=bar><div class=logo></div><span class=num>01</span> Desktop <div class=grow></div><span style="color:#7dd7ee">▂ ▅ ▃</span>　 ♫　 <small>FRI　 4:32 PM</small></div>
+<div id=stage>
+<div id=tip><b>✦</b><strong>Drag the notification</strong>Release in any of six zones to set its position.</div>
+<svg id=overlay></svg><div id=hint></div>
+<div class=card id=card tabindex=0 role=button aria-label="Drag notification or use arrow keys to move"><div class=avatar>MJ</div><div class=grow><small><b>STAR/CORD</b>　 NOW</small><strong>Maya Jensen</strong><div class=msg>Take a look at the new build.</div></div><div class=grip>⠿</div></div>
+</div>
+<div class=dock><span style="color:#9adcf9">⌕　▱　✉</span><div class=tab>◇　Desktop</div><div class=grow></div><span style="color:#cea6f7">♬　 ◉　 ◈</span></div>
+</div>
+<div class=tools>
+<label>Side inset <output></output><input type=range min=8 max=96 value=24></label>
+<label>Top / bottom inset <output></output><input type=range min=8 max=84 value=20></label>
+<label>Center width <output></output><input type=range min=400 max=920 step=10 value=620></label>
+<button id=reset>Reset</button></div>
+<footer><span id=place></span><div class=grow></div><span>← → Change design　 ·　 Esc Cancel drag</span></footer>
+</section></div></main>
+<script>
+const designs=[
+['Ghost slots','Full-size outlines preview the exact landing position and width.','#ff92d3'],
+['Six fields','The whole screen becomes six large targets. Cross a seam to switch.','#90d9ff'],
+['Viewfinder','Corner brackets frame each destination. The active frame closes around the card.','#91efcc'],
+['Edge rails','Six slim tracks sit along the edges. The selected track extends to the card width.','#ffbb86'],
+['Constellation','A line connects your pointer to the nearest star. The landing point lights up.','#c5a3ff'],
+['Blueprint','Rulers and live pixel measurements show the spacing from each edge.','#89c5ff'],
+['Halftone','A field of dithered light gathers under the selected destination.','#f7a4cb'],
+['Stack preview','Layered cards show which way the next notifications will stack.','#ffcf75'],
+['Compass','A compact six-way selector stays in the middle. Drag toward a direction.','#7ce5df'],
+['Cutaway','A curved shelf opens out of the top or bottom panel to receive the card.','#b0b2ff']];
+const $=id=>document.getElementById(id),stage=$('stage'),card=$('card'),nav=document.querySelector('nav'),ranges=[...document.querySelectorAll('input')],names=['Top left','Top center','Top right','Bottom left','Bottom center','Bottom right'];
+let k=0,pos=2,zone=2,drag=null,pinned=true,W,H,boxes,accent;
+const num=i=>String(i+1).padStart(2,'0');
+const glyphs=['M1 2h10v7H1zM15 2h12v7H15zM31 2h10v7H31zM1 17h10v7H1zM15 17h12v7H15zM31 17h10v7H31z','M1 1h40v24H1zM1 13h40M14 1v24M28 1v24','M1 9V2h9M32 2h9v7M41 17v7h-9M10 24H1v-7','M1 3h9m5 0h12m5 0h9M1 23h9m5 0h12m5 0h9','M3 5l17 11L37 3M1 5h4M18 16h4M35 3h4','M1 8h40M9 1v24M15 3v5m5-3v3m5-5v5m5-3v3M15 13h21v9H15z','M2 5h38M2 10h38M2 15h38M2 20h38','M3 2h35v13H3zM6 18h29M9 22h23','M21 13L5 3M21 13V1M21 13L37 3M21 13L5 23M21 13v12M21 13L37 23','M0 3h6q5 0 5 5v7q0 6 6 6h8q6 0 6-6V8q0-5 5-5h6'];
+designs.forEach(([name],i)=>{let btn=document.createElement('button');btn.innerHTML='<small>'+num(i)+'</small><svg viewBox="0 0 42 26"><path fill="none" stroke="currentColor" stroke-width="'+([3,6].includes(i)?3:1.4)+'" stroke-dasharray="'+(i===6?'2 3':'none')+'" d="'+glyphs[i]+'"/></svg>'+name;btn.onclick=()=>choose(i);nav.append(btn)});
+function choose(i){k=(i+10)%10;accent=designs[k][2];document.body.style.setProperty('--a',accent);document.querySelector('h1').textContent=designs[k][0];$('desc').textContent=designs[k][1];$('count').textContent=num(k)+' / 10';[...nav.children].forEach((b,i)=>b.classList.toggle('on',k===i));drag=null;zone=pos;layout()}
+function layout(){
+ W=stage.clientWidth;H=stage.clientHeight;
+ const [side,end,cw]=ranges.map(r=>+r.value),pad=Math.min(side,W*.1),gap=Math.min(end,H/2-58);
+ const corner=Math.min(352,W-2*pad),center=Math.min(cw,W-2*pad);
+ boxes=names.map((_,i)=>{let col=i%3,w=col===1?center:corner;return [col===0?pad:col===1?(W-w)/2:W-pad-w,i<3?gap:H-gap-96,w,96]});
+ [pad,gap,center].forEach((v,i)=>ranges[i].previousElementSibling.textContent=Math.round(v)+' px');
+ render()
+}
+function render(){
+ const [x,y,w]=boxes[zone],wide=zone%3===1;
+ card.classList.toggle('wide',wide);card.classList.toggle('drag',!!drag);
+ card.querySelector('.msg').textContent=wide?'Take a look at the new build. The panel animations are ready for review.':'Take a look at the new build.';
+ card.style.width=w+'px';card.style.left=(drag?Math.max(0,Math.min(W-w,drag.x-drag.fx*w)):x)+'px';card.style.top=(drag?Math.max(0,Math.min(H-96,drag.y-drag.fy)):y)+'px';
+ $('place').textContent=names[zone]+'　·　'+Math.round(w)+' × 96 px';
+ $('hint').textContent=names[zone]+'　 /　'+Math.round(w)+' px';$('hint').style.visibility=k===8?'hidden':'';
+ stage.classList.toggle('show',pinned||!!drag);
+ $('toggle').textContent=pinned?'Hide guides':'Show guides';$('toggle').setAttribute('aria-pressed',pinned);
+ if(!pinned&&!drag)return;
+ draw()
+}
+function draw(){
+ let svg='<defs><pattern id="dots" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="'+accent+'"/></pattern></defs>';
+ const line=(d,c,a=1,t=1)=>svg+='<path d="'+d+'" fill="none" stroke="'+c+'" opacity="'+a+'" stroke-width="'+t+'"/>',
+ rect=(x,y,w,h,r,c,f='none',a=1)=>svg+='<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" stroke="'+c+'" fill="'+f+'" opacity="'+a+'"/>',
+ label=(x,y,text,c)=>svg+='<text x="'+x+'" y="'+y+'" text-anchor="middle" fill="'+c+'" font-size="11" font-family="Mono">'+text+'</text>';
+ if(k===8)rect(W/2-118,H/2-63,236,126,14,'#46505e','#1a1e24');
+ for(const i of [...boxes.keys()].filter(i=>i!==zone).concat(zone)){
+ const on=i===zone,col=i%3,low=i>=3,c=on?accent:'#7b899b',s=low?-1:1,e=low?H:0,mid=col*W/3+W/6;
+ let [x,y,w,h]=boxes[i];
+ if(!on){w=Math.min(w,W*(col===1?.31:.245));x=col===0?Math.min(x,W*.04):col===1?(W-w)/2:W-Math.min(W*.04,boxes[0][0])-w}
+ const cx=x+w/2,cy=y+h/2;
+ if(k===0){
+ rect(x,y,w,h,10,c,on?c+'23':'#1d242e');rect(x+17,y+29,38,38,20,'none',c,.5);
+ line('M'+(x+68)+' '+(cy-10)+'h'+w*.23+'m-'+w*.23+' 18h'+w*.48,c,.5,5)
+ }else if(k===1){
+ rect(col*W/3+5,low?H/2+5:5,W/3-10,H/2-10,9,c,on?accent+'24':'#20262f52');label(mid,e+s*26,names[i].toUpperCase(),c);
+ if(on)rect(x,y,w,h,10,c)
+ }else if(k===2){
+ for(let a of [0,1])for(let b of [0,1])line('M'+(x+a*w)+' '+(y+b*h+(b?-17:17))+'v'+(b?17:-17)+'h'+(a?-22:22),c,1,on?3:1.5);
+ line('M'+(cx-6)+' '+cy+'h12m-6 -6v12',c)
+ }else if(k===3){
+ let l=on?w:w*.52;rect(cx-l/2,e+s*12-2,l,4,2,'none',c);if(on){line('M'+cx+' '+(e+s*14)+'V'+cy,c);rect(x,y,w,h,10,c,c+'15')}
+ }else if(k===4){
+ if(on){line('M'+(drag?.x??W/2)+' '+(drag?.y??H/2)+'L'+cx+' '+cy,c,.9,1.5);rect(cx-24,cy-24,48,48,24,c,c+'19');rect(x,y,w,h,10,c,'none',.5)}
+ line('M'+cx+' '+(cy-11)+'v22m-11 -11h22m-16 -5l10 10m0 -10l-10 10',c,1,2);
+ }else if(k===5){
+ rect(x,y,w,h,4,c);let end=low?y+h:y;line('M'+cx+' '+e+'V'+end,c);
+ if(on){line('M0 '+cy+'H'+x+'M'+(x+w)+' '+cy+'H'+W,c);label(cx,cy+4,Math.round(w)+' × 96',c);label(cx+28,(e+end)/2+4,Math.round(Math.abs(e-end))+' px',c)}
+ for(let j=0;j<w;j+=10)line('M'+(x+j)+' '+end+'v'+s*(j%50?4:9),c)
+ }else if(k===6){
+ rect(x,y,w,h,12,'none','url(#dots)',on?.95:.22);if(on)rect(x,y,w,h,12,c,c+'11')
+ }else if(k===7){
+ for(let j=2;j>=0;j--)rect(x+j*11,y+j*s*10,w-j*22,h,10,c,j?'#28303a':'#1c2129');
+ label(cx,cy+4,on?'NEWEST':names[i],c)
+ }else if(k===8){
+ const u=W/2+(col-1)*72,v=H/2-s*28;
+ rect(u-31,v-21,62,42,6,c,on?c+'36':'#222831');label(u,v+4,['NW','N','NE','SW','S','SE'][i],c);
+ if(on){line('M'+u+' '+(v-s*21)+'L'+cx+' '+cy,c,.6);rect(x,y,w,h,9,c,c+'20')}
+ }else{
+ let a=Math.max(10,x),b=Math.min(W-10,x+w),depth=on?(low?H-y:y+h)+7:24;
+ svg+='<path d="M'+(a-10)+' '+e+'q10 0 10 '+s*10+'V'+(e+s*(depth-12))+'q0 '+s*12+' 12 '+s*12+'H'+(b-12)+'q12 0 12 '+(-s*12)+'V'+(e+s*10)+'q0 '+(-s*10)+' 10 '+(-s*10)+'" fill="'+(on?c+'29':'#22272e')+'" stroke="'+c+'"/>';
+ }
+ }
+ $('overlay').innerHTML=svg
+}
+function select(x,y){
+ if(k===8){const dx=x-W/2,dy=y-H/2;return (dy>0?3:0)+(Math.abs(dx)<Math.abs(dy)*.65?1:dx<0?0:2)}
+ return (y>H/2?3:0)+Math.min(2,Math.max(0,Math.floor(x*3/W)))
+}
+function point(e){const r=stage.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top]}
+card.onpointerdown=e=>{if(e.button!==0)return;let [x,y]=point(e);card.setPointerCapture(e.pointerId);drag={x,y,fx:(x-card.offsetLeft)/card.offsetWidth,fy:y-card.offsetTop};render()};
+card.onpointermove=e=>{if(!drag)return;let [x,y]=point(e);Object.assign(drag,{x,y});zone=select(x,y);render()};
+function finish(save){if(save)pos=zone;drag=null;zone=pos;render()}
+card.onpointerup=()=>finish(true);card.onpointercancel=()=>finish(false);
+$('toggle').onclick=()=>{pinned=!pinned;render()};
+$('next').onclick=()=>choose(k+1);$('prev').onclick=()=>choose(k-1);
+ranges.forEach(r=>r.oninput=layout);
+$('reset').onclick=()=>{ranges.forEach(r=>r.value=r.defaultValue);pos=zone=2;layout()};
+document.onkeydown=e=>{
+ if(e.key==='Escape'){pinned=false;finish(false);return}
+ if(e.target.tagName==='INPUT'||drag||!e.key.startsWith('Arrow'))return;
+ e.preventDefault();
+ if(e.target===card){
+ let col=pos%3,row=Math.floor(pos/3);
+ if(e.key==='ArrowUp')row=0;if(e.key==='ArrowDown')row=1;
+ col=Math.min(2,Math.max(0,col+(e.key==='ArrowRight')-(e.key==='ArrowLeft')));
+ pos=zone=3*row+col;render()
+ }else choose(k+(['ArrowRight','ArrowDown'].includes(e.key)?1:-1))
+};
+new ResizeObserver(layout).observe(stage);choose(0)
+</script></html>

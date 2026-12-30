@@ -1,0 +1,202 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drives · Playtronics design review</title>
+<style>
+@font-face{font-family:Plex;src:url(../fonts/IBMPlexSans-Regular.ttf)}
+@font-face{font-family:Plex;src:url(../fonts/IBMPlexSans-Medium.ttf);font-weight:500 800}
+@font-face{font-family:Mono;src:url(../fonts/IBMPlexMono-Medium.ttf)}
+*{box-sizing:border-box}body{margin:0;background:#101215;color:#edf0f5;font:15px Plex;--ink:#edf0f5;--line:#363d47;--dim:#a1afbd;--a:#ff93d3;color-scheme:dark}
+button,input{font:inherit;color:inherit;background:none;border:0;padding:0}button{cursor:pointer;display:inline-flex;gap:7px;align-items:center;justify-content:center;border-radius:6px;transition:background .15s,color .15s}button:hover{color:var(--a);background:#ffffff0e}button:focus-visible,input:focus-visible{outline:2px solid var(--a);outline-offset:1px}button:disabled{opacity:.45;cursor:default}svg{flex:none;display:block}button>svg{pointer-events:none}b,h1,h2,h3,strong{font-weight:500;margin:0}p{margin:0;color:var(--dim);line-height:1.45}small,.mono,output{font:11px Mono;color:var(--dim);letter-spacing:.04em}
+header,.line,.nav,.bar,.title,.row,.foot,.actions,.summary,.side,.finder,.intro,.stat,.head,.step,.split{display:flex;align-items:center;gap:10px}.grow{flex:1;min-width:0}.split{justify-content:space-between}.label{font:11px Mono;letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+.shell{max-width:1890px;margin:auto;padding:0 clamp(18px,3.2vw,64px) 90px}header{height:76px;border-bottom:1px solid var(--line);gap:24px}header .label{padding:4px 22px;border-left:1px solid var(--line)}.nav{gap:5px}.nav button,.secondary{padding:8px 13px;background:#1e2329;border:1px solid var(--line);font-size:14px}.nav button.on,button.sel{background:color-mix(in srgb,var(--a) 14%,transparent);color:var(--a);border-color:color-mix(in srgb,var(--a) 30%,transparent)}.intro{justify-content:space-between;align-items:end;margin:32px 0 30px}.intro h1{font-size:43px;letter-spacing:-1.7px;line-height:1.15;margin:0 0 7px}.intro p{font-size:16px}.intro .label{color:var(--a);text-align:right;line-height:1.7}
+#gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,498px),1fr));gap:40px 26px;align-items:start}
+article{min-width:0}.head{margin-bottom:13px}.head b{font-size:20px}.head p{font-size:14px;margin-top:3px}.id{color:var(--a);font:16px Mono;padding-right:12px;border-right:1px solid var(--line)}.tool{width:31px;height:31px;color:var(--dim);flex:none}
+.stage{--surface:#1a1e24;--card:#232933;--sub:#15191e;--a:#ff93d3;--good:#8fe6c5;--warn:#ffaf8d;--dim:#abb7c4;--line:#363e49;--gap:16px;--tint:9%;background:var(--surface);border:1px solid #3a424c;border-radius:11px;color:var(--ink);height:758px;overflow:hidden;display:flex;flex-direction:column;position:relative;font-size:14px;isolation:isolate}
+.bar{padding:0 13px;height:34px;flex:none;border-bottom:1px solid var(--line);background:#1f2225;gap:12px;font-size:12px;color:#e3e7ed}.logo{width:19px;height:17px;clip-path:polygon(0 0,68% 0,100% 35%,68% 70%,35% 70%,35% 100%,0 68%,35% 35%);background:conic-gradient(from 90deg,#a260f8 0 25%,#40dbce 0 50%,#ff791a 0)}.ws{background:var(--a);font:10px Mono;color:#16181b;padding:2px 6px;border-radius:4px}.bar small{color:#abb6c1}
+.panel{display:flex;flex-direction:column;min-height:0;flex:1}.title{height:61px;flex:none;padding:0 var(--gap);border-bottom:1px solid var(--line)}.title b{font-size:19px}.title .counter{font:12px Mono;color:var(--a)}.title .tool{margin-left:-4px}.title .back{color:var(--a);margin-left:-7px}
+.view{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:transparent transparent;overscroll-behavior:contain;position:relative;padding:0 var(--gap) 16px}.view:hover{scrollbar-color:var(--line) transparent}.foot{height:41px;border-top:1px solid var(--line);background:#1e2226;padding:0 12px;color:#a8b5c5;flex:none;gap:2px}.foot span{width:36px;display:grid;place-items:center;height:34px}.foot .here{color:var(--a);background:#ffffff0a;border-bottom:2px solid var(--a);border-radius:5px 5px 0 0}.foot small{margin-left:auto;font-size:10px;color:#98a7b6}
+.headline{font:11px Mono;letter-spacing:.11em;text-transform:uppercase;color:var(--dim);display:flex;align-items:center;gap:10px;margin:20px 0 9px}.headline:after{content:'';height:1px;background:var(--line);flex:1}
+.finder{margin:14px 0 4px;padding:8px 11px;border:1px solid var(--line);background:var(--sub);border-radius:7px;color:var(--dim);font-size:13px}.finder input{flex:1;min-width:0;color:var(--ink);outline:0}.finder:focus-within{border-color:var(--a)}
+.row{position:relative;gap:7px;padding:14px 0;border-bottom:1px solid var(--line);min-height:72px}.row:last-child{border-bottom:0}.row .main,.main{flex:1;display:flex;align-items:center;gap:13px;min-width:0;justify-content:flex-start;text-align:left;padding:4px;border-radius:7px}.main b,.title b,.truncate{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}.main b{font-size:16px;letter-spacing:-.2px}.main p,.subtext{color:var(--dim);font-size:12.5px;margin-top:4px;line-height:1.4}.main small{display:block;margin-top:5px}.iconbox{display:grid;place-items:center;width:40px;height:40px;border-radius:10px;color:var(--c);background:color-mix(in srgb,var(--c) 10%,transparent);flex:none}.main:hover .iconbox{background:color-mix(in srgb,var(--c) 18%,transparent)}.primary,.act{font-size:13px;font-weight:500;padding:7px 11px;border:1px solid var(--line);background:var(--card);white-space:nowrap}.primary,.act.mount{color:#101820;background:var(--a);border-color:transparent}.primary:hover,.act.mount:hover{background:color-mix(in srgb,var(--a) 84%,white);color:#121518}.act:hover{border-color:var(--a)}.actions{gap:5px;flex:none}.actions .tool{width:27px}.actions button[aria-label^="Eject"]:hover{color:var(--warn)}.status{font-size:12px;font-weight:500;color:var(--good);display:inline-flex;gap:6px;align-items:center}.status.wait{color:var(--dim)}.status.warn,.warn{color:var(--warn)}.status:before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}.status.wait:before{background:none;border:1px solid currentColor}
+.meter{display:flex;height:5px;border-radius:3px;overflow:hidden;background:#8293a92b;margin:8px 0 1px;position:relative}.meter i{background:var(--c);border-radius:inherit;height:100%;display:block}.meter i:after{content:'';display:block;background:radial-gradient(#10141955 .9px,transparent 1px) 0 0 / 3px 3px;height:100%}
+.summary{margin-top:15px;padding:15px;border:1px solid var(--line);border-radius:10px;background:var(--card)}.summary p{font-size:13px;margin-top:4px}.summary strong{font-size:18px}.summary .mono{color:var(--a)}.metric{font:500 30px Plex;letter-spacing:-1px;display:block}.tabs{display:flex;gap:4px;margin:13px 0 5px;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--sub)}.tabs button{flex:1;font:500 13px Plex;padding:7px 3px}.tabs button.sel{color:#14171b;background:var(--a)}
+.switch{width:34px;height:18px;position:relative;display:inline-block;border-radius:11px;background:#4d545b;transition:background .22s;flex:none}.switch:after{content:'';display:block;position:absolute;top:3px;left:3px;background:#e8edf3;width:12px;height:12px;border-radius:50%;transition:transform .23s}.switch.yes{background:var(--a)}.switch.yes:after{background:#1c1d20;transform:translateX(16px)}.rule{display:flex;gap:9px;align-items:center;color:var(--dim);font-size:13px;justify-content:flex-start;padding:7px 0}
+.details{padding:16px 0}.hero{padding:21px 18px;background:linear-gradient(95deg,var(--card),transparent),url(../desk/src/bin/starwm-settings/art/arcade.png) center var(--sub);border:1px solid var(--line);border-radius:11px}.hero h2{font-size:26px;letter-spacing:-.6px;margin:5px 0}.hero .meter{height:9px;margin:12px 0}.hero .iconbox{width:54px;height:54px;border-radius:14px}.props .split{padding:12px 1px;border-bottom:1px solid var(--line)}.props .split:last-child{border:0}.props p{font-size:13px}.props b{text-align:right;overflow-wrap:anywhere;min-width:0}.note{font-size:13px;margin-top:14px;line-height:1.45;color:var(--dim)}.notice{margin-top:17px;background:color-mix(in srgb,var(--warn) 7%,transparent);border:1px solid color-mix(in srgb,var(--warn) 27%,transparent);padding:14px;border-radius:8px}.notice b{color:var(--warn)}.notice p{font-size:13px;margin:4px 0 12px}.toast{position:absolute;bottom:49px;left:12px;right:12px;padding:12px 14px;background:#222a30;border:1px solid #536574;border-radius:8px;color:#eef3fa;display:flex;gap:10px;align-items:center;z-index:3;font-size:13px}.toast svg{color:#8ce9c5}
+.mobile .row,.mobile .main{gap:4px}
+.index .title,.index .summary{background:radial-gradient(#ffc0e51c .9px,transparent 1px) 0 0/4px 4px,linear-gradient(90deg,#302633,#1b2026)}.index .row .iconbox{background:none}
+.frost{--a:#9be7d3;--card:#171a23;--line:#c8daff2b;--dim:#c3cce0;--sub:rgba(4,7,14,.55);background:radial-gradient(ellipse at 100% 20%, rgba(166,83,142,.14), transparent 65%), radial-gradient(ellipse at 0% 72%, rgba(35,123,133,.13), transparent 65%), #080a10}
+.frost .row{border:1px solid var(--line);background:#f2f7ff09;border-radius:13px;padding:10px 11px;margin:9px 0;gap:5px}.frost .main{gap:10px}.frost .act{background:#d2f7ff0d}.frost .act.mount{background:var(--a)}.frost .main b{font-size:16px}.frost .summary{background:#0b122544}
+.fit{--a:#88d6ff}.fit .ruler{height:17px;background:repeating-linear-gradient(90deg,#a3bed55e 0 1px,transparent 1px 5%);border-top:1px solid var(--line);margin:20px 0 0}.fit .meter{height:13px;background:#10171d;border-radius:3px}.fit .marker{position:absolute;top:0;bottom:0;width:2px;background:white}.fit input[type=range]{width:100%;accent-color:var(--a);height:5px;cursor:ew-resize;margin:16px 0}.fit .row{padding:11px 0}
+.board{--a:#ffd07f;--card:#242729;--surface:#1a1c1e;--line:#393c3d;--sub:#151719}.board .row{min-height:61px;padding:9px 0;border-bottom:1px dashed #464b4d}.board .main b,.board .step{font:14px Mono}.board .main p{font:11px Mono}.step{color:var(--a);font:12px Mono;flex:none}.board .ticket{font:11px Mono;text-transform:uppercase;letter-spacing:.09em;border:1px solid currentColor;padding:5px 7px;border-radius:4px}.board .title{background:repeating-linear-gradient(118deg,#e2bd7b04 0 4px,transparent 4px 9px)}
+.mixer{--a:#ccacff;--card:#292632}.mixer .rail{display:flex;gap:12px;margin-top:14px;justify-content:space-between}.mixer .rail button{padding:10px 0;flex-direction:column;background:#11151b;flex:1;min-width:0;border:1px solid var(--line)}.mixer .rail .chosen{border-color:var(--c);color:var(--c)}.strip{width:22px;height:92px;display:flex;flex-direction:column-reverse;gap:2px}.strip i{flex:1;background:#303541;border-radius:1px}.strip i.lit{background:var(--c)}.mixer .rail small{font-size:10px;color:inherit}
+.mounts{--a:#96efd0}.mounts .title{background:url(../desk/src/bin/starwm-settings/art/arcade.png) 20% 62% var(--sub)}.mounts .row{padding:11px 0}.mounts .main b{font-size:15px}.mounts .rule{flex-direction:row-reverse}.mounts .main .iconbox{width:33px;height:33px}
+.route{--a:#8dd2ff}.route .row{margin-left:14px;padding-left:21px;border:0;border-left:1px solid #465767}.route .row:before{content:'';position:absolute;width:18px;left:0;top:50%;border-top:1px solid #465767}.route .main .iconbox{width:34px;height:34px;background:transparent}.route .node{background:var(--card);padding:10px;border-radius:7px;border:1px solid var(--line);margin-top:10px;font-size:13px}.node svg{color:var(--a)}
+.press{--a:#854048;--surface:#e2ded4;--sub:#d9d5cb;--ink:#272823;--dim:#585d5e;--card:#e9e6dd;--line:#b2b1a8;--good:#216450;--warn:#953529;color-scheme:light}.press .main b{font:700 18px Georgia}.press .title b{font:700 27px Georgia}.press .title{border-bottom:3px double var(--ink)}.press .main .iconbox{color:var(--ink);background:none}.press .act.mount,.press .primary,.press .tabs .sel,.press .ws{color:#faf8f1}.press .meter i{background:#454a4c}.press .meter{height:4px}.press .summary{border:0;border-bottom:2px solid var(--ink);background:none;padding:12px 0;border-radius:0}.press .summary strong{font:700 23px Georgia}.press .row{padding:11px 0}
+.safety{--a:#ffb98b;--card:#28292d}.safety .row{min-height:68px}.safety .summary{background:radial-gradient(#ffb68b1c 1px,transparent 1px) 0 0/4px 4px,linear-gradient(120deg,#382e28,#24252a)}.safety .explainer{color:var(--warn);font-size:12px;margin-top:5px}
+.places{--a:#88e3dc}.places .row{padding:8px 0;min-height:54px}.places .folder{width:100%;display:flex;gap:13px;text-align:left;border-radius:0;justify-content:flex-start;padding:12px 5px;border-bottom:1px solid var(--line)}.places .folder svg{color:var(--a)}.places .folder small{margin-left:auto}.places .folder b{font-size:15px}
+#gallery.single{display:block;max-width:1380px;margin:auto}.single .stage{height:clamp(720px,calc(100vh - 310px),1330px);background-image:url(../desk/src/bin/starwm-settings/art/arcade.png);background-color:#16191e;background-position:center}.single .panel{width:var(--pane,640px);max-width:100%;background:var(--surface);border-right:1px solid var(--line)}.single .frost .panel{background:radial-gradient(ellipse at 100% 20%, rgba(166,83,142,.14), transparent 65%), radial-gradient(ellipse at 0% 72%, rgba(35,123,133,.13), transparent 65%), #080a10}.single .foot{width:var(--pane,640px);max-width:100%}.single .row{padding-block:16px}.single .view{padding-inline:20px}.single .frost .row{padding-inline:14px}.single .caption{margin-bottom:16px}.width{display:none}.zoom .width{display:flex;align-items:center;gap:12px;font-size:13px}.width input{accent-color:var(--a);width:140px;cursor:ew-resize}
+@media(max-width:900px){header .label,.intro>.label{display:none}header{gap:7px}.intro h1{font-size:35px}.intro{align-items:start;flex-direction:column}.nav button{padding:7px 9px}header img{width:115px}.intro p{font-size:14px}}
+@media(max-width:490px){.stage{--gap:10px}.main{gap:6px}.actions{gap:0}.act{padding:6px}.row .iconbox{width:27px;height:27px}.main b{font-size:14px}.frost .row{padding:7px 3px}.rule{font-size:11px}.nav{gap:1px}.head{gap:7px}.head p{font-size:12px}}
+/* Afterglow keeps the entire drive card as one hit target. */
+.frost .row:has(> .main){padding:0;overflow:hidden}
+.frost .row > .main{padding:14px 15px;border-radius:12px;min-height:80px}
+.frost .row > .main:hover,.frost .row > .main:focus-visible{background:#ffffff0c}
+.frost .row > .main:focus-visible{outline-offset:-3px}
+.frost .driveActions{display:flex;margin-top:16px;justify-content:flex-start}
+.frost .driveActions .actions{gap:12px}
+.frost .driveActions .act{min-width:88px}
+</style>
+<div class=shell><header><img src="../desk/src/bin/starwm-settings/art/wordmark.png" width=142 alt="Playtronics"><small class=label>STAR/WM　 /　 PANEL STUDIES</small><div class=grow></div><div class=nav><button id=grid class=on>Compare</button><button id=single>Focus</button><button id=prev aria-label=Previous>←</button><button id=next aria-label=Next>→</button></div></header>
+<div class=intro><div><h1>Drives</h1><p>Open a volume, mount the SSD or try ejecting Music while it’s playing.</p></div><div class=label>10 INTERACTIVE DESIGNS<br>SIMULATED DRIVES ONLY</div><label class=width>Panel width <input id=width type=range min=460 max=1338 step=2 value=640><output>640 px</output></label></div>
+<div id=gallery></div></div>
+<script>
+const paths={
+disk:'M2 14l3-10h14l3 10v6H2z M2 14h20 M6 17h1m3 0h1m6 0h2',
+ssd:'M2 6h20v12H2z M6 9h5v6H6z M15 6v12 M18 9h4m-4 3h4m-4 3h4',
+folder:'M2 6V4h8l2 3h10v13H2z M2 10h20',music:'M9 17V5l12-2v12 M9 9l12-2 M9 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0 M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0',
+usb:'M12 21V3m-3 3 3-4 3 4M12 17l-6-5V8m6 6 6-4V7 M4 6h4v3H4zM16 4h4v3h-4z M10 20a2 2 0 1 1 4 0 2 2 0 1 1-4 0',
+eject:'M3 15l9-11 9 11H3z M3 19h18',down:'M6 9l6 6 6-6',right:'M9 5l7 7-7 7',back:'M20 12H4m7-7-7 7 7 7',
+search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',expand:'M3 10V3h7 M14 3h7v7 M21 14v7h-7 M10 21H3v-7',
+all:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',reset:'M4 5v6h6 M4 11a8 8 0 1 1 2 7',check:'M4 12l5 5L20 6',
+game:'M8 7h8q4 0 5 5l1 6q0 4-4 1l-3-3H9l-3 3q-4 3-4-1l1-6q1-5 5-5M6 12h4M8 10v4M16 11h1m1 2h1',
+code:'M7 6l-5 6 5 6M17 6l5 6-5 6M14 3l-4 18',info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5m0-9v.5',
+archive:'M2 4h20v5H2z M4 9v11h16V9M9 13h6',alert:'M12 3L2 21h20z M12 9v5m0 3v.5',
+plug:'M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4',terminal:'M4 5l7 7-7 7m9-1h7',mail:'M2 5h20v14H2zM2 6l10 8 10-8',x:'M6 6l12 12M6 18L18 6'};
+const icon=(n,w=18)=>'<svg width="'+w+'" height="'+w+'" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" fill="none" aria-hidden="true"><path d="'+paths[n]+'"/></svg>';
+const concepts=[
+['Drive index','index','Mount, open and eject from one compact list.'],
+['Afterglow','frost','See the apps using each drive before disconnecting.'],
+['Will it fit?','fit','Choose a transfer size and compare real headroom.'],
+['Departure board','board','Sort drives by the next action you can take.'],
+['Level meters','mixer','Compare usage at a glance, then inspect one drive.'],
+['At login','mounts','Separate what’s mounted now from what happens later.'],
+['Cable map','route','Trace each volume to its physical port or hub.'],
+['Field notes','press','A quieter view with precise space and format labels.'],
+['Safe to remove','safety','Resolve busy drives without stopping other apps.'],
+['Places','places','Jump to favorite folders across mounted volumes.']];
+const drives=[
+['Playtronics','ssd','NVMe','ext4',4000,2510,'#ff96d5',['Home','Applications','Projects']],
+['Samsung 990','ssd','NVMe','ext4',2000,824,'#90d6ff',['Backups','Projects','Snapshots']],
+['Music','music','USB-C','ext4',4000,310,'#beabff',['Albums','Playlists','Recordings']],
+['Games','game','USB-A','exFAT',1000,26,'#ffae84',['Arcade','Saves','Installers']],
+['Archive','archive','USB-C','ext4',6000,1840,'#82e6c5',['Photos','Documents','Movies']],
+['Travel SSD','disk','USB-C','exFAT',500,178,'#adc1d4',['Work','Transfers']]];
+const ids=drives.map((_,i)=>i),$=id=>document.getElementById(id);
+const initial=()=>({mounted:[true,false,true,true,true,false],auto:[true,false,true,true,true,true],online:[true,true,true,true,true,false],page:'home',id:2,busy:true,tab:0,query:'',size:400,favs:[1,1,1,1,1,0],toast:'',timer:0});
+const states=concepts.map(initial);
+let focus=false,cur=0;
+function btn(a,body,label,cl='tool'){return '<button data-do="'+a+'" class="'+cl+'" title="'+label+'" aria-label="'+label+'">'+body+'</button>'}
+const tool=(a,ico,label)=>btn(a,icon(ico),label),act=(a,text,cl='act')=>btn(a,text,text,cl),num=n=>String(n).padStart(2,'0'),fmt=v=>v>=1000?+(v/1000).toFixed(2)+' TB':v+' GB',head=t=>'<div class=headline>'+t+'</div>',tone=i=>'style="--c:'+drives[i][6]+'"',symbol=i=>'<span class=iconbox '+tone(i)+'>'+icon(drives[i][1],23)+'</span>';
+function meter(i,marker=''){const d=drives[i],pct=100*(1-d[5]/d[4]);return '<span class=meter><i style="--c:'+d[6]+';width:'+pct+'%"></i>'+marker+'</span>'}
+const mounted=s=>ids.filter(i=>s.mounted[i]),offline=s=>ids.filter(i=>!s.online[i]),ready=s=>ids.filter(i=>s.online[i]&&!s.mounted[i]);
+const tabs=(s,arr)=>'<div class=tabs>'+arr.map((a,i)=>btn('tab'+i,a,a,s.tab===i?'sel':'')).join('')+'</div>';
+const rule=(s,i,label='Auto-mount')=>btn('auto'+i,'<span class="switch '+(s.auto[i]?'yes':'')+'"></span>'+label,'Auto-mount '+drives[i][0]+(s.auto[i]?' on':' off'),'rule');
+const prop=(l,r)=>'<div class=split><p>'+l+'</p><b>'+r+'</b></div>';
+function status(s,i){return !s.online[i]?'<span class="status wait">Offline</span>':!s.mounted[i]?'<span class="status wait">Not mounted</span>':i===2&&s.busy?'<span class="status warn">In use</span>':'<span class=status>Mounted</span>'}
+function controls(s,i,open='Open'){
+ const d=drives[i];return '<span class=actions>'+(!s.online[i]?act('connect'+i,'Connect'):!s.mounted[i]?act('mount'+i,'Mount','act mount'):act('open'+i,open)+(i?tool('eject'+i,'eject','Eject '+d[0]):''))+'</span>'
+}
+function row(n,s,i){
+ const [name,ico,bus,fs,total,free,col]=drives[i],live=s.mounted[i],online=s.online[i],low=free/total<.05;
+ let trail=controls(s,i),before=symbol(i),sub='',line='',tail='',p=fmt(free)+' free',amount=live?'<span class="'+(low?'warn':'')+'">'+p+'</span>':fmt(total);
+ if(n===0){sub=bus+'　·　'+amount+(i&&s.auto[i]?'　·　Auto':'');line=live?meter(i):''}
+ if(n===1){trail='';sub=!live?status(s,i):(i===2&&s.busy?'Playing in STAR/Amp':i===0?'System volume':low?'Low space':'No open files')+'　·　'+p;line=live?meter(i):''}
+ if(n===2){before='';sub=live?(free>=s.size?'<span class=status>'+fmt(free-s.size)+' left after transfer</span>':'<span class="status warn">Short by '+fmt(s.size-free)+'</span>'):status(s,i);
+ const max=2600;line=live?'<span class=meter><i style="--c:'+(free>=s.size?col:'var(--warn)')+';width:'+free/max*100+'%"></i><span class=marker style="left:'+s.size/max*100+'%"></span></span>':'';tail=live?'<small>'+p+'</small>':''}
+ if(n===3){before='<span class=step>'+['N1','N2','C1','A1','C2','C3'][i]+'</span>';sub=bus+'　'+(live?p:fmt(total));tail='';}
+ if(n===4){sub=amount+' of '+fmt(total);line=live?meter(i):''}
+ if(n===5){sub=status(s,i);trail=i?rule(s,i,s.auto[i]?'Auto':'Manual'):'<small>System</small>';if(i&&online)trail='<span class=actions>'+trail+(live?tool('eject'+i,'eject','Eject '+name):act('mount'+i,'Mount'))+'</span>'}
+ if(n===6){sub=fs+'　·　'+amount;tail=live?'':'<span>'+status(s,i)+'</span>'}
+ if(n===7){sub=bus+'　/　'+fs+'　/　'+(live?fmt(total-free)+' used':online?'Not mounted':'Offline');line=live?meter(i):'';tail='<small>'+(live?p+'　of　':'')+fmt(total)+'</small>'}
+ if(n===8){sub=live?(i===2&&s.busy?'Audio playback in progress':!i?'System volume':'No open files'):status(s,i);if(live&&i)trail=act('eject'+i,i===2&&s.busy?'Review':'Eject')}
+ if(n===9){sub=live?p:status(s,i);before='<span style="color:'+col+'">'+icon(ico)+'</span>'}
+ return '<div class=row '+tone(i)+'>'+btn('detail'+i,before+'<span class=grow><b>'+name+'</b><span class="subtext truncate">'+sub+'</span>'+line+tail+'</span>','Inspect '+name,'main')+trail+'</div>'
+}
+function home(n,s){
+ const on=mounted(s),off=offline(s),wait=ready(s),all=ids.filter(i=>s.online[i]),rows=arr=>arr.map(i=>row(n,s,i)).join(''),group=(title,arr)=>arr.length?head(title+'　'+num(arr.length))+rows(arr):'';
+ const summary=(a,b,other='')=>'<div class=summary><div class=grow><strong>'+a+'</strong><p>'+b+'</p></div>'+other+'</div>';
+ const control='<div class=finder>'+icon('search',16)+'<input aria-label="Filter drives" placeholder="Find a drive or format"></div>';
+ const unplug=group('Disconnected',off);
+ if(s.page==='search'||s.query)return control+'<div id="results'+n+'">'+results(n,s)+'</div>';
+ switch(n){
+ case 0:return control+group('Mounted',on)+group('Ready to mount',wait)+unplug;
+ case 1:return summary(on.length+' mounted','Connected now　'+all.length+'　 ·　 Offline　'+off.length,icon('disk',27))+head('Volumes')+rows([...on,...wait,...off]);
+ case 2:return '<div class=summary><div class=grow><div class=split><b>Transfer size</b><output class=metric>'+fmt(s.size)+'</output></div><input type=range aria-label="Transfer size" min=10 max=2500 step=10 value='+s.size+'><div class=split><small>10 GB</small><small>2.5 TB</small></div></div></div><div id=fitRows>'+fitRows(s)+'</div>';
+ case 3:return tabs(s,['All drives','External','Internal'])+board(s);
+ case 4:return '<div class=rail>'+ids.map(i=>btn('pick'+i,'<span class=strip '+tone(i)+'>'+Array.from({length:16},(_,j)=>'<i class="'+(s.mounted[i]&&j<Math.round(16-16*drives[i][5]/drives[i][4])?'lit':'')+'"></i>').join('')+'</span><small>'+['OS','990','Music','Games','Archive','SSD'][i]+'</small>',drives[i][0],s.id===i?'chosen':'')).join('')+'</div><p class=note>Each meter shows space used. Select a drive to inspect it.</p>'+detail(n,s,s.id);
+ case 5:return summary('Mount automatically','Auto mounts a drive at login or when connected. Turning it off leaves an open drive mounted.')+head('Connected now')+rows(all.filter(i=>i))+group('Remembered',off)+head('Managed by the system')+rows([0]);
+ case 6:return [['Internal · NVMe','ssd',[0,1]],['Rear USB hub · 10 Gb/s','usb',[2,4]],['Front USB · 5 Gb/s','plug',[3,5]]].map(([name,ico,arr])=>'<div class="line node">'+icon(ico)+'<b class=grow>'+name+'</b><small>'+arr.filter(i=>s.online[i]).length+' connected</small></div>'+rows(arr)).join('');
+ case 7:return summary('Volume register',all.length+' connected　/　'+on.length+' mounted','<span class=mono>№ 01</span>')+rows(ids);
+ case 8:return summary((s.busy?'1 app using a drive':'No busy drives'),s.busy?'Music is playing in STAR/Amp.':'Mounted external drives can be ejected.',icon(s.busy?'music':'check',28))+group('In use',on.filter(i=>i===2&&s.busy))+group('Ready to eject',on.filter(i=>i&&!(i===2&&s.busy)))+group('Not mounted',wait)+unplug+group('System',[0]);
+ case 9:return tabs(s,['Favorite folders','Volumes'])+(s.tab?rows(ids):head('Shortcuts')+ids.map(i=>s.favs[i]?btn('folder'+i,icon('folder',20)+'<b>'+drives[i][7][0]+'</b><small>'+drives[i][0]+(s.mounted[i]?'':' · Mount')+'</small>',drives[i][7][0],'folder'):'').join('')+group('Volumes',ids));
+ }
+}
+function fitRows(s){
+ const arr=mounted(s).sort((a,b)=>drives[b][5]-drives[a][5]);
+ return head(arr.filter(i=>drives[i][5]>=s.size).length+' destinations fit')+arr.map(i=>row(2,s,i)).join('')+head('Other drives')+ids.filter(i=>!s.mounted[i]).map(i=>row(2,s,i)).join('')
+}
+function board(s){
+ let list=ids.filter(i=>!s.tab||(s.tab===1?i>=2:i<2));
+ return [['Open',i=>s.mounted[i]],['Mount',i=>s.online[i]&&!s.mounted[i]],['Connect',i=>!s.online[i]]].map(([t,f])=>list.some(f)?'<div class=headline><span class=ticket>'+t+'</span>'+num(list.filter(f).length)+'</div>'+list.filter(f).map(i=>row(3,s,i)).join(''):'').join('')
+}
+function results(n,s){const set=ids.filter(i=>drives[i].slice(0,4).join(' ').toLowerCase().includes(s.query.toLowerCase()));return set.map(i=>row(n===5||n===1?n:0,s,i)).join('')||'<p class=note>No matching drives</p>'}
+function detail(n,s,i){
+ const [name,ico,bus,fs,t,f]=drives[i],live=s.mounted[i],busy=i===2&&s.busy,warning=live&&f/t<.05;
+ return '<div class=details><div class=hero '+tone(i)+'><div class=line>'+symbol(i)+'<div class=grow>'+status(s,i)+'<h2>'+name+'</h2></div>'+(n===1?'':controls(s,i))+'</div>'+(live?meter(i)+'<div class=split><b>'+fmt(f)+' free</b><small>'+fmt(t-f)+' / '+fmt(t)+' used</small></div>':'<p class=note>Mount to see available space and browse folders.</p>')+(n===1?'<div class=driveActions>'+controls(s,i)+'</div>':'')+'</div>'+
+ (busy?'<div class=notice><b>Music is in use</b><p>STAR/Amp is playing a track from this drive. Stop playback before ejecting.</p>'+act('stop2','Stop playback')+'</div>':'')+
+ (warning?'<div class=notice><b>Only '+fmt(f)+' remaining</b><p>Check the largest folders before moving more files here.</p>'+act('open'+i,'Review folders')+'</div>':'')+
+ head('Drive information')+'<div class=props>'+prop('Connection',bus)+prop('Format',fs)+prop('Capacity',fmt(t))+prop('Mount point',live?(i?'/media/'+name:'/'):'Not mounted')+'</div>'+
+ (i?head('When connected')+rule(s,i,'Mount automatically')+'<p class=note>Applies at login and on reconnect. Eject separately to unmount now.</p>':'<p class=note>Playtronics manages the system volume.</p>')+'</div>'
+}
+function browse(s){
+ const i=s.id,d=drives[i],arr=d[7],sizes=[.72,.19,.09];
+ return '<div class=summary>'+symbol(i)+'<div class=grow><strong>'+d[0]+'</strong>'+meter(i)+'<p>'+fmt(d[5])+' available</p></div>'+tool('detail'+i,'info','Drive details')+'</div>'+head('Folders')+arr.map((f,j)=>'<div class=row>'+btn('file'+j,'<span class=iconbox style="--c:var(--a)">'+icon('folder')+'</span><span class=grow><b>'+f+'</b><small>'+fmt(Math.round((d[4]-d[5])*sizes[j]))+'</small></span>'+icon('right',15),f,'main')+'</div>').join('')+'<p class=note>Folder contents are simulated for this review.</p>'
+}
+function openPage(n,s){
+ let i=s.id,d=drives[i];
+ if(s.page==='detail')return detail(n,s,i);
+ if(s.page==='browse')return browse(s);
+ if(s.page==='file')return head(d[0]+'　/　'+d[7][s.file])+['Recently added','Favorites','2026'].map((v,j)=>'<div class=row>'+icon('folder')+'<b class=grow>'+v+'</b><small>'+[28,12,76][j]+' items</small></div>').join('')+'<p class=note>Sample folder contents. No files have been accessed.</p>';
+ if(s.page==='busy')return '<div class=details><div class=hero><div class=line>'+symbol(i)+'<h2>Music is busy</h2></div><p class=note>STAR/Amp is playing audio from Music. You can stop playback and eject the drive, or leave it connected.</p></div>'+head('Blocking eject')+'<div class=row>'+icon('music')+'<div class=grow><b>STAR/Amp</b><p>1 track playing</p></div>'+act('stop2','Stop playback')+'</div><div class=actions style="margin-top:22px">'+act('home','Cancel')+act('safestop2','Stop and eject','primary')+'</div></div>';
+ if(s.page==='eject')return '<div class=details><div class=hero><div class=line>'+symbol(i)+'<h2>Eject '+d[0]+'?</h2></div><p class=note>This unmounts the volume. '+(s.auto[i]?'It will mount again the next time you connect it.':'It will stay available for manual mounting.')+'</p></div><div class=actions style="margin-top:22px">'+act('home','Cancel')+act('confirm'+i,'Eject drive','primary')+'</div></div>';
+ return home(n,s)
+}
+function draw(i,keep=false){
+ const s=states[i],article=$('s'+i),pane=article.querySelector('.panel'),old=pane.querySelector('.view')?.scrollTop||0;
+ const isHome=s.page==='home',title=({browse:'Folders',file:s.page==='file'?drives[s.id][7][s.file]:'',detail:'Drive details',busy:'Eject drive',eject:'Eject drive',search:'Find drives'})[s.page]||['Drives','Drives','Transfer planner','Drives','Storage levels','Mount rules','Connections','Drives','Eject drives','Places'][i];
+ pane.innerHTML='<div class=title>'+(isHome?icon('disk',21):tool('back','back','Back'))+'<b>'+title+'</b>'+(isHome?'<span class=counter>'+num(ids.filter(j=>s.online[j]).length)+'</span>':'')+'<div class=grow></div>'+(s.page!=='search'&&!(i===0&&isHome)?tool('search','search','Find drives'):'')+tool('reset','reset','Reset this mockup')+'</div><div class=view>'+openPage(i,s)+'</div>';
+ const view=pane.querySelector('.view');if(keep)view.scrollTop=old;
+ const inp=pane.querySelector('input[type=range]');if(inp)inp.oninput=()=>{s.size=+inp.value;pane.querySelector('output').textContent=fmt(s.size);$('fitRows').innerHTML=fitRows(s)};
+ const q=pane.querySelector('.finder input');if(q){q.value=s.query;if(s.page==='search')q.focus();q.oninput=()=>{s.query=q.value;if(!$('results'+i)){s.page='search';draw(i);return}$('results'+i).innerHTML=results(i,s)}}
+}
+function show(single,index=0){
+ focus=single;cur=(index+10)%10;document.body.classList.toggle('zoom',focus);$('gallery').classList.toggle('single',focus);$('grid').classList.toggle('on',!focus);$('single').classList.toggle('on',focus);
+ $('gallery').innerHTML=concepts.map(([name,cl,desc],i)=>focus&&i!==cur?'':'<article data-i="'+i+'" id="s'+i+'"><div class=head><span class=id>'+num(i+1)+'</span><div class=grow><b>'+name+'</b><p>'+desc+'</p></div>'+tool('zoom',focus?'all':'expand',focus?'Compare all':'Inspect '+name)+'</div><div class="stage '+cl+'"><div class=bar><div class=logo></div><span class=ws>01</span> Drives<div class=grow></div><span style="color:#8ae4d3">▂ ▆ ▃</span><small>FRI　4:32 PM</small></div><div class=panel></div><div class=foot>'+['terminal','folder','mail','disk','code'].map(n=>'<span class="'+(n==='disk'?'here':'')+'">'+icon(n,17)+'</span>').join('')+'<small>DEMO</small></div></div></article>').join('');
+ concepts.forEach((_,i)=>{if($('s'+i))draw(i)});window.scrollTo(0,0);
+}
+function toast(i,msg){const box=$('s'+i).querySelector('.stage');box.querySelector('.toast')?.remove();box.insertAdjacentHTML('beforeend','<div class=toast role=status>'+icon('check')+'<span class=grow>'+msg+'</span>'+tool('hide','x','Close')+'</div>');const t=box.querySelector('.toast');setTimeout(()=>t.remove(),2600)}
+$('gallery').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;const i=+b.closest('article').dataset.i,s=states[i],a=b.dataset.do,id=+a.slice(-1);cur=i;let msg='',keep=false;
+ if(a==='zoom'){show(!focus,i);if(!focus)$('s'+i).scrollIntoView({block:'center'});return}
+ $('s'+i).querySelector('.toast')?.remove();if(a==='hide')return;
+ if(a==='reset')states[i]=initial();
+ else if(a==='home'||a==='back'){s.query='';s.page=a==='back'&&s.page==='file'?'browse':'home'}
+ else if(a==='search'){s.page='search';s.query=''}
+ else if(a.startsWith('tab'))s.tab=id;
+ else if(a.startsWith('pick')){s.id=id;s.page='home'}
+ else if(a.startsWith('detail')){s.page='detail';s.id=id}
+ else if(a.startsWith('open')||a.startsWith('folder')){s.id=id;if(!s.mounted[id]){s.online[id]=s.mounted[id]=true;msg=drives[id][0]+' mounted'}s.page=a.startsWith('folder')?'file':'browse';s.file=0}
+ else if(a.startsWith('file')){s.file=id;s.page='file'}
+ else if(a.startsWith('auto')){s.auto[id]=!s.auto[id];msg=drives[id][0]+(s.auto[id]?' will mount automatically':' switched to manual mounting');keep=true}
+ else if(a.startsWith('connect')){s.online[id]=true;s.mounted[id]=s.auto[id];msg=drives[id][0]+(s.auto[id]?' connected and mounted':' connected');keep=true}
+ else if(a.startsWith('mount')){s.mounted[id]=true;msg=drives[id][0]+' mounted';keep=true}
+ else if(a.startsWith('eject')){s.id=id;s.page=id===2&&s.busy?'busy':'eject'}
+ else if(a.startsWith('stop')){s.busy=false;msg='Playback stopped';if(s.page==='busy')s.page='eject'}
+ else if(a.startsWith('confirm')||a.startsWith('safestop')){if(id===2)s.busy=false;s.mounted[id]=false;s.page='home';msg=drives[id][0]+' unmounted'+(id>1?' · Safe to unplug':'')}
+ draw(i,keep);if(msg)toast(i,msg)
+};
+$('width').oninput=e=>{document.body.style.setProperty('--pane',e.target.value+'px');document.querySelector('.width output').textContent=e.target.value+' px'};
+$('grid').onclick=()=>show(false,cur);$('single').onclick=()=>show(true,cur);$('prev').onclick=()=>show(true,cur-1);$('next').onclick=()=>show(true,cur+1);
+onkeydown=e=>{if(e.target.tagName==='INPUT')return;if(e.key==='ArrowRight')$('next').click();if(e.key==='ArrowLeft')$('prev').click();if(e.key==='Escape')$('grid').click()};
+show(false);
+if(location.hash==='#afterglow')show(true,1);
+</script></html>

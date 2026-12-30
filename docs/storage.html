@@ -1,0 +1,97 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Storage Manager · Playtronics</title>
+<style>
+@font-face{font-family:Plex;src:url(../fonts/IBMPlexSans-Regular.ttf)}
+@font-face{font-family:Plex;src:url(../fonts/IBMPlexSans-Medium.ttf);font-weight:500 800}
+@font-face{font-family:Mono;src:url(../fonts/IBMPlexMono-Medium.ttf)}
+*{box-sizing:border-box}body{margin:0;font:15px Plex;background:#101214;color:#eef1f5;--line:#353b42;--dim:#a4aeba;--a:#ff96d5;color-scheme:dark}
+button,input{font:inherit;color:inherit;border:0;background:none;padding:0}button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:6px}button:hover{background:#ffffff0d;color:var(--a)}button:focus-visible,input:focus-visible{outline:2px solid var(--a)}svg{display:block;flex:none}small,.mono,time,.tag{font:11px Mono;letter-spacing:.05em;color:var(--dim)}b,strong,h1,h2,h3{font-weight:500;margin:0}p{margin:0;color:var(--dim)}
+.flex,header,.tools,.rail,.top,.bar,.foot,.row,.meta,.section,.intro,.actions{display:flex;align-items:center;gap:10px}.grow{flex:1;min-width:0}.wrap{max-width:1840px;margin:auto;padding:0 clamp(20px,3vw,62px)}
+header{height:76px;border-bottom:1px solid var(--line);gap:24px}header small{border-left:1px solid var(--line);padding:5px 24px;letter-spacing:.14em}.tools{gap:5px}.tools button,.outline{border:1px solid #3a4049;background:#1b1f23;padding:9px 13px;font-size:14px}.tools button.active,.outline:hover{background:#342531;border-color:#78536a;color:var(--a)}
+.intro{justify-content:space-between;margin:32px 0;gap:32px}h1{font-size:clamp(30px,3vw,48px);letter-spacing:-.04em;line-height:1.1;margin-bottom:10px}.intro p{font-size:16px}.tag{color:var(--a);line-height:1.8}
+#gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,465px),1fr));gap:34px 24px;margin-bottom:60px;align-items:start}
+.study{min-width:0}.caption{display:flex;align-items:center;gap:12px;margin:0 0 12px}.caption b{font-size:20px}.caption p{font-size:14px;margin-top:3px}.number{font:16px Mono;color:var(--a);border-right:1px solid #394048;padding-right:13px}.caption button,.icon{height:30px;width:30px;color:var(--dim)}
+header img{width:161px}.panel{background:#191c20;border:1px solid #414850;border-radius:9px;height:630px;display:flex;flex-direction:column;overflow:hidden;container-type:inline-size}.top,.foot{padding:0 16px;min-height:45px;background:#202429;border-bottom:1px solid var(--line)}.foot{border:0;border-top:1px solid var(--line);min-height:38px;font-size:13px}.top b{font-size:16px}.top button,.foot button{padding:6px;color:var(--dim);font-size:13px}.top .on,.foot .on,.on,.pink{color:var(--a)}.body{overflow:auto;flex:1;padding:16px;scrollbar-width:thin;scrollbar-color:#41464e transparent}
+.row{width:100%;min-height:62px;padding:9px 5px;border-bottom:1px solid #32373e;text-align:left;border-radius:0}.row:hover,.tile:hover{background:#ffffff08}.row button.grow,.tile button.grow{display:block;text-align:left;padding:3px;overflow:hidden}.row b,.tile b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row small,.tile small{display:block;margin-top:4px;letter-spacing:0}.section{margin:6px 0 12px;text-transform:uppercase;color:#b7c2cd;font:11px Mono;letter-spacing:.1em}.section:after{content:"";flex:1;height:1px;background:repeating-linear-gradient(90deg,#414750 0 1px,transparent 1px 4px)}
+.track{background:#373d45;border-radius:3px;height:5px;overflow:hidden;margin:8px 0 2px}.track i{display:block;height:100%;background:var(--c)}.switch{width:30px;height:17px;background:#424950;border-radius:16px;padding:3px;justify-content:start;flex:none}.switch:before{content:"";width:11px;height:11px;background:#eee;border-radius:100%}.switch.on{background:var(--a);justify-content:end}.switch.on:before{background:#291927}.switch:hover{outline:1px solid white}.num{font:12px Mono;color:var(--c)}.hero{background:linear-gradient(105deg,#24272efc,#22262bd9),url(../desk/src/bin/starwm-settings/art/arcade.png) center;padding:18px;margin-bottom:15px;border:1px solid #393f48;border-radius:6px}.big{font:500 32px Plex;letter-spacing:-.04em}.ring{display:grid;place-items:center;width:var(--size,56px);aspect-ratio:1;background:conic-gradient(var(--c) var(--v),#3b4049 0);border-radius:50%;flex:none}.ring span{display:grid;place-items:center;background:#21252b;width:85%;height:85%;border-radius:50%;font:13px Mono}.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}.tile{background:#202429;border:1px solid var(--line);padding:14px;border-radius:6px;min-width:0}.tile .flex+.flex{margin-top:15px}.tile .ring{margin:14px auto;--size:79px}.short .row{min-height:48px;padding:6px 4px}.stack{display:flex;height:22px;gap:3px;margin:14px 0 4px}.stack button{background:var(--c);border-radius:2px}.stack button:hover{outline:2px solid white}.side{display:grid;grid-template-columns:34% 1fr;height:100%;gap:12px}.side nav{border-right:1px solid var(--line);padding-right:10px}.side nav button{display:block;width:100%;text-align:left;padding:13px 6px}.side .on{background:#372934}.rack{display:grid;grid-template-columns:repeat(32,1fr);gap:3px;margin-top:9px}.rack i{height:14px;background:#373e47}.link{border:1px solid #454b53;padding:7px 12px;background:#292e35;font-size:13px}.hero p,.body p{font-size:14px;line-height:1.5}.body h2{margin:8px 0 12px}.body .row:last-child{border:0}.pad{height:16px}.caption button{font-size:20px}.caption button.on{color:var(--a)}.solo #gallery{display:block;max-width:var(--width,820px);margin:auto auto 40px}.solo .panel{height:max(630px,calc(100vh - 264px))}.solo .intro{margin:18px 0}.solo h1{font-size:29px}.solo select{display:block}select{display:none;background:#202429;border:1px solid #42464d;border-radius:5px;padding:9px;color:white}.body svg,.top svg{color:var(--c,var(--a))}.body .hero .ring{--size:90px}.body .hero .ring span{font-size:18px}.tree{border-left:1px solid #48505a;padding-left:15px;margin:0 0 18px 9px}.tree .row:before{content:"";margin-left:-20px;width:10px;height:1px;background:#48505a}.body .alert{color:#ffb68c}.link:hover{border-color:var(--a)}button:focus-visible{outline-offset:-2px}
+@container(max-width:450px){.body{padding:10px}.top,.foot{padding:0 9px;gap:4px}.tile{padding:9px}.top b{font-size:14px}.row{gap:6px}.side{display:block}.side nav{display:flex;overflow:auto;border:0}.side nav button{white-space:nowrap}.hero{padding:11px}.big{font-size:26px}.tile b{font-size:13px}.tile .flex{gap:5px}.tile .ring{--size:65px}.row small{font-size:10px}}
+@media(max-width:840px){header{flex-wrap:wrap;height:auto;padding:14px 0;gap:10px}header small,.tag{display:none}.tools{flex-wrap:wrap}.wrap{padding:0 12px}.intro{margin:20px 0}.tools button{padding:7px}.caption p{font-size:13px}}
+</style>
+<div class=wrap><header><img src="../desk/src/bin/starwm-settings/art/wordmark.png" alt=Playtronics><small>STAR/WM　 /　 DESIGN REVIEW</small><div class=grow></div><div class=tools><select aria-label="Preview width"><option value="820">820 px</option><option value="480">480 px</option><option value="1111">1111 px</option></select><button id=grid class=active>Compare</button><button id=single>Focus</button><button id=prev aria-label=Previous>←</button><button id=next aria-label=Next>→</button></div></header>
+<div class=intro><div><h1>Storage Manager</h1><p>Pick a drive to inspect it. Try the switches, star your favorites or use ← → to focus.</p></div><div class=tag>10 LEFT PANEL STUDIES<br>SIMULATED DRIVE CONTROLS</div></div>
+<div id=gallery></div></div>
+<script>
+const names=['Drive list|Check space and change automatic mounting in one place.','Capacity map|Compare archive sizes on a shared scale.','Drive tiles|Give every volume an equal place in the grid.','Inspector|Keep the list in view while exploring a drive.','Mount rules|Separate automatic drives from manual ones.','Space warnings|Review the fullest drives first.','Connections|Browse devices by internal and USB connections.','Usage rings|Scan the percentage used on each volume.','System first|Put system cleanup above the archive list.','Archive browser|Switch drives across the top and explore folders below.']
+const data=[['Samsung990','1.8 TB',89,'NVMe','Home-backup-20261226'],['Music','3.6 TB',93,'USB','Albums'],['OGGY','5.5 TB',71,'USB','Archives'],['STORAGE1TB','931 GB',99,'USB','Backups'],['EMU','4.5 TB',89,'USB','Games'],['MiSTer_Data','238 GB',null,'USB','Media'],['Playtronics','3.6 TB',25,'NVMe','Home']]
+const colors=['#ff96d5','#83c7fb','#73ddc2','#ffb189','#b9a2ff','#a7b3c2','#89befa']
+const ids=[0,1,2,3,4,5],states=names.map(()=>({auto:ids.map(()=>true),sel:0,page:'Drives',stars:false,mounted:false}))
+let focusMode=false,current=0
+const $=s=>document.querySelector(s)
+const icon=(folder=false)=>'<svg width="21" height="21" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round">'+(folder?'<path d="M2 5h8l2 3h10v12H2zM2 10h20"/>':'<path d="M2 14l3-10h14l3 10v6H2zM2 14h20M5 17h2m2 0h2"/>')+'</svg>'
+function study(n){
+let s=states[n], [name,desc]=names[n].split('|'),a=s.sel,d=data[a],count=s.auto.filter(Boolean).length
+const section=t=>`<div class=section>${t}</div>`, pad='<div class=pad></div>', style=i=>`style="--c:${colors[i]};--v:${data[i][2]||0}%"`
+const pct=i=>data[i][2]===null?'—':data[i][2]+'%',status=i=>i===5&&!s.mounted?'Unmounted':'Mounted'
+const sw=i=>`<button class="switch ${s.auto[i]?'on':''}" data-x="auto${i}" role=switch aria-checked="${s.auto[i]}" title="Always mount ${data[i][0]}" aria-label="Always mount ${data[i][0]}"></button>`
+const bar=i=>`<div class=track><i style="width:var(--v)"></i></div>`,ring=i=>`<div class=ring><span>${pct(i)}</span></div>`
+const btn=(x,label,cl='link')=>`<button class="${cl}" data-x="${x}">${label}</button>`
+function row(i,mode=''){
+let [label,size,v,bus]=data[i]
+return `<div class=row ${style(i)}>${mode=='dot'?'<span class=num>●</span>':icon()}${btn('drive'+i,`<b>${label}</b>${mode=='bar'?bar(i):''}<small>${bus} · ${size} · ${status(i)}</small>${mode=='rack'?`<div class=rack>${Array.from({length:32},(_,j)=>`<i style="background:${j<Math.round(v*.32)?'var(--c)':''}"></i>`).join('')}</div>`:''}`,'grow')}<span class=num>${pct(i)}</span>${mode=='rule'||mode=='bar'?sw(i):btn('drive'+i,'›','icon')}</div>`}
+const list=(arr,m)=>arr.map(i=>row(i,m)).join('')
+const hero=i=>`<div class="hero flex" ${style(i)}>${ring(i)}<div class=grow><small>${data[i][3]}　 /　 ${status(i)}</small><h2>${data[i][0]}</h2><p>${data[i][1]} · ${i===5?'exFAT':'ext4'}</p></div></div>`
+const rule=i=>`<div class=row><div class=grow>Always mount<small>At login and on reconnect</small></div>${sw(i)}</div>`
+function details(i){return hero(i)+rule(i)+pad+section('Volume')+`<div class=row>Connection<span class=grow></span>${data[i][3]}</div><div class=row>Space used<span class=grow></span>${pct(i)}</div>`+(i==5?btn('mount',s.mounted?'Unmount':'Mount now'):btn('folders','Browse folders'))}
+const folders=i=>section('Sample folders')+[data[i][4],'Documents','Images','Music','Downloads'].map(t=>`<div class=row>${icon(true)}${t}</div>`).join('')
+let html=''
+if(s.page=='Details')html=btn('back','← Drives')+pad+details(a)
+else if(s.page=='Folders')html=btn('back','← Drives')+pad+folders(a)
+else if(s.page=='System')html=hero(6)+section('Space breakdown')+['Applications','User files','System files','Cache'].map((x,i)=>`<div class=row><div class=grow>${x}<div class=track><i style="width:${[18,58,20,4][i]}%;--c:${colors[i]}"></i></div></div>${[18,58,20,4][i]}%</div>`).join('')+pad+btn('review','Review unused files')
+else if(s.page=='Review')html=btn('System','← System')+pad+section('Cleanup preview')+'<h2>12.4 GB reclaimable</h2><p>Sample data only. Personal files are excluded.</p><div class=row>Old generations <span class=grow></span>9.1 GB</div><div class=row>Unused runtimes<span class=grow></span>3.3 GB</div>'
+else switch(s.page=='Rules'?4:n){
+case 0:html=section('Archives　 /　 Used　 /　 Always mount')+list(ids,'bar');break
+case 1:html=`<div class=hero><small>ARCHIVE CAPACITY</small><div class=big>16.6 TB</div><div class=stack>${ids.map(i=>`<button ${style(i)} title="${data[i][0]}" data-x="drive${i}"><span></span></button>`.replace('style="',`style="flex:${[1800,3600,5500,931,4500,238][i]};`)).join('')}</div></div><div class=short>${list([2,4,1,0,3,5],'dot')}</div>`;break
+case 2:case 7:html=section(n==2?'Archives　 /　 Always mount':'Space used')+`<div class=tiles>${ids.map(i=>`<div class=tile ${style(i)}><div class=flex>${n==2?icon():''}${btn('drive'+i,`<b>${data[i][0]}</b>`,'grow')}${sw(i)}</div>${n==7?ring(i):pad+`<div class=flex><span class="big grow">${pct(i)}</span><small>${data[i][1]}</small></div>`+bar(i)}<small>${status(i)} · ${n==7?data[i][1]:data[i][3]}</small></div>`).join('')}</div>`;break
+case 3:html=`<div class=side><nav>${ids.map(i=>btn('sel'+i,data[i][0],i==a?'on':'')).join('')}</nav><div>${details(a)}</div></div>`;break
+case 4:html=`<h2>Always mount</h2><p>Connect selected drives at login and whenever plugged in.</p>`+pad+section('Automatic · '+count)+list(ids.filter(i=>s.auto[i]),'rule')+pad+section('Manual · '+(6-count))+list(ids.filter(i=>!s.auto[i]),'rule');break
+case 5:html=section('Above 90% used')+list([3,1],'rack')+pad+section('Other volumes')+list([0,4,2,5],'rack');break
+case 6:html=section('Internal　 /　 NVMe')+`<div class=tree>${row(0,'rule')}</div>`+section('External　 /　 USB')+`<div class=tree>${list(ids.slice(1),'rule')}</div>`;break
+case 8:html=hero(6)+`<div class=flex>${btn('System','Space breakdown')}${btn('review','Review cleanup')}</div>`+pad+section('Archives')+`<div class=short>${list(ids,'rule')}</div>`;break
+case 9:html=`<div class=tiles style="grid-template-columns:repeat(3,1fr)">${ids.map(i=>btn('sel'+i,data[i][0],i==a?'link on':'link')).join('')}</div>`+pad+rule(a)+pad+(a===5&&!s.mounted?btn('mount','Mount now'):folders(a));break
+}
+return `<article class=study data-n="${n}"><div class=caption><span class=number>${String(n+1).padStart(2,'0')}</span><div class=grow><b>${name}</b><p>${desc}</p></div><button data-x=star class="${s.stars?'on':''}" title="Favorite">${s.stars?'★':'☆'}</button><button data-x=focus title="Toggle focus">${focusMode?'↙':'↗'}</button></div><div class=panel><div class=top>${icon()}<b class=grow>Storage</b>${btn('back','Drives',['System','Review'].includes(s.page)?'':'on')}${btn('System','System',['System','Review'].includes(s.page)?'on':'')}</div><div class=body>${html}</div><div class=foot><small>${5+Number(s.mounted)} / 6 MOUNTED</small><span class=grow></span>${btn('rules','Always mount · '+count)}${btn('reset','Reset')}</div></div></article>`
+}
+function draw(){
+document.body.classList.toggle('solo',focusMode)
+$('#grid').classList.toggle('active',!focusMode)
+$('#single').classList.toggle('active',focusMode)
+$('#gallery').innerHTML=focusMode?study(current):states.map((_,i)=>study(i)).join('')
+}
+function go(i){current=(i+10)%10;focusMode=true;draw();scrollTo(0,0)}
+$('#grid').onclick=()=>{focusMode=false;draw()}
+$('#single').onclick=()=>go(current)
+$('#prev').onclick=()=>go(current-1)
+$('#next').onclick=()=>go(current+1)
+$('select').onchange=e=>document.body.style.setProperty('--width',e.target.value+'px')
+document.onkeydown=e=>{if(e.target.tagName!='SELECT'&&['ArrowLeft','ArrowRight'].includes(e.key))go(current+(e.key=='ArrowLeft'?-1:1))}
+$('#gallery').onclick=e=>{
+let b=e.target.closest('[data-x]');if(!b)return
+let article=b.closest('article'),n=current=+article.dataset.n,x=b.dataset.x,s=states[n],i=+x.slice(-1)
+if(x=='focus'){if(focusMode)$('#grid').click();else go(n);return}
+if(x=='star')s.stars=!s.stars
+if(x=='reset')Object.assign(s,{auto:ids.map(()=>true),mounted:false,page:'Drives',sel:0})
+if(x.startsWith('auto'))s.auto[i]=!s.auto[i]
+if(x.startsWith('drive')){s.sel=i;s.page='Details'}
+if(x.startsWith('sel'))s.sel=i
+if(x=='mount')s.mounted=!s.mounted
+if(x=='rules')s.page='Rules'
+if(x=='back')s.page='Drives'
+if(x=='System')s.page='System'
+if(x=='review')s.page='Review'
+if(x=='folders')s.page='Folders'
+let y=article.querySelector('.body').scrollTop
+article.outerHTML=study(n)
+if(x=='star'||x.startsWith('auto'))$('article[data-n="'+n+'"] .body').scrollTop=y
+}
+draw()
+</script>
