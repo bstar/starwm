@@ -16,6 +16,50 @@ active() {
         fi
     done
 }
+# Inspect Cargo's actual profile. A release directory may contain a build
+# made with local overrides, and a desktop reload cannot optimize its core.
+build_release() {
+    nix-shell --run 'python3 -' <<'PY'
+import json, pathlib, subprocess
+required = {"starwm", "libstarwm.so", "libstarwm_desk.so", "smithay"}
+expected = required.copy()
+release = pathlib.Path.cwd() / "target/nix/release"
+with subprocess.Popen(["cargo", "build", "--release", "--locked", "--workspace",
+                       "--message-format=json-render-diagnostics"], stdout=subprocess.PIPE) as cargo:
+    bad = set()
+    for line in cargo.stdout:
+        event = json.loads(line)
+        if event["reason"] != "compiler-artifact":
+            continue
+        files = {p.name for p in map(pathlib.Path, event["filenames"]) if p.parent == release}
+        if event["target"]["name"] == "smithay" and "lib" in event["target"]["kind"]:
+            files.add("smithay")
+        profile = event["profile"]
+        if profile["opt_level"] not in ("2", "3") or profile["debug_assertions"]:
+            bad.update(files & required)
+        expected -= files
+    if cargo.wait():
+        raise SystemExit("STAR/WM release build failed")
+    if bad or expected:
+        raise SystemExit("Missing or unoptimized STAR/WM artifacts: " + ", ".join(sorted(bad | expected)))
+PY
+}
+fingerprint() (
+    cd "$1" || exit 1
+    sha256sum starwm libstarwm.so || exit 1
+    sha256sum "${2:-libstarwm_desk.so}" | sed 's/  .*/  libstarwm_desk.so/'
+)
+verified() (
+    [[ -n $1 ]] && cd "$1" && [[ -x session/starwm && -f release.sha256 ]] &&
+        sha256sum starwm libstarwm.so libstarwm_desk.so session/starwm | cmp -s - release.sha256
+)
+record_release() (
+    local dir=$1
+    fingerprint "$dir" | cmp -s - "$src/release.sha256" || die "Staged artifacts differ from the verified release."
+    cd "$dir"
+    sha256sum starwm libstarwm.so libstarwm_desk.so session/starwm > release.sha256.new
+    mv -f release.sha256.new release.sha256
+)
 ready() {
     [[ -n $1 && -x $1/starwm && -r $1/libstarwm_desk.so && -r $1/libstarwm.so ]] &&
         LD_LIBRARY_PATH="$1${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$1/starwm" --help >/dev/null 2>&1
@@ -49,72 +93,97 @@ case ${1:-status} in
         [[ $* == 'session --screen' && -z ${WAYLAND_DISPLAY:-} && -z $(active) ]] ||
             die "Only start the development compositor at login."
         build=$(readlink -e "$root/current")
-        [[ -f $root/enabled ]] && ready "$build" || die "Development build unavailable."
+        [[ -f $root/enabled ]] && verified "$build" && ready "$build" || die "Development build unavailable."
         export STARWM_DESK="$build/libstarwm_desk.so"
         exec "$build/session/starwm" session --screen ;;
-    --help) echo 'starwm-dev status | enable [checkout] | update | refresh | disable'; exit ;;
+    --help) echo 'starwm-dev status | check | enable [checkout] | update | build | refresh | disable'; exit ;;
 esac
 exec 9>"$root/lock"
 flock -n 9 || die "Another update is in progress."
 running=$(active)
 current=$(readlink -e "$root/current" || true)
 case ${1:-status} in
+    check)
+        [[ -f $root/enabled && -n $current ]] && verified "$current" ||
+            die "No verified development release selected. Check status and rebuild with starwm-dev update."
+        [[ $running == "$current/session/starwm" ]] || die "Verified release staged, but the running session differs."
+        echo "Verified release active and selected for next login."
+        exit ;;
     status)
         echo "Running: ${running:-none}"
-        if [[ -f $root/enabled ]] && ready "$current"; then
+        if [[ $running == "$root"/builds/*/session/starwm ]]; then
+            if verified "${running%/session/starwm}"; then echo "Running artifacts: verified release"
+            else echo "Running artifacts: unverified"; fi
+        fi
+        if [[ -f $root/enabled ]] && verified "$current" && ready "$current"; then
             echo "Next login: $current/session/starwm"
             [[ $running == "$current/session/starwm" ]] || echo "Switch pending until next login."
         else
+            if [[ -f $root/enabled ]]; then echo "Unverified or incomplete override. Run starwm-dev update."; fi
             echo "Next login: packaged STAR/WM"
         fi
         exit ;;
     disable) rm -f "$root/enabled"; echo "Packaged STAR/WM selected for next login."; exit ;;
-    enable|update|refresh) ;;
+    enable|update|build|refresh) ;;
     *) die "See starwm-dev --help" ;;
 esac
 repo=$(cat "$root/checkout" 2>/dev/null || pwd)
 if [[ $1 == enable ]]; then
     repo=$(realpath "${2:-$repo}")
 else
-    [[ -f $root/enabled ]] || die "Run starwm-dev enable CHECKOUT first."
+    [[ $1 == build || -f $root/enabled ]] || die "Run starwm-dev enable CHECKOUT first."
 fi
 cd "$repo"
 [[ -f desk/src/lib.rs && -f shell.nix ]] || die "Choose the STAR/WM checkout."
+src="$repo/target/nix/release"
 if [[ $1 != refresh ]]; then
-    nix-shell --run 'cargo build --locked --workspace && cargo rustc -p starwm-desk --locked --bin starwm-settings -- -C opt-level=3'
+    build_release
+    fingerprint "$src" > "$src/release.sha256.new"
+    mv -f "$src/release.sha256.new" "$src/release.sha256"
 fi
-src="$repo/target/nix/debug"
+fingerprint "$src" | cmp -s - "$src/release.sha256" ||
+    die "Missing or changed release artifacts. Run starwm-dev build before refresh."
 ready "$src" || die "Incomplete build in $src"
+if [[ $1 == build ]]; then echo "Release verified. Current session unchanged."; exit; fi
 if [[ -n $current && ( $running == "$current/starwm" || $running == "$current/session/starwm" ) ]] &&
+    { [[ ! -e $current/release.sha256 ]] || verified "$current"; } &&
     cmp -s "$src/libstarwm.so" "$current/libstarwm.so" &&
     cmp -s "$src/starwm" "$current/starwm"; then
     [[ -x $current/session/starwm ]] || link_session "$current"
-    tmp=$(mktemp "$current/.desk.XXXXXX")
-    trap 'rm -f "$tmp"' EXIT
-    cp "$src/libstarwm_desk.so" "$tmp"
-    desk="$current/libstarwm_desk.so"
-    ln -f "$desk" "$desk.previous"
-    mv -f "$tmp" "$desk"
-    if ! LD_LIBRARY_PATH="$current${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$running" reload; then
-        mv -f "$desk.previous" "$desk"
-        die "Reload failed. Restored the previous library."
+    if [[ $1 == refresh ]] || ! cmp -s "$src/libstarwm_desk.so" "$current/libstarwm_desk.so"; then
+        tmp=$(mktemp "$current/.desk.XXXXXX")
+        trap 'rm -f "$tmp"' EXIT
+        cp "$src/libstarwm_desk.so" "$tmp"
+        fingerprint "$current" "$tmp" | cmp -s - "$src/release.sha256" || die "Release changed during refresh."
+        desk="$current/libstarwm_desk.so"
+        ln -f "$desk" "$desk.previous"
+        mv -f "$tmp" "$desk"
+        if ! LD_LIBRARY_PATH="$current${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$running" reload; then
+            mv -f "$desk.previous" "$desk"
+            die "Reload failed. Restored the previous library."
+        fi
     fi
+    record_release "$current"
     install_settings "$current"
-    echo "Development desktop refreshed."
+    echo "Development release verified and up to date."
 else
     [[ $1 != refresh ]] || die "A login switch or core update is required. Run starwm-dev update."
-    if [[ -z $current ]] || ! cmp -s "$src/libstarwm.so" "$current/libstarwm.so" ||
+    if [[ -z $current ]] || ! verified "$current" || ! cmp -s "$src/libstarwm.so" "$current/libstarwm.so" ||
         ! cmp -s "$src/starwm" "$current/starwm" ||
         ! cmp -s "$src/libstarwm_desk.so" "$current/libstarwm_desk.so"; then
         build=$(mktemp -d "$root/builds/build.XXXXXX")
         cp --reflink=auto "$src"/{starwm,libstarwm.so,libstarwm_desk.so,libstd-*.so} "$build/"
         ready "$build" || die "Staged build failed validation."
         link_session "$build"
+        record_release "$build"
+        install_settings "$build"
         ln -sfnT "$build" "$root/current.new"
         mv -Tf "$root/current.new" "$root/current"
+    else
+        [[ -x $current/session/starwm ]] || link_session "$current"
+        record_release "$current"
+        install_settings "$current"
     fi
-    [[ -x $root/current/session/starwm ]] || link_session "$root/current"
-    install_settings "$root/current"
     echo "Development build staged for next login. Current session unchanged."
 fi
 printf '%s\n' "$repo" > "$root/checkout"

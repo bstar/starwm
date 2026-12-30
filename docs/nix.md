@@ -34,9 +34,9 @@ nix --extra-experimental-features 'nix-command flakes' develop --no-write-lock-f
   -i -k HOME -f shell.nix -c cargo --config net.offline=false fetch --locked --target x86_64-unknown-linux-gnu
 ```
 
-For a build alone run `wm_nix cargo build --workspace --frozen`.
+For a nested debug build run `wm_nix cargo build --workspace --frozen`.
 The default build puts the executable, Rust runtime and both shared libraries
-together under `target/nix/debug`. Build the whole workspace whenever it changes.
+together under `target/nix/debug`. Build the whole workspace whenever it changes. Use the release workflow below for a development login.
 The routing unit test uses temporary files and real locks. The integration tests
 start private software-rendered Sway displays with temporary homes and no host
 session bus. The named test resizes alpha from 1080p to 720p and back, then to 1279×721 and back while beta stays 1920×1080,
@@ -102,17 +102,33 @@ the checkout as the desktop user.
     starwm-dev enable "$PWD"
     starwm-dev status
 
-Save your work and sign out and back in once to switch compositors.
-Use `starwm-dev status` to compare the running executable with the next
-login selection. Older images with a fixed session command need the updated
-Playtronics login script or a local login hook.
+For an existing override, check the selected path in
+`~/.local/share/playtronics/starwm-dev/checkout` and run `starwm-dev update`
+after installing the helper. This records the release even when migrating
+a matching build from an older launcher. Unverified older deployments need
+this step before login. Older images with a fixed session command require
+the updated Playtronics login script or a local hook.
 
-Use `starwm-dev update` from any directory to build the selected checkout.
-With an unchanged development core it replaces the desktop library and
-requests a live reload. Use `starwm-dev refresh` for a prebuilt debug
-library. Core changes require a new login. Staged builds remain under
-~/.local/share/playtronics/starwm-dev/builds to protect the running core.
+Use `starwm-dev build` for a preflight without changing the active session.
+The helper runs `cargo build --release --locked --workspace` in the Nix shell.
+It checks Cargo's optimization level (2 or 3) and disabled debug assertions
+for Smithay, starwm, libstarwm.so and libstarwm_desk.so. The helper records
+checksums under `target/nix/release`. Use `starwm-dev refresh` to load that
+verified prebuild into a compatible session. A changed artifact requires a
+new build. Keep debug experiments on a private display.
 
-Use `starwm-dev disable` to restore the packaged version at next login,
-including from a text console if necessary. A failed development session
-also clears the override and falls back to the packaged compositor.
+Use `starwm-dev update` to build and deploy in one step. A compatible
+desktop library can be reloaded in place. A core or executable change
+is staged under `~/.local/share/playtronics/starwm-dev/builds` for the next
+login. Save work before signing out. A session switch disconnects clients.
+
+Run `starwm-dev status` and `starwm-dev check` after login. The check succeeds
+only for a verified development release running from the selected directory.
+The local checksums detect accidental file changes. Verify actual motion with
+[presentation timestamps](../tests/frame-pacing.md) on the target connector.
+A 144 Hz mode alone cannot establish a 6.94 ms presentation interval.
+
+Use `starwm-dev disable` to restore the packaged version at next login.
+Current Playtronics Creator sessions retry a failed development launch once
+and can fall back to the packaged build for that login while retaining the
+override. Check the running selection and `journalctl -b -t playtronics-desktop`.

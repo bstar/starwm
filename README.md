@@ -127,19 +127,21 @@ These are the default XDG paths. STAR/WM respects `XDG_CONFIG_HOME` and `XDG_STA
 Build the entire workspace so the executable and Rust shared libraries agree. The shell uses offline Cargo by default. For an empty cache, follow the [one-time provisioning instructions](docs/nix.md) first.
 
 ```sh
-nix-shell --run 'cargo build --locked --workspace'
+nix-shell --run 'cargo build --release --locked --workspace'
 nix-shell --run 'cargo test --locked -p starkit -p starwm-desk'
 ```
 
 ### Updating a Playtronics development login
 
-On a system whose login script supports the per-user override, run `bin/starwm-dev enable "$PWD"` from this checkout as your desktop user. Use `bin/starwm-dev status` to compare the running build with the one selected for the next login.
+For a [Creator development login](docs/nix.md#playtronics-creator-development-mode), install the current `bin/starwm-dev` helper and use `starwm-dev enable "$PWD"` from this checkout. Older launchers can select a debug core. Keep debug builds in nested sessions.
 
-- `bin/starwm-dev update` rebuilds and reloads compatible desktop changes. If the compositor core changed, it stages the build for the next login.
-- `bin/starwm-dev refresh` uses an existing compatible build without compiling.
-- `bin/starwm-dev disable` selects the packaged build for the next login.
+- `starwm-dev build` verifies an optimized workspace without deploying.
+- `starwm-dev update` builds the release and applies compatible desktop changes. A changed core is staged for the next login.
+- `starwm-dev refresh` applies the verified prebuild without compiling. The active core must match.
+- `starwm-dev status` shows what is running and what will start next. After login, `starwm-dev check` verifies that both point to the same recorded release.
+- `starwm-dev disable` selects the packaged build for the next login.
 
-The helper never starts a second compositor. A pending login switch leaves the current session running.
+Save work before switching. A reload cannot replace the rendering backend. For motion problems, [measure frame delivery](tests/frame-pacing.md) on the affected display.
 
 ### Source map
 
